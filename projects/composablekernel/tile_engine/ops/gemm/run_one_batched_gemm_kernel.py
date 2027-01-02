@@ -18,6 +18,10 @@ Input JSON format:
 ``arch`` (optional) is the target the .so was built for; it fixes the fp8/bf8
 host encoding instead of probing the local GPU.
 
+A kernel with D tensors gets seeded D buffers laid out with the problem's
+``d_strides`` ([[row stride, batch stride], ...], gemm_utils.problem_d_strides;
+packed M x N per batch without it) and is verified against op(A @ B, D0, ...).
+
 Optional top-level keys ``verify`` (bool) and ``verify_tol`` (float) enable an
 fp32 reference check (per-batch A @ B on the inputs the kernel reads); when
 set, each OK result also carries ``verified`` and ``max_rel``.
@@ -38,7 +42,12 @@ from batched_gemm_utils import (  # noqa: E402
     BatchedGemmProblem,
     GpuBatchedGemmRunner,
 )
-from gemm_utils import _sweep_inputs, _sweep_max_rel  # noqa: E402
+from gemm_utils import (  # noqa: E402
+    _sweep_inputs,
+    _sweep_max_rel,
+    d_tensor_inputs,
+    d_tensor_max_rel,
+)
 import numpy as np  # noqa: E402
 
 
@@ -62,7 +71,13 @@ def _run_one(
 
         # CRITICAL: load the library ONLY inside this subprocess.
         runner = GpuBatchedGemmRunner(lib_path=so_path, arch=arch)
-        result = runner.run(A, B, problem)
+        num_d = runner.lib.num_d_tensors()
+        Ds = []
+        if num_d:
+            if problem.d_strides is None:
+                problem.d_strides = [(N, M * N)] * num_d
+            Ds = d_tensor_inputs(M, N, problem.d_strides, b)
+        result = runner.run(A, B, problem, Ds=Ds)
 
         if result.success:
             non_zero = (
@@ -79,7 +94,11 @@ def _run_one(
                 "kernel": kernel_name,
             }
             if verify:
-                max_rel = _sweep_max_rel(runner, A, B, result.output)
+                max_rel = (
+                    d_tensor_max_rel(runner, A, B, Ds, problem.d_strides, result.output)
+                    if Ds
+                    else _sweep_max_rel(runner, A, B, result.output)
+                )
                 out["max_rel"] = max_rel
                 out["verified"] = bool(max_rel <= verify_tol)
             print(json.dumps(out), flush=True)

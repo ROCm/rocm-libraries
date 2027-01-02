@@ -981,10 +981,17 @@ class TestUnifiedCodegenGolden(unittest.TestCase):
         te_text = "".join(GFX1250_COMP_ASYNC_PAD_REJECT_REASON.split())
         self.assertIn(te_text, "".join(te_src.replace('"', "").split()))
 
-    def test_multi_d_no_gfx1250_pipelines(self):
+    def test_multi_d_gfx1250_pipelines(self):
+        # Multi-D GEMM takes the TDM pipelines with the TDM epilogue only (it
+        # becomes TdmMultiDEpilogue); comp_async and TDM + cshuffle stay out.
         _, names = self._gen("gfx1250", "multi_d")
         self.assertTrue(names)
-        self.assertFalse(any("comp_async" in n or "comp_tdm" in n for n in names))
+        self.assertFalse(any("comp_async" in n for n in names))
+        tdm = [n for n in names if "_comp_tdm" in n]
+        self.assertTrue(tdm)
+        self.assertTrue(all("_tdm_intrawave_" in n for n in tdm), tdm)
+        for pipe in ("comp_tdm", "comp_tdm_v2", "comp_tdm_pc", "comp_tdm_ra"):
+            self.assertTrue(any(f"_{pipe}_tdm_" in n for n in tdm), pipe)
 
     def test_grouped_no_gfx1250_pipelines(self):
         _, names = self._gen("gfx1250", "grouped")
@@ -1394,8 +1401,11 @@ class TestCompTdmRaRing(unittest.TestCase):
         self.assertFalse(ok(ring=(3, 3)))
         self.assertFalse(ok("cshuffle"))
         self.assertFalse(ok(waves=(1, 2, 2)))
-        for variant in ("batched", "stream_k", "multi_d", "grouped", "multi_abd"):
+        for variant in ("batched", "stream_k", "grouped", "multi_abd"):
             self.assertFalse(ok(variant=variant), variant)
+        # GemmKernelMultiD takes comp_tdm_ra with TdmMultiDEpilogue.
+        self.assertTrue(ok(variant="multi_d"))
+        self.assertFalse(ok("cshuffle", variant="multi_d"))
 
     def test_lds_budget_follows_slots(self):
         # fp16 rcr 256x128x128 on 4x2x1 waves needs 104416B per slot: over the
@@ -1580,10 +1590,12 @@ class TestCtypesValidateCompTdmRa(unittest.TestCase):
 
     def test_non_plain_variants_rejected(self):
         self.assertRejected(COMP_TDM_RA_BATCHED_REJECT_REASON, variant="batched")
-        for variant in ("grouped", "multi_d", "multi_abd", "stream_k"):
+        for variant in ("grouped", "multi_abd", "stream_k"):
             self.assertRejected(
                 f"pipeline=comp_tdm_ra is not supported for {variant}", variant=variant
             )
+        # GemmKernelMultiD takes comp_tdm_ra with TdmMultiDEpilogue.
+        self.assertTrue(self._validate(variant="multi_d").is_valid)
         result = self._validate(variant="preshuffle")
         self.assertFalse(result.is_valid)
         self.assertIn("gemm_preshuffle has no comp_tdm_ra kernel", result.errors)
@@ -2015,8 +2027,14 @@ class TestGemmUtilsSweepGate(unittest.TestCase):
         self.assertFalse(self._ok("comp_tdm", "cshuffle"))
         self.assertFalse(self._ok("comp_tdm", "tdm", persist=True))
         self.assertFalse(self._ok("comp_tdm", "tdm", sched="interwave"))
-        for variant in ("multi_d", "grouped", "multi_abd"):
+        for variant in ("grouped", "multi_abd"):
             self.assertFalse(self._ok("comp_tdm", "tdm", variant=variant), variant)
+        # Multi-D: TDM epilogue (TdmMultiDEpilogue) only, never comp_tdm_v3.
+        self.assertTrue(self._ok("comp_tdm", "tdm", variant="multi_d"))
+        self.assertFalse(self._ok("comp_tdm_pc", "cshuffle", variant="multi_d"))
+        self.assertFalse(
+            self._ok("comp_tdm_v3", "cshuffle", waves=(4, 4, 1), variant="multi_d")
+        )
         # Stream-K takes comp_tdm_pc with either epilogue, persistent or not; the
         # epilogue is checked per reduction strategy by streamk_trait_reject_reason.
         for epi in ("tdm", "cshuffle"):

@@ -607,6 +607,24 @@ struct UniversalGemmKernel
     }();
 
     template <typename T>
+    using has_tdm_multi_d_epilogue_marker = decltype(T::kIsTdmMultiDEpilogue);
+    /// True for TdmMultiDEpilogue. The kernels that fuse D tensors (multi-D, batched) require it
+    /// with a TDM pipeline.
+    static constexpr bool kIsTdmMultiDEpilogue =
+        is_detected<has_tdm_multi_d_epilogue_marker, EpiloguePipeline>::value;
+
+    template <typename T>
+    using has_ds_row_broadcast_mask = decltype(T::kDsRowBroadcastMask);
+    /// Bit i set: the epilogue reads D_i as an N-vector broadcast over M
+    /// (TdmMultiDEpilogue's DsRowBroadcastMask), so D_i must be passed with row stride 0.
+    static constexpr index_t kDsRowBroadcastMask = []() {
+        if constexpr(is_detected<has_ds_row_broadcast_mask, EpiloguePipeline>{})
+            return static_cast<index_t>(EpiloguePipeline::kDsRowBroadcastMask);
+        else
+            return index_t{0};
+    }();
+
+    template <typename T>
     using has_exact_pad_mn = decltype(T::kExactPadMN);
     /// True for a pipeline whose kPadM is false only when its tiles divide M: the E view then pads
     /// M only as kPadM says.
@@ -776,6 +794,43 @@ struct UniversalGemmKernel
     CK_TILE_HOST static bool IsTdmDeviceSupported(const char* op_name)
     {
         return is_gfx125_supported() || RejectTdm(op_name, "requires a gfx125 device");
+    }
+
+    /// @brief Host checks shared by the kernels that fuse D tensors (multi-D, batched). The D
+    ///        tensors are added once per output tile, so split-K is rejected, and a
+    ///        row-broadcast D (kDsRowBroadcastMask) must have row stride 0: any other stride
+    ///        would silently drop all rows but the first.
+    CK_TILE_HOST static bool IsDsArgumentSupported(const char* op_name, const KernelArgs& kargs)
+    {
+        const bool log = ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING));
+        if(kargs.k_batch != 1)
+        {
+            if(log)
+            {
+                CK_TILE_ERROR(op_name, " with D tensors requires k_batch == 1!");
+            }
+            return false;
+        }
+        bool row_broadcast_ok = true;
+        static_for<0, NumDTensor, 1>{}([&](auto i) {
+            if constexpr(((kDsRowBroadcastMask >> i.value) & 1) != 0)
+            {
+                if(kargs.stride_Ds[i] != 0)
+                {
+                    if(log)
+                    {
+                        CK_TILE_ERROR(op_name,
+                                      ": D",
+                                      i.value,
+                                      " is row-broadcast in the epilogue, so its stride must be 0,"
+                                      " got ",
+                                      kargs.stride_Ds[i]);
+                    }
+                    row_broadcast_ok = false;
+                }
+            }
+        });
+        return row_broadcast_ok;
     }
 
     private:

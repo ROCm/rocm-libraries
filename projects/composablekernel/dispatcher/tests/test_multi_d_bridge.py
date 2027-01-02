@@ -212,15 +212,12 @@ class TestMultiDGfx1250Config(unittest.TestCase):
         self.assertEqual(tc["warp_tile_n"]["values"], [16])
         self.assertEqual(tc["warp_tile_k"]["values"], [32])
 
-    def test_gfx1250_config_keeps_multi_d_block(self):
-        # gfx1250 enablement must not drop the D-fusion knobs that make this a
-        # multi_d config rather than a plain GEMM config.
-        with open(self._GFX1250_CONFIG) as f:
-            data = json.load(f)
-        self.assertIn("multi_d_config", data)
-        md = data["multi_d_config"]
-        self.assertIn("elementwise_ops", md)
-        self.assertIn("num_d_tensors", md)
+    def test_sweeps_leave_computation_to_problems(self):
+        for path in _CONFIG_DIR.glob("*.json"):
+            with self.subTest(path=path):
+                md = json.loads(path.read_text()).get("multi_d_config", {})
+                self.assertNotIn("elementwise_ops", md)
+                self.assertNotIn("num_d_tensors", md)
 
 
 if __name__ == "__main__":

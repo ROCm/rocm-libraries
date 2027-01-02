@@ -49,7 +49,7 @@ and the multi-D ctypes lib force-includes one generated kernel header
 | Layer | File | Role |
 |---|---|---|
 | Codegen | `dispatcher/codegen/unified_gemm_codegen.py` | `GemmVariant.MULTI_D` (already present): `_multi_d_types`, `_launch_function_multi_d`, `_epilogue_code` (CShuffle multi-D). This PR adds `_multi_d_single_include`: re-exports `NumDTensor`/`DsDataType`/`DsLayout`/`DLayout`/`ElementWiseFn`/`GemmMultiDArgs` + `ALayout`/`BLayout`/`CLayout` and the `GEMM_KEY_MULTI_D`/`GEMM_KEY_NUM_D_TENSORS`/`GEMM_KEY_ELEMENTWISE_OP`/`GEMM_KEY_D_LAYOUT` macros under `CK_TILE_SINGLE_KERNEL_INCLUDE`. |
-| C API | `dispatcher/bindings/ctypes/multi_d_gemm_ctypes_lib.cpp` | Multi-D ABI; A/B/C + D device alloc/copy; layout-derived strides; fair-by-default timing (flush_cache=true, rotating_count=1000 to match Old-TE; env-tunable via `CK_TILE_BENCH_WARMUP`/`REPEAT`/`FLUSH`/`ROTATING`); `dispatcher_get_num_d_tensors`. |
+| C API | `dispatcher/bindings/ctypes/multi_d_gemm_ctypes_lib.cpp` | Multi-D ABI; A/B/C + D device alloc/copy (`d_tensor_bridge_common.hpp`); layout-derived A/B/C strides, per-D row strides (0 = bias); fair-by-default timing (flush_cache=true, rotating_count=1000 to match Old-TE; env-tunable via `CK_TILE_BENCH_WARMUP`/`REPEAT`/`FLUSH`/`ROTATING`); `dispatcher_get_num_d_tensors`. |
 | Python | `dispatcher/python/gemm_utils.py` | `MultiDGemmProblem` / `MultiDGemmResult`, `GpuMultiDGemmRunner`, `run_multi_d`, multi_d fields on `GemmKernelConfig` (`elementwise_op`/`num_d_tensors`/`d_layout`), 4-char `codegen_layout`, `_ctypes_source_name`, `expand_sweep(variant="multi_d")`. |
 | TE driver | `tile_engine/ops/gemm/gemm_multi_d_full_benchmark.py` | Generates configs, builds `.so`s in parallel, benchmarks in disposable per-GPU workers. |
 | TE worker | `tile_engine/ops/gemm/run_one_gemm_multi_d_kernel.py` | Runs one multi_d kernel; num-D read off the .so; fp32 reference for `--verify` (op(A@B, Ds)). |
@@ -67,8 +67,17 @@ int dispatcher_run_multi_d_gemm(
     void*        C,                        // host E/C out (MxN)
     int64_t M, int64_t N, int64_t K,
     float*  time_ms);                      // out: average kernel time
-// returns 0 ok, -1 HIP/bad-args/throw, -2 arguments unsupported by the kernel
+// returns 0 ok, -1 HIP/bad-args/throw, -3 arguments unsupported by the kernel
+
+int dispatcher_run_multi_d_gemm_strided(   // same, plus the row stride of every D:
+    const void* A, const void* B, const void** d_ptrs,
+    const int64_t* stride_Ds,              // 0 = bias (one N-vector), nullptr = packed
+    int num_d, void* C, int64_t M, int64_t N, int64_t K, float* time_ms);
 ```
+
+D_i holds `(M - 1) * stride_Ds[i] + N` elements. The batched bridge has the same
+D tensors plus a per-D batch stride (`dispatcher_run_batched_multi_d`, 0 = shared
+across the batch).
 
 The lib `hipMalloc`s A/B/C and each D, copies A/B/D host->device, memsets C,
 builds `GemmMultiDArgs` with strides derived from the compile-time
@@ -76,7 +85,7 @@ builds `GemmMultiDArgs` with strides derived from the compile-time
 `k_batch=1` (multi-D requires k_batch==1), then copies C back. The ABI is
 `void*` + element-size; the Python runner owns the numpy codecs.
 
-## Coverage (matches Old-TE gemm_multi_d exactly)
+## Coverage (the Old-TE gemm_multi_d surface, plus bf16, TDM and bias)
 
 | Layout \ Op | MultiDAdd | MultiDMultiply | PassThrough |
 |---|---|---|---|
@@ -85,8 +94,19 @@ builds `GemmMultiDArgs` with strides derived from the compile-time
 | ccrr | ✓ | ✓ | ✓ |
 | crrr | ✓ | ✓ | ✓ |
 
-- **dtype:** fp16 only (the TE `gemm_multi_d_instance_builder.py` argparse
-  restricts `--datatype` to `fp16`).
+- **dtype:** fp16 and bf16 (`MULTI_D_DTYPES`). Old-TE's builder is fp16 only, so
+  bf16 has no Old-TE parity slice.
+- **epilogue:** CShuffle (every arch); on gfx1250 the TDM pipelines (`comp_tdm`,
+  `comp_tdm_v2`, `comp_tdm_pc`, `comp_tdm_ra`; not `comp_tdm_v3`) with
+  `tdm`/`tdmstaged`, emitted as `TdmMultiDEpilogue` /
+  `TdmMultiDEpilogueStagedForPipeline`.
+- **bias:** a D with row stride 0 (`[N]`, `[1, N]`) is correct on every
+  epilogue. `multi_d_config.d_row_broadcast_mask` (bit i = D_i is a bias, TDM
+  epilogues only, `_bcast<mask>` in the name) makes the TDM epilogue read it once
+  per tile; the kernel then requires row stride 0 for those Ds.
+- **problems:** `--problems` entries with `d_tensors` run only on kernels with
+  as many Ds, MultiDAdd and a fitting mask (`gemm_utils.problem_d_strides`,
+  `d_tensor_fits`).
 - **layouts:** 4-char, `rcrr`/`rrrr`/`ccrr`/`crrr` — A/B vary, C and D are always
   row-major (last two chars `r`), matching the TE builder.
 - **num D tensors:** swept from `multi_d_config.num_d_tensors` (default `[1, 2]`).
