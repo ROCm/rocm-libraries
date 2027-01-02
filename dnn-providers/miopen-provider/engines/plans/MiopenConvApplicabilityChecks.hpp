@@ -67,7 +67,7 @@ void checkConvFwdBiasActivLayouts(
 //   - for a non-packed tensor: belong to an ungrouped convolution that is not 3D channels-last;
 //   - packed or not, have strides that provably keep every element at its own address (a
 //     conservative check: it also declines some strides whose elements are all distinct);
-//   - have at most 2^31 - 1 elements in x and y (plain and fused forward).
+//   - have at most 2^31 - 1 elements in x and y (fused forward only).
 //
 // Backward data (dy, w, dx) and backward weights (x, dy, dw): the three tensors must
 //   - share one data type, one of FLOAT, HALF, BFLOAT16;
@@ -97,8 +97,9 @@ void validateConvFwdIoTensors(const hipdnn_flatbuffers_sdk::data_objects::Tensor
                               const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& w,
                               const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& y);
 
-// Forward convolution size limit: x and y must each have at most 2^31 - 1 elements (ALMIOPEN-3242).
-// Reads only dims(), with an overflow-safe product, so it is safe on any dims.
+// Fused forward convolution size limit: x and y must each have at most 2^31 - 1 elements. Reads
+// only dims(), with an overflow-safe product, so it is safe on any dims. Plain forward has the
+// narrower REJECT_IF_WORKAROUND_ALMIOPEN_3242 (Workarounds.hpp) instead.
 void validateConvFwdSize(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& x,
                          const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& y);
 

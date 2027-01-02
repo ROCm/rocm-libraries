@@ -41,14 +41,13 @@ bool isApplicableFwd(const HipdnnMiopenHandle& handle,
     try
     {
         // Reject tensor combinations MIOpen mis-computes before any descriptor or MIOpen call.
-        // The size check reads only dims and runs first: it enforces the 2^31 - 1 element limit
-        // (ALMIOPEN-3242), which the io validators do not.
+        // The io validators run first: the workarounds rely on the dims and strides they check.
         const auto& tensorMap = opGraph.getTensorMap();
         const auto& x = miopen_utils::findTensorAttributes(tensorMap, attr.x_tensor_uid());
         const auto& w = miopen_utils::findTensorAttributes(tensorMap, attr.w_tensor_uid());
         const auto& y = miopen_utils::findTensorAttributes(tensorMap, attr.y_tensor_uid());
-        conv_applicability::validateConvFwdSize(x, y);
         conv_applicability::validateConvFwdIoTensors(x, w, y);
+        REJECT_IF_WORKAROUND_ALMIOPEN_3242(x, w, y);
         REJECT_IF_WORKAROUND_ALMIOPEN_3776(handle, x, w, y);
 
         const ConvFwdParams params(attr, tensorMap, deterministicEnabled);
