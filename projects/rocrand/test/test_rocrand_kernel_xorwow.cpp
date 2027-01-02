@@ -22,6 +22,8 @@
 #include <stdio.h>
 
 #include <cmath>
+#include <cstring>
+#include <random>
 #include <type_traits>
 #include <vector>
 
@@ -279,6 +281,204 @@ TEST(rocrand_kernel_xorwow, rocrand)
     }
     mean = mean / output_size;
     EXPECT_NEAR(mean, 0.5, 0.1);
+}
+
+TEST(rocrand_kernel_xorwow, rocrand_same_as_host)
+{
+    // Every number of the device engine must be the number of the host engine,
+    // whatever instructions the device code uses for the xorshift step.
+    typedef rocrand_state_xorwow state_type;
+
+    const unsigned int states      = 256;
+    const size_t       output_size = states * 4096;
+    unsigned int*      output;
+    HIP_CHECK(hipMallocHelper(&output, output_size * sizeof(unsigned int)));
+
+    hipLaunchKernelGGL(HIP_KERNEL_NAME(rocrand_kernel<state_type>),
+                       dim3(states / 64),
+                       dim3(64),
+                       0,
+                       0,
+                       output,
+                       output_size);
+    HIP_CHECK(hipGetLastError());
+
+    std::vector<unsigned int> output_host(output_size);
+    HIP_CHECK(hipMemcpy(output_host.data(),
+                        output,
+                        output_size * sizeof(unsigned int),
+                        hipMemcpyDeviceToHost));
+    HIP_CHECK(hipFree(output));
+
+    size_t mismatches = 0;
+    for(unsigned int state_id = 0; state_id < states; state_id++)
+    {
+        state_type state;
+        rocrand_init(0, state_id, 123ULL, &state); // as rocrand_kernel does
+        for(size_t index = state_id; index < output_size; index += states)
+        {
+            mismatches += output_host[index] != rocrand(&state);
+        }
+    }
+    EXPECT_EQ(mismatches, size_t{0});
+}
+
+// One rocrand_normal call that generates (two XORWOW steps and a Box-Muller pair) and one that
+// returns the kept float, from the raw state words in[10 * i ...]. The words after each call go
+// to out, the two results to normal; the pair of the same state computed with two rocrand()
+// calls and normal_distribution2 goes to expected. One rocrand_normal2 call on the same state: its
+// words go to out2, its pair to normal2.
+__global__
+void rocrand_normal_pair_step_kernel(const unsigned int* in,
+                                     unsigned int*       out,
+                                     float*              normal,
+                                     float*              expected,
+                                     unsigned int*       out2,
+                                     float*              normal2,
+                                     const size_t        states)
+{
+    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i >= states)
+    {
+        return;
+    }
+    rocrand_state_xorwow state;
+    memcpy(&state, in + 10 * i, sizeof(state));
+    rocrand_state_xorwow copy  = state;
+    rocrand_state_xorwow copy2 = state;
+    const float2         p     = rocrand_normal2(&copy2);
+    normal2[2 * i]             = p.x;
+    normal2[2 * i + 1]         = p.y;
+    memcpy(out2 + 10 * i, &copy2, sizeof(copy2));
+    normal[2 * i] = rocrand_normal(&state);
+    memcpy(out + 20 * i, &state, sizeof(state));
+    normal[2 * i + 1] = rocrand_normal(&state);
+    memcpy(out + 20 * i + 10, &state, sizeof(state));
+    const unsigned int n1 = rocrand(&copy);
+    const unsigned int n2 = rocrand(&copy);
+    const float2       r  = rocrand_device::detail::normal_distribution2(n1, n2);
+    expected[2 * i]       = r.x;
+    expected[2 * i + 1]   = r.y;
+}
+
+TEST(rocrand_kernel_xorwow, rocrand_normal_pair_step_same_as_host)
+{
+    // The XORWOW step that rocrand_normal makes on the device (two numbers at once on some
+    // targets) must give the state words of two host next() calls, and the Box-Muller pair of
+    // the two numbers; the second call returns the kept float and restores the marker.
+    // rocrand_normal2 must make the same step and pair and leave the kept-float word alone.
+    // States: zero, every single bit of d and x[0..4] (a basis of the xorshift part, which is
+    // linear over GF(2)), and random states.
+    static_assert(sizeof(rocrand_state_xorwow) == 40, "the 40-byte XORWOW state");
+    constexpr unsigned int    no_float      = 0x4eff8000u; // (float)ROCRAND_NAN_FLOAT
+    constexpr size_t          random_states = size_t{1} << 22;
+    std::vector<unsigned int> in;
+    auto                      add = [&](unsigned int d, const unsigned int(&x)[5])
+    {
+        const unsigned int w[10] = {0, 0, no_float, d, x[0], x[1], x[2], x[3], x[4], 0};
+        in.insert(in.end(), w, w + 10);
+    };
+    add(0, {0, 0, 0, 0, 0});
+    for(unsigned int word = 0; word < 6; word++)
+    {
+        for(unsigned int bit = 0; bit < 32; bit++)
+        {
+            unsigned int x[5]             = {0, 0, 0, 0, 0};
+            unsigned int d                = 0;
+            (word == 0 ? d : x[word - 1]) = 1u << bit;
+            add(d, x);
+        }
+    }
+    std::mt19937 engine(299);
+    for(size_t i = 0; i < random_states; i++)
+    {
+        const unsigned int d = engine();
+        unsigned int       x[5];
+        for(unsigned int& w : x)
+        {
+            w = engine();
+        }
+        add(d, x);
+    }
+    const size_t states = in.size() / 10;
+
+    unsigned int* d_in;
+    unsigned int* d_out;
+    float*        d_normal;
+    float*        d_expected;
+    unsigned int* d_out2;
+    float*        d_normal2;
+    HIP_CHECK(hipMallocHelper(&d_in, in.size() * sizeof(unsigned int)));
+    HIP_CHECK(hipMallocHelper(&d_out, 2 * in.size() * sizeof(unsigned int)));
+    HIP_CHECK(hipMallocHelper(&d_normal, 2 * states * sizeof(float)));
+    HIP_CHECK(hipMallocHelper(&d_expected, 2 * states * sizeof(float)));
+    HIP_CHECK(hipMallocHelper(&d_out2, in.size() * sizeof(unsigned int)));
+    HIP_CHECK(hipMallocHelper(&d_normal2, 2 * states * sizeof(float)));
+    HIP_CHECK(hipMemcpy(d_in, in.data(), in.size() * sizeof(unsigned int), hipMemcpyHostToDevice));
+    hipLaunchKernelGGL(rocrand_normal_pair_step_kernel,
+                       dim3((states + 255) / 256),
+                       dim3(256),
+                       0,
+                       0,
+                       d_in,
+                       d_out,
+                       d_normal,
+                       d_expected,
+                       d_out2,
+                       d_normal2,
+                       states);
+    HIP_CHECK(hipGetLastError());
+    std::vector<unsigned int> out(2 * in.size());
+    std::vector<unsigned int> normal(2 * states), expected(2 * states);
+    HIP_CHECK(
+        hipMemcpy(out.data(), d_out, out.size() * sizeof(unsigned int), hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(normal.data(), d_normal, normal.size() * 4, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(expected.data(), d_expected, expected.size() * 4, hipMemcpyDeviceToHost));
+    std::vector<unsigned int> out2(in.size());
+    std::vector<unsigned int> normal2(2 * states);
+    HIP_CHECK(
+        hipMemcpy(out2.data(), d_out2, out2.size() * sizeof(unsigned int), hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(normal2.data(), d_normal2, normal2.size() * 4, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipFree(d_in));
+    HIP_CHECK(hipFree(d_out));
+    HIP_CHECK(hipFree(d_normal));
+    HIP_CHECK(hipFree(d_expected));
+    HIP_CHECK(hipFree(d_out2));
+    HIP_CHECK(hipFree(d_normal2));
+
+    size_t               word_mismatches = 0, value_mismatches = 0;
+    rocrand_state_xorwow host;
+    for(size_t i = 0; i < states; i++)
+    {
+        memcpy(&host, in.data() + 10 * i, sizeof(host));
+        rocrand(&host);
+        rocrand(&host);
+        unsigned int want[10];
+        memcpy(want, &host, sizeof(host));
+        // rocrand_normal2: the step, with the kept-float word as it was (no_float)
+        for(unsigned int w = 0; w < 10; w++)
+        {
+            word_mismatches += out2[10 * i + w] != want[w];
+        }
+        value_mismatches += normal2[2 * i] != expected[2 * i];
+        value_mismatches += normal2[2 * i + 1] != expected[2 * i + 1];
+        // after the first call: the second value of the pair is kept
+        want[2] = expected[2 * i + 1];
+        for(unsigned int w = 0; w < 10; w++)
+        {
+            word_mismatches += out[20 * i + w] != want[w];
+        }
+        // after the second call: the same words, with the marker back
+        want[2] = no_float;
+        for(unsigned int w = 0; w < 10; w++)
+        {
+            word_mismatches += out[20 * i + 10 + w] != want[w];
+        }
+        value_mismatches += normal[2 * i] != expected[2 * i];
+        value_mismatches += normal[2 * i + 1] != expected[2 * i + 1];
+    }
+    EXPECT_EQ(word_mismatches, size_t{0});
+    EXPECT_EQ(value_mismatches, size_t{0});
 }
 
 TEST(rocrand_kernel_xorwow, rocrand_uniform)
