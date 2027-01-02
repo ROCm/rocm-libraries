@@ -30,6 +30,7 @@
 #include <dlfcn.h>
 #endif
 
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 
@@ -78,6 +79,11 @@ void PassBuilder::applyExtensionPoint(PipelineExtensionPoint EP, PassManager& PM
     for (const auto& cb : it->second) {
         cb(PM, module);
     }
+}
+
+bool PassBuilder::hasExtensionCallbacks() const {
+    return std::any_of(callbacks_.begin(), callbacks_.end(),
+                       [](const auto& entry) { return !entry.second.empty(); });
 }
 
 struct PassBuilder::FactoryRegistry {
