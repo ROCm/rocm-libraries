@@ -129,13 +129,24 @@ jobs:
       # latter is a classification that can widen to every configured project
       # or collapse to empty, neither of which means "this change touched
       # hipBLASLt" (or hipSPARSELt, or RPP).
+      #
+      # The paths come from git, not from the pulls/files or compare REST API:
+      # GitHub stops rendering a large diff with HTTP 422 ("this diff is taking
+      # too long to generate") and lists at most 3000 files. Depth 2 gives the
+      # merge commit of a pull_request event and its base parent. A sparse
+      # checkout fetches with blob:none, so the diff reads trees only.
+      - name: Checkout commits to diff
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: .github/workflows/therock-multi-arch-ci.yml
+          sparse-checkout-cone-mode: false
+
       - name: Resolve CI overrides from changed paths
         id: ci-overrides
         env:
-          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
@@ -144,14 +155,18 @@ jobs:
           # Changed paths for this event. workflow_dispatch has no diff to
           # inspect, so the list stays empty and every override stays off.
           files=""
+          # --no-renames keeps the diff on trees: rename detection would read
+          # blobs, which the blob:none fetch does not have. A rename then lists
+          # both the old and the new path.
           if [[ "${EVENT_NAME}" == "pull_request" ]]; then
-            files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" \
-                      --jq '.[].filename')
+            # HEAD is the merge commit and HEAD^1 is the base tip, so this is
+            # the set of paths the pull request changes.
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
           elif [[ "${EVENT_NAME}" == "push" && "${BEFORE_SHA}" == *[!0]* ]]; then
             # A branch-creation push reports an all-zero (or empty) "before"
             # SHA, which is not a comparable range.
-            files=$(gh api --paginate "repos/${REPO}/compare/${BEFORE_SHA}...${HEAD_SHA}" \
-                      --jq '.files[].filename')
+            git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "${BEFORE_SHA}"
+            files=$(git diff --name-only --no-renames "${BEFORE_SHA}" "${HEAD_SHA}")
           fi
 
           # TEMPORARY: hipBLASLt and hipSPARSELt gfx950 presubmit trial. Remove
