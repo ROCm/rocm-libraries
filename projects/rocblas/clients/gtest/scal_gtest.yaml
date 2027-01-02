@@ -179,6 +179,54 @@ Tests:
       - scal_strided_batched_ex: *scal_ex_bfloat_half_single_double_complex_real_precisions
       - scal_strided_batched_ex: *scal_ex_single_double_complex_real_alpha_complex_out
 
+# ROCBLAS-1467 diag (DIAGNOSTIC BRANCH ONLY - do not merge).
+# The intermittent CI failure is scal_batched f64_c, incx 2, N 33792, batch_count 5:
+# 16-byte writes with 16-byte gaps, batches packed back-to-back (bases not 128B
+# aligned), 5.16 MiB total. Each case below changes one of those factors.
+
+  # Same total bytes (5.16 MiB) and packing, but 8-byte elements.
+  - name: rocblas1467_elem_size
+    category: quick
+    N: [ 67584 ]
+    incx: [ 2 ]
+    alpha_beta: *alpha_beta_range
+    batch_count: [ 5 ]
+    function:
+      - scal_batched: *single_precision_complex
+
+  # Same packed, misaligned layout as the failing case (stride_x = 1+(N-1)*incx
+  # = 67583) but strided-batched, i.e. no device pointer array.
+  - name: rocblas1467_strided_packed
+    category: quick
+    N: [ 33792 ]
+    incx: [ 2 ]
+    alpha_beta: *alpha_beta_range
+    batch_count: [ 5 ]
+    stride_scale: [ 0.99999 ]
+    function:
+      - scal_strided_batched: *double_precision_complex
+
+  # Failing configuration with fewer / more batches: is it always the last batch,
+  # and does it depend on total size?
+  - name: rocblas1467_batch_count
+    category: quick
+    N: [ 33792 ]
+    incx: [ 2 ]
+    alpha_beta: *alpha_beta_range
+    batch_count: [ 4, 6, 8 ]
+    function:
+      - scal_batched: *double_precision_complex
+
+  # 16-byte writes with 48-byte gaps (one element per 64 bytes).
+  - name: rocblas1467_incx4
+    category: quick
+    N: [ 33792 ]
+    incx: [ 4 ]
+    alpha_beta: *alpha_beta_range
+    batch_count: [ 5 ]
+    function:
+      - scal_batched: *double_precision_complex
+
 # pre_checkin
 
   - name: blas1_scal_internal_api
