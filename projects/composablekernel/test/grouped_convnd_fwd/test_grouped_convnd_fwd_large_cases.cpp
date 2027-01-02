@@ -26,7 +26,7 @@ class TestGroupedConvndFwd : public ::testing::Test
     {
         if constexpr(std::is_same_v<DataType, float>)
         {
-            if(ck::is_wmma_supported())
+            if(ck::is_wmma_supported() && !ck::is_gfx125_supported())
             {
                 GTEST_SKIP() << "Skipping test: WMMA architecture doesn't support FP32";
             }
