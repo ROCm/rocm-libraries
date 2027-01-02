@@ -71,6 +71,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestGpuSdpaBwdPlan.cpp
     TestGpuSdpaFwdPlan.cpp
     TestGpuSdpaFwdPlanZeroDropout.cpp
+    TestGpuSdpaPhiloxPlan.cpp
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:TestGpuSdpaFwdPlanVllmForm.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:TestGpuSdpaFwdPlanSeqLenKvOnly.cpp>
     TestGpuSdpaPagedFwdPlan.cpp
@@ -164,6 +165,7 @@ add_executable(hipdnn_gpu_ref_tests
     gpu-ref/TestGpuFpReferenceConvolution.cpp
     gpu-ref/TestGpuFpReferenceSdpa.cpp
     gpu-ref/TestGpuFpReferenceSdpaBwd.cpp
+    gpu-ref/TestGpuFpReferenceSdpaPhilox.cpp
     gpu-ref/TestGpuFpReferenceSdpaRagged.cpp
     gpu-ref/TestGpuFpReferenceDgrad.cpp
     gpu-ref/TestGpuFpReferenceLayernormBwd.cpp

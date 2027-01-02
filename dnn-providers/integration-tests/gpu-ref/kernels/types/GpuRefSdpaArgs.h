@@ -288,3 +288,20 @@ struct SdpaScaleOutArgs
 // NOLINTEND(misc-non-private-member-variables-in-classes,
 //           readability-identifier-naming,
 //           modernize-avoid-c-arrays)
+
+// --- Philox dropout keep mask (SEM-015) ---
+// mask: packed float [rows, seqKv] with rows = B * H_q * Sq; threshold is the int32 an element's
+// word must exceed to be kept.
+// NOLINTBEGIN(misc-non-private-member-variables-in-classes,
+//             readability-identifier-naming)
+struct SdpaPhiloxMaskArgs
+{
+    float* mask;
+    unsigned long long seed;
+    unsigned long long offset;
+    long long rows;
+    long long seqKv;
+    int threshold;
+};
+// NOLINTEND(misc-non-private-member-variables-in-classes,
+//           readability-identifier-naming)

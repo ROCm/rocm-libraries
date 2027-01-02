@@ -201,20 +201,27 @@ TEST(TestSdpaFwdPlanZeroDropout, Applicability)
 }
 
 // Each case changes one field of the accepted probability-0 graph.
-TEST(TestSdpaFwdPlanZeroDropout, DeclinesEveryOtherForm)
+TEST(TestSdpaFwdPlanZeroDropout, AcceptsWellFormedSeedAndProbabilityAndDeclinesTheRest)
 {
     // A seed or offset the graph names but does not hold.
     EXPECT_FALSE(applicable(zeroProbability(), {OFFSET}));
     EXPECT_FALSE(applicable(zeroProbability(), {SEED}));
 
-    // A probability above 0 still needs the rng_dump.
+    // A probability in (0, 1) with a seed and an offset is Philox dropout, whose mask the
+    // reference draws; any other probability, or a missing seed, is not.
     auto dropping = zeroProbability();
     dropping.dropout_probability = 0.1F;
-    EXPECT_FALSE(applicable(dropping, {SEED, OFFSET}));
+    EXPECT_TRUE(applicable(dropping, {SEED, OFFSET}));
     dropping.dropout_probability = std::numeric_limits<float>::denorm_min();
+    EXPECT_TRUE(applicable(dropping, {SEED, OFFSET}));
+    dropping.dropout_probability = 1.0F;
     EXPECT_FALSE(applicable(dropping, {SEED, OFFSET}));
     dropping.dropout_probability = std::numeric_limits<float>::quiet_NaN();
     EXPECT_FALSE(applicable(dropping, {SEED, OFFSET}));
+    auto seedless = zeroProbability();
+    seedless.dropout_probability = 0.1F;
+    seedless.seed_tensor_uid.reset();
+    EXPECT_FALSE(applicable(seedless, {OFFSET}));
 
     // Probability 0 beside cuDNN's explicit mask and scale is a graph half in each form.
     auto withMask = zeroProbability();
@@ -233,7 +240,8 @@ TEST(TestSdpaFwdPlanZeroDropout, DeclinesEveryOtherForm)
     EXPECT_FALSE(applicable(withScale, {SEED, OFFSET, {SCALE_UID, DataType::FLOAT, {1}}}));
 }
 
-// With an rng_dump, probability 0 is the Philox-with-dump form, unchanged (the dump is the mask).
+// With an rng_dump, probability 0 is the Philox-with-dump form, unchanged (the plan writes an
+// all-ones mask into the dump).
 TEST(TestSdpaFwdPlanZeroDropout, WithAnRngDumpKeepsTheDumpForm)
 {
     auto withDump = zeroProbability();

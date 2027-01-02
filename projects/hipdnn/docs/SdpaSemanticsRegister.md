@@ -246,8 +246,8 @@ batch when `seq_len_q/kv` are set).
 ### SEM-015: Dropout
 
 - **Status:** Aligned (cuDNN's explicit-mask ("custom") dropout, CPU and GPU references; Philox dropout with
-  RNG_DUMP, forward and backward; Philox dropout from seed and offset, served by the FlyDSL backward engines). The
-  references decline Philox dropout without RNG_DUMP.
+  RNG_DUMP, forward and backward; Philox dropout from seed and offset, served by the FlyDSL backward engines and
+  drawn by the CPU and GPU references).
 - **cuDNN:** forward `O = (P ∘ M · s) V` with mask M `[B|1, H|1, Sq, Skv]` and `dropout_scale` s; Stats are the
   pre-dropout softmax's. Backward (composite lowering, `scaled_dot_product_flash_attention.h`):
   `D = rowsum(dO ∘ O) · dropout_scale_inv` (1 when absent), `dS = s · P ∘ (M ∘ dP − D)`, `dV = (P ∘ M · s)ᵀ dO`,
@@ -256,15 +256,23 @@ batch when `seq_len_q/kv` are set).
 - **PyTorch / AOTriton:** Philox dropout with seed/offset; the keep mask is not exposed except through test
   helpers (`_fill_mem_eff_dropout_mask_`).
 - **hipDNN today:** the CPU forward and backward references implement the explicit-mask form (FLOAT mask,
-  one-element FLOAT scale, optional scale_inv). `dropout_probability` / seed / offset without RNG_DUMP are
-  declined: no reference can reproduce a kernel's random stream. Pinned by `TestCpuFpReferenceSdpaGradCheck.ExplicitMaskDropout`
+  one-element FLOAT scale, optional scale_inv). Without RNG_DUMP the CPU and GPU references draw the Philox mask
+  below from `dropout_probability` in (0, 1) and an INT32 or INT64 seed and offset (INT32 sign-extended to 64
+  bits). Pinned by `TestCpuFpReferenceSdpaGradCheck.ExplicitMaskDropout`
   (mutation: dropping the scale_inv factor fails dQ, dK and dBias).
 - **Philox dropout:** validated through RNG_DUMP. A forward graph with `dropout_probability`, seed,
   offset and an `rng_dump` output FLOAT `[B, H_q, Sq, Skv]` is accepted by the CPU and GPU forward references, which
-  read the engine's dumped keep mask as the explicit mask with scale `1/(1−p)`. Forward engines that claim Philox
-  dropout must support RNG_DUMP; the backward node has no `rng_dump`. Without RNG_DUMP the forward references decline (no exact oracle). The integration harness checks the
-  dumped mask (values in {0, 1}, keep rate within a 6-sigma binomial bound of `1−p`), copies it into the reference
-  run and does not compare `rng_dump` itself (`harness/bundle/RngDumpHandoff.hpp`).
+  draw the mask below from the seed, offset and probability, write it into the dump (whatever the dump held; all
+  ones at probability 0) and apply it with scale `1/(1−p)`. Forward engines that claim Philox
+  dropout must support RNG_DUMP. Without RNG_DUMP the CPU and GPU
+  references draw the mask below from the seed, offset and probability, forward and backward, with K and V not
+  paged; an engine with another stream fails against them. The integration harness checks the engine's
+  dumped mask (values in {0, 1}, keep rate within a 6-sigma binomial bound of `1−p`), then compares it with the
+  reference's own dump, element by element and bit for bit, over the live positions only: the rows below
+  `seq_len_q` and the keys below `seq_len_kv` of each batch, padded or packed (the entries past them are draws
+  nobody uses). It names the first differing element (batch, head, row, key). `rng_dump` stays out of the
+  tolerance comparison, and a golden verifier, which has no reference dump, does not compare it
+  (`harness/bundle/RngDumpHandoff.hpp`).
 - **Philox mask bits (hipDNN extension; cuDNN does not define them):** engines that implement Philox dropout
   draw AOTriton's mask, so a PyTorch-on-ROCm backward can regenerate it: bit for bit with AOTriton 0.14.1
   (PyTorch 2.16) and later; AOTriton 0.11.1 (PyTorch 2.10) swaps words 1 and 2 of each group of four keys, and
@@ -284,9 +292,13 @@ batch when `seq_len_q/kv` are set).
   - So the dense, padded and packed forms of one problem draw the same mask, and the RNG dump of a padded or
     packed graph is the dense FLOAT `[B, H_q, Sq, Skv]` at those positions. Its entries past a sequence's lengths
     hold draws the engine discards.
-  - The references run a packed graph as its dense padded rewrite with the dump as the mask
-    (`TestRaggedSdpaDensify.PhiloxDropoutThroughTheRewriteAppliesTheDenseDump`,
-    `TestGpuRaggedSdpaDensifyDevice.PhiloxDropoutWithItsDumpMatchesCpu`).
+  - The references run a packed graph as its dense padded rewrite, draw the padded twin's mask and, with a dump,
+    write it into the dense dump
+    (`TestRaggedSdpaDensify.PhiloxDropoutThroughTheRewriteWritesThePaddedTwinsMaskToTheDump`,
+    `TestGpuRaggedSdpaDensifyDevice.PhiloxDropoutWithItsDumpMatchesCpu`). Without a dump the CPU and GPU
+    references draw the padded twin's mask
+    (`TestRaggedSdpaDensify.PhiloxDropoutWithoutDumpDrawsThePaddedTwinsMask`,
+    `TestGpuRaggedSdpaDensifyDevice.PhiloxDropoutWithoutADumpMatchesCpu`).
 - **Probability 0 (forward Aligned, backward Diverges; without `rng_dump`):** a forward graph with `dropout_probability = 0` and no `rng_dump`,
   explicit mask or `dropout_scale` drops nothing, so the CPU and GPU forward references compute it as no dropout
   (`isSdpaZeroProbabilityDropout`): bit-identical to the graph without dropout fields. A seed and an offset may be
@@ -297,16 +309,22 @@ batch when `seq_len_q/kv` are set).
   unified node sets dropout only for a probability other than 0, `:2449`). Pinned by
   `TestSdpaFwdPlanZeroDropout` and `TestGpuSdpaFwdPlanZeroDropoutDevice`. The backward references treat the same form as no
   dropout (`isSdpaZeroProbabilityDropout` on the backward attributes, which also requires `dropout_scale_inv` absent):
-  dQ, dK and dV are bit-identical to the graph without dropout fields. The decline of `dropout_probability`, seed and
-  offset in "hipDNN today" applies to a probability above 0 and to a seed or offset named without a probability.
+  dQ, dK and dV are bit-identical to the graph without dropout fields. A seed or offset named without a probability
+  is declined by every reference.
   Pinned by `TestSdpaBwdPlanZeroDropout` and `TestGpuSdpaBwdPlanZeroDropoutDevice`. The backward diverges from
   cudnn-frontend v1.24.0, whose backward builds its RNG node from seed and offset whatever the probability
   (`scaled_dot_product_flash_attention.h:1496-1512`), where hipDNN's backward reads neither at probability 0; it is
   listed in [KNOWN_DIVERGENCES.md](./KNOWN_DIVERGENCES.md#sdpa-dropout-random-stream).
-- **Backward RNG_DUMP:** a backward graph with `dropout_probability` in `(0, 1)`, seed, offset and an `rng_dump`
+- **Probability 0 with `rng_dump` (Diverges from cuDNN forward):** when `rng_dump` is attached at
+  `dropout_probability = 0` with an INT32 or INT64 seed and offset, both the forward and backward CPU and GPU
+  references write an all-ones keep mask (`1.0`) into `rng_dump`. In contrast, `cudnn-frontend v1.24.0` skips
+  dropout completely at forward `p == 0` (leaving `rng_dump` unwritten), and FlyDSL declines `rng_dump` at `p == 0`;
+  listed in [KNOWN_DIVERGENCES.md](./KNOWN_DIVERGENCES.md#sdpa-dropout-random-stream).
+- **Backward RNG_DUMP:** a backward graph with `dropout_probability` in `[0, 1)`, seed, offset and an `rng_dump`
   output (set with `set_rng_dump`, FLOAT `[B, H_q, Sq, Skv]`) is accepted by the CPU and GPU backward references.
-  They use the engine's backward dump as the explicit mask with `dropout_scale = 1/(1−p)` and
-  `dropout_scale_inv = 1−p`, as above. The harness hand-off scans the backward node the same way. cuDNN's frontend
+  They draw the mask (all ones at probability 0), write it into the backward dump and apply it with
+  `dropout_scale = 1/(1−p)` and `dropout_scale_inv = 1−p`, as above. The harness hand-off scans the backward node
+  the same way. cuDNN's frontend
   validates nothing about the dump and ignores it without a dropout probability; hipDNN's frontend also stores it
   unchecked, and a reference or engine declines a dump with no Philox dropout (cause `rng_dump`).
 - **Forward and backward dumps:** the contract is that both are bitwise equal for the same `(seed, offset, p,

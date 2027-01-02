@@ -148,6 +148,16 @@ Outputs run(std::vector<uint8_t> graph, bool gpu)
     return {{oData, oData + o.elementCount()}, {lseData, lseData + lse.elementCount()}};
 }
 
+std::vector<uint8_t> withProbability(const std::vector<uint8_t>& graph, float probability)
+{
+    const auto unpacked = UnPackGraph(graph.data());
+    auto* sdpa = unpacked->nodes.front()->attributes.AsSdpaAttributes();
+    sdpa->dropout_probability = probability;
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(Graph::Pack(builder, unpacked.get()));
+    return {builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize()};
+}
+
 bool bitsEqual(const std::vector<float>& a, const std::vector<float>& b)
 {
     return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
@@ -178,20 +188,33 @@ TEST(TestGpuSdpaFwdPlanZeroDropoutDevice, EqualsNoDropoutBitForBitAndTheCpuExecu
     }
 }
 
-// The GPU executor's gate is the shared one: a probability above 0 still needs the rng_dump.
-TEST(TestGpuSdpaFwdPlanZeroDropout, DeclinesAProbabilityAboveZeroWithoutADump)
+TEST(TestGpuSdpaFwdPlanZeroDropout, AcceptsAProbabilityAboveZeroWithSeedAndOffsetAndNoDump)
 {
-    auto graph = makeGraph(true, true);
     hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
+    auto graph = withProbability(makeGraph(true, true), 0.1F);
     EXPECT_TRUE(executor.isApplicable(graph.data(), graph.size()));
+}
 
-    const auto unpacked = UnPackGraph(graph.data());
-    auto* sdpa = unpacked->nodes.front()->attributes.AsSdpaAttributes();
-    ASSERT_NE(sdpa, nullptr);
-    sdpa->dropout_probability = 0.1F;
-    flatbuffers::FlatBufferBuilder builder;
-    builder.Finish(Graph::Pack(builder, unpacked.get()));
-    EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+TEST(TestGpuSdpaFwdPlanZeroDropoutDevice, RunsAProbabilityAboveZeroAndEqualsTheCpuExecutor)
+{
+    SKIP_IF_NO_DEVICES();
+    const auto graph = withProbability(makeGraph(true, true), 0.1F);
+    const auto noDropout = run(makeGraph(false, false), true);
+    const auto gpu = run(graph, true);
+    const auto cpu = run(graph, false);
+
+    ASSERT_EQ(gpu.o.size(), cpu.o.size());
+    bool differsFromNoDropout = false;
+    for(size_t i = 0; i < cpu.o.size(); ++i)
+    {
+        EXPECT_NEAR(gpu.o[i], cpu.o[i], 2e-5F) << "O[" << i << "]";
+        differsFromNoDropout = differsFromNoDropout || gpu.o[i] != noDropout.o[i];
+    }
+    EXPECT_TRUE(differsFromNoDropout);
+    for(size_t i = 0; i < cpu.lse.size(); ++i)
+    {
+        EXPECT_NEAR(gpu.lse[i], cpu.lse[i], 2e-5F) << "LSE[" << i << "]";
+    }
 }
 
 namespace
