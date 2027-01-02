@@ -1560,10 +1560,9 @@ TEST(ReferenceFastPath, GradientEligibility)
         setBiasGradient(single, src);
         EXPECT_TRUE(isFastPathEligible(single));
 
-        // ReductionCPU reduces one batch only; the slow path keeps the others.
         auto batched = makeGradientProblem(4, 4, 4, false, false, 2);
         setBiasGradient(batched, src);
-        EXPECT_FALSE(isFastPathEligible(batched));
+        EXPECT_TRUE(isFastPathEligible(batched));
     }
 }
 
@@ -1678,32 +1677,64 @@ TEST(ReferenceFastPath, GradientBiasFollowsElementsToValidate)
     }
 }
 
-TEST(ReferenceFastPath, BatchedBiasGradientReportsUnsupportedShape)
+TEST(ReferenceBiasReduction, BatchedInputsRespectSourceAndOutputStrides)
 {
-    for(auto src :
-        {ContractionProblemGemm::A, ContractionProblemGemm::B, ContractionProblemGemm::D})
+    using Tensor = ContractionProblemGemm::TENSOR;
+    const size_t m = 3, n = 5, batches = 2;
+    for(auto source : {Tensor::A, Tensor::B, Tensor::D})
+    for(bool transpose : {false, true})
+    for(size_t k : {size_t{0}, size_t{7}})
+    for(size_t padding : {size_t{0}, size_t{4}})
+    for(float alpha : {0.0f, 2.0f})
+    for(bool fast : {false, true})
     {
-        auto problem = makeGradientProblem(1, 1, 1, false, false, 2);
-        setBiasGradient(problem, src);
-        EXPECT_FALSE(isFastPathEligible(problem));
-        std::vector<float> a(2, 1.0f), b(2, 1.0f), c(2, 0.0f), d(2, 0.0f);
-        float              bias = 99.0f;
-        for(bool fast : {false, true})
+        SCOPED_TRACE(testing::Message() << "source " << source << ", transpose " << transpose
+                     << ", K " << k << ", padding " << padding << ", alpha " << alpha
+                     << ", fast " << fast);
+        auto problem = ContractionProblemGemm::GEMM(
+            transpose, transpose, m, n, k, transpose ? std::max(k, size_t{1}) : m,
+            transpose ? n : std::max(k, size_t{1}), m, 1.0, false, batches);
+        problem.setAlphaType(rocisa::DataType::Float);
+        problem.setBetaType(rocisa::DataType::Float);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setUseBias(1);
+        problem.setUseGradient(true);
+        size_t length = source == Tensor::B ? n : m;
+        size_t stride = length + padding;
+        problem.setBias(rocisa::DataType::Float, length, stride, true, source);
+        std::vector<float> a(problem.a().totalAllocatedElements(), 0);
+        std::vector<float> b(problem.b().totalAllocatedElements(), 0);
+        auto const& tensor = source == Tensor::A ? problem.a() : problem.b();
+        auto& input = source == Tensor::A ? a : b;
+        const size_t reduce = source == Tensor::A ? (transpose ? 0 : 1)
+                                                  : (transpose ? 1 : 0);
+        for(size_t batch = 0; batch < batches; ++batch)
+        for(size_t i = 0; i < length; ++i)
+        for(size_t j = 0; j < (source == Tensor::D ? 0 : k); ++j)
         {
-            SCOPED_TRACE(testing::Message() << "source " << src << ", fast " << fast);
-            ContractionInputs inputs(a.data(), b.data(), c.data(), d.data(), 1.0f, 0.0f);
-            inputs.bias = &bias;
-            try
-            {
-                SolveGemmCPU(problem, inputs, -1, fast);
-                FAIL() << "Expected an unsupported bias-gradient shape error";
-            }
-            catch(std::runtime_error const& e)
-            {
-                EXPECT_NE(std::string(e.what()).find("single batch"), std::string::npos);
-                EXPECT_NE(std::string(e.what()).find("2 batches"), std::string::npos);
-            }
-            EXPECT_EQ(bias, 99.0f);
+            std::vector<size_t> coord(3);
+            coord[reduce] = j;
+            coord[1 - reduce] = i;
+            coord[2] = batch;
+            input[tensor.index(coord)] = float(100 * batch + 10 * i + j);
         }
+        std::vector<float> c(m * n * batches, 1), d(c.size(), -123);
+        std::vector<float> bias(stride * batches, -123);
+        ContractionInputs inputs(k ? a.data() : nullptr, k ? b.data() : nullptr,
+                                 c.data(), d.data(), alpha, 2.0f);
+        inputs.bias = bias.data();
+        SolveGemmCPU(problem, inputs, size_t(-1), fast);
+        for(size_t batch = 0; batch < batches; ++batch)
+        for(size_t i = 0; i < stride; ++i)
+        {
+            const float expected = i >= length ? -123 : source == Tensor::D ? float(2 * n)
+                : float(k * (100 * batch + 10 * i) + (k ? k * (k - 1) / 2 : 0));
+            EXPECT_EQ(bias[batch * stride + i], expected);
+        }
+        for(float value : d)
+            EXPECT_EQ(value, 2);
+        problem.setBias(rocisa::DataType::Float, length, length - 1, true, source);
+        EXPECT_THROW(SolveGemmCPU(problem, inputs, size_t(-1), fast), std::runtime_error);
     }
 }
