@@ -141,6 +141,7 @@ static auto GetImplicitGemmWrWSolvers()
     return miopen::solver::SolverContainer<
         miopen::solver::conv::ConvHipImplicitGemmWrwV4R4Xdlops,
         miopen::solver::conv::ConvHipImplicitGemmWrwV4R4Xdlops_Padded_Gemm,
+        miopen::solver::conv::ConvHipImplicitGemmFmaWrW3d,
         miopen::solver::conv::ConvHipImplicitGemmV4R1WrW,
         miopen::solver::conv::ConvHipImplicitGemmV4R4WrW,
         miopen::solver::conv::ConvAsmImplicitGemmV4R1DynamicWrw,
