@@ -30,6 +30,7 @@ import functools
 import gc
 import glob
 import itertools
+import json
 import os
 import random
 import shutil
@@ -56,7 +57,6 @@ from ..Common import (
     HR,
     IsaVersion,
     ParallelMap2,
-    poolSizeBudget,
     releaseFreedMemory,
     shutdownWorkerPool,
     print1,
@@ -71,6 +71,7 @@ from ..Common import (
 from ..Common.Architectures import archNamesByIsa, architectureMap, baseArchName, compilerTargetOf, gfxToIsa, isaCollisionFreeGroups, isaToGfx, splitArchsFromPredicates, filterLogicFilesByPredicates, expandAllArchitectures, steppingArchOf
 from ..Common.Capabilities import applyArchCapOverrides, makeIsaInfoMap
 from ..Common.GlobalParameters import assignGlobalParameters, globalParameters
+from ..Common.Parallel import cgroupMemorySnapshots
 from ..Common.TimingInstrumentation import timing_context
 from ..SolutionStructs.Naming import RegisterAllocationMerges, getKernelCompileKey, \
     getKernelFileBase, getKeyNoInternalArgs, getKernelNameMin
@@ -163,9 +164,11 @@ def _baseArchs(archs: Collection[str]) -> List[str]:
     return sorted({baseArchName(a) for a in archs})
 
 
-# Set on the children of a fan-out. Only they share their scratch parent with a
-# run they must not disturb, so only they have to leave siblings alone; every
-# other run owns build_tmp outright and clears it as it always did.
+# Set on the children of a group build. They share both the scratch parent
+# (so each child removes only its own subdirectory) and the working directory
+# (so a stepping child suffixes its MatchTable rather than clobbering the base
+# group's MatchTable.yaml). Every other run owns build_tmp outright and writes
+# plain MatchTable.yaml.
 _GROUP_BUILD_ENV = "TENSILE_GROUP_BUILD"
 # Fixed seed for the kernel-order shuffle in writeSolutionsAndKernelsTCL: the
 # order is arbitrary but must be the same on every run of the same inputs.
@@ -180,6 +183,22 @@ def buildTmpRoot(outputPath: Union[str, Path]) -> Path:
     resolve to somewhere rmtree must never reach.
     """
     return Path(outputPath) / "build_tmp"
+
+
+def _steppingArchs(archs: Collection[str]) -> List[str]:
+    """Known stepping base names in ``archs``, sorted for determinism.
+
+    Only names the architecture table knows are returned. A spec is otherwise
+    free text -- gfxToIsa reads the leading gfx digits and ignores the rest --
+    so "gfx1250/.." would parse as a stepping without the table check.
+    """
+    return sorted(
+        {
+            baseArchName(a)
+            for a in archs
+            if baseArchName(a) in architectureMap and steppingArchOf(a) is not None
+        }
+    )
 
 
 def buildTmpDir(outputPath: Union[str, Path], archs: Collection[str]) -> Path:
@@ -200,26 +219,42 @@ def buildTmpDir(outputPath: Union[str, Path], archs: Collection[str]) -> Path:
     otherwise free text -- gfxToIsa reads the leading gfx digits and ignores the
     rest -- so "gfx1250/.." would smuggle a segment into a name handed to rmtree.
     """
-    steppings = sorted(
-        {
-            baseArchName(a)
-            for a in archs
-            if baseArchName(a) in architectureMap and steppingArchOf(a) is not None
-        }
-    )
+    steppings = _steppingArchs(archs)
     # A stem can be empty (Path("/").stem), and "<root>" / "" is <root> itself --
     # a run would then take the shared parent as its own scratch directory.
     stem = Path(outputPath).stem.upper() or "SCRATCH"
     return buildTmpRoot(outputPath) / (f"{stem}-{steppings[0]}" if steppings else stem)
 
 
+def matchTableName(archs: Collection[str]) -> str:
+    """Filename stem (without ``.yaml``) for the MatchTable this run writes.
+
+    Solo runs always write ``MatchTable`` so single-architecture tuning
+    workflows (``find_exact.py``, ``geko``) find ``MatchTable.yaml`` at the
+    expected path even for a stepping. Group-build children share a working
+    directory and each re-indexes its solutions from 0, so a stepping group
+    suffixes its table with the stepping name to avoid overwriting the base
+    group's ``MatchTable.yaml``.
+    """
+    if not os.environ.get(_GROUP_BUILD_ENV):
+        return "MatchTable"
+    steppings = _steppingArchs(archs)
+    if not steppings:
+        return "MatchTable"
+    return f"MatchTable_{steppings[0]}"
+
+
+def _removeStaleMatchTables() -> None:
+    """Remove stale suffixed MatchTable_*.yaml files from the working directory."""
+    for stale in Path.cwd().glob("MatchTable_*.yaml"):
+        stale.unlink(missing_ok=True)
+
+
 def removeScratch(outputPath: Union[str, Path], buildTmpPath: Path) -> bool:
     """Remove this run's scratch, taking no more than this run owns.
 
-    A fan-out child shares the scratch parent with a sibling still writing into
-    it and may only take its own subdirectory; the parent is left for whichever
-    of the two finishes last. Every other run owns the tree and clears it whole,
-    which also reclaims scratch an earlier build left under a different name.
+    A group child may only remove its own subdirectory. Every other run owns
+    the tree and clears it whole, including scratch left by earlier builds.
 
     The parent is named from outputPath rather than from buildTmpPath, so the
     architecture list cannot move what gets removed.
@@ -1043,10 +1078,11 @@ def prepareSolutionsAndKernels(
         for base in _baseArchs(cmdlineArchs):
             ensurePath(libraryDir(outputPath, base))
         # Through buildTmpDir like every other scratch user, so the "one namer of
-        # the scratch directory" rule holds by construction. Tuning never fans
-        # out -- it rejects an ISA it cannot name rather than splitting -- so
-        # this path only ever sees one group, and the name it gets back is the
-        # one this directory always had unless a stepping was asked for.
+        # the scratch directory" rule holds by construction. Tuning never splits
+        # into group builds -- it rejects an ISA it cannot name rather than
+        # splitting -- so this path only ever sees one group, and the name it
+        # gets back is the one this directory always had unless a stepping was
+        # asked for.
         buildTmpPath = ensurePath(buildTmpDir(outputPath, cmdlineArchs))
         assemblyTmpPath = ensurePath(
             buildTmpPath / "assembly"
@@ -1285,10 +1321,8 @@ def writeSolutionsAndKernelsTCL(
     objectTmpPath = ensurePath(
         buildTmpPath / "code_object_tmp"
     )  # Temp path for HSA code object files (.hsaco)
-    # The source kernels compile against these, so they belong beside the
-    # Kernels.cpp written below rather than in the output root a concurrent run
-    # also writes. HelperKernelCache keys on their contents read from this same
-    # directory, so the three have to travel together.
+    # Keep these headers beside Kernels.cpp in this group's scratch directory.
+    # The source compiler and HelperKernelCache read them from the same directory.
     copyStaticFiles(buildTmpPath)
     # OutputLoopIR: ir/ dir ADJACENT to the assembly/ dir (both under build_tmp).
     # Named here, created by the first writer, so no LoopModel kernel leaves no dir.
@@ -1689,7 +1723,9 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
         for _, masterLibrary in masterLibraries.items():
             for _, _, s in libraryIter(masterLibrary):
                 matchTable[s.index] = [s.srcName, s.libraryLogicIndex]
-        LibraryIO.write("MatchTable", matchTable)
+        if not os.environ.get(_GROUP_BUILD_ENV):
+            _removeStaleMatchTables()
+        LibraryIO.write(matchTableName(archs), matchTable)
 
     fallbackAdded = "fallback" in masterLibraries.keys()
     if fallbackAdded:
@@ -1741,35 +1777,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
 ################################################################################
 # Tensile Create Library
 ################################################################################
-def _cpuCount() -> int:
-    """The pool budget CPUThreadCount gives one process: the groups build in place of it."""
-    return poolSizeBudget()
-
-
-def _jobsPerGroup(requested: int, groups: List[List[str]]) -> List[int]:
-    """This run's requested parallelism, shared out among the groups.
-
-    The groups build concurrently, so passing the count through unchanged would
-    spend it per group rather than across them.
-
-    Shared in proportion to each group's architecture count, not evenly: a second
-    group exists because one stepping collided, leaving it holding one
-    architecture and the other holding the rest. An even split would run the
-    large group at half speed and idle half the machine once the small one ends.
-
-    ``requested`` is the parsed ``CpuThreads``, not a re-scan of argv, which
-    would have to enumerate the spellings argparse accepts (``-j=8``, any
-    unambiguous abbreviation of ``--jobs``) to avoid silently dropping them.
-    """
-    # 0 disables threading and has to survive the split intact; -1 is the
-    # documented "use the whole budget" default.
-    if requested == 0:
-        return [0] * len(groups)
-    total = _cpuCount() if requested < 0 else min(_cpuCount(), requested)
-    archCount = sum(len(g) for g in groups) or 1
-    return [max(1, total * len(g) // archCount) for g in groups]
-
-
 def _argvForArchitectures(argv: List[str], specs: List[str], jobs: int) -> List[str]:
     """This invocation's arguments, retargeted at specs.
 
@@ -1818,16 +1825,15 @@ def _childEnvironment() -> Dict[str, str]:
 
 
 def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=None) -> None:
-    """Builds each group in its own process, concurrently.
+    """Builds one architecture group at a time in a separate process.
 
     A run names its target by the ISA it parses out of the gfx name, so a
-    stepping and the architecture it steps from cannot share one; see
-    archNamesByIsa. Separate processes rather than a loop here because a run
-    settles arch-dependent state process-wide -- the capability map is keyed by
-    ISA and patched in place, and StinkyTofu's cost table is named by a global.
+    stepping and the architecture it steps from cannot share one. A separate
+    process isolates the ISA-keyed capability map and the StinkyTofu cost table.
 
-    The output directory is shared: each run keeps its scratch to itself
-    (buildTmpDir) and their per-architecture outputs are named apart.
+    Each child can use the full job budget for as long as it needs it.
+    The output directory is shared. Each run keeps its own scratch directory
+    and names its outputs by architecture.
 
     ``argv`` is this run's own arguments, the ones main parsed. Not sys.argv:
     behind the ``tensilelite`` dispatcher that still starts with the command
@@ -1838,38 +1844,23 @@ def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=Non
         + ", ".join("[" + ";".join(g) + "]" for g in groups)
     )
     argv = sys.argv[1:] if argv is None else list(argv)
-    jobs = _jobsPerGroup(requestedJobs, groups)
+    jobs = max(-1, requestedJobs)
     env = _childEnvironment()
-    # Spawned inside the try so that a failure to start the second one still
-    # reaches the cleanup below: the first is already running, and a spawn can
-    # fail for reasons that have nothing to do with the build (fork under
-    # memory pressure).
-    procs = []
-    try:
-        for group, groupJobs in zip(groups, jobs):
-            procs.append((
-                group,
-                subprocess.Popen(
-                    [sys.executable, "-m", "tensilelite.create_library"]
-                    + _argvForArchitectures(argv, group, groupJobs),
-                    env=env,
-                ),
-            ))
-        failed = [group for group, proc in procs if proc.wait() != 0]
-    finally:
-        # An interrupted parent would otherwise leave these writing into the
-        # output directory after whatever killed it has given up on the build.
-        for _, proc in procs:
+    for group in groups:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "tensilelite.create_library"]
+            + _argvForArchitectures(argv, group, jobs),
+            env=env,
+        )
+        try:
+            returnCode = proc.wait()
+        finally:
+            # Stop the active child if waiting was interrupted.
             if proc.poll() is None:
                 proc.terminate()
-            # Reaped rather than just signalled, or the parent exits with the
-            # children still occupying process table entries.
-            proc.wait()
-    if failed:
-        printExit(
-            "Failed to build architectures: "
-            + ", ".join(";".join(g) for g in failed)
-        )
+                proc.wait()
+        if returnCode != 0:
+            printExit("Failed to build architectures: " + ";".join(group))
 
 
 @profile
@@ -1974,7 +1965,19 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     # takes the one path below, unchanged.
     groups = isaCollisionFreeGroups(archs)
     if len(groups) > 1:
-        _buildGroupsSeparately(groups, arguments["CpuThreads"], argv)
+        if arguments["GenSolTable"]:
+            _removeStaleMatchTables()
+        reportMemory = (
+            os.environ.get("TENSILELITE_ROCM_ADAPTER") == "therock-ci"
+            and sorted(groups) == [["gfx1250"], ["gfx1250-strict"]]
+        )
+        if reportMemory:
+            print1(f"# Build cgroup memory before: {json.dumps(cgroupMemorySnapshots())}")
+        try:
+            _buildGroupsSeparately(groups, arguments["CpuThreads"], argv)
+        finally:
+            if reportMemory:
+                print1(f"# Build cgroup memory after: {json.dumps(cgroupMemorySnapshots())}")
         return
 
     archs = expandAllArchitectures(archs)
@@ -2192,10 +2195,9 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     print(f"Time to write master solution libraries (s): {(stop_msl-start_msl):3.2f}")
 
     if not arguments["KeepBuildTmp"]:
-        # Left over from an older layout. With an OutputPath ending in "library"
-        # it resolves onto the shared parent of this run's scratch, where a
-        # concurrent group build may still be assembling into its own
-        # subdirectory, so it is skipped rather than emptied.
+        # With an OutputPath ending in "library", the legacy path is the shared
+        # scratch parent. Let removeScratch handle it so other groups' files
+        # are preserved.
         legacyBuildTmp = Path(arguments["OutputPath"]).parent / "library" / "build_tmp"
         if (
             legacyBuildTmp.is_dir()

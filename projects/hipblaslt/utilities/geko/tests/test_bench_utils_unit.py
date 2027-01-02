@@ -93,3 +93,58 @@ def test_update_lib_source_handles_missing_match_table(tmp_path: Path) -> None:
     df = pd.DataFrame([{"solutionIdx": 0}])
     out = butils.update_lib_source(df, tmp_path / "missing.yaml")
     assert out.iloc[0]["lib_source"] == "NotFound"
+
+
+def test_resolve_match_table_path_solo_build_skips_gpu_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+
+    dev_dir = tmp_path / "build/release/device-library"
+    dev_dir.mkdir(parents=True)
+    default_table = dev_dir / "MatchTable.yaml"
+    default_table.write_text("{}\n")
+
+    fake_gpu_arch = types.SimpleNamespace(
+        detect_gpu_arch=lambda: (_ for _ in ()).throw(AssertionError("should not probe"))
+    )
+    monkeypatch.setitem(sys.modules, "tensilelite", types.SimpleNamespace(GpuArch=fake_gpu_arch))
+    monkeypatch.setitem(sys.modules, "tensilelite.GpuArch", fake_gpu_arch)
+
+    assert butils.resolve_match_table_path(tmp_path) == default_table
+    assert butils.resolve_match_table_path(tmp_path, arch="gfx1250-strict") == default_table
+
+
+def test_resolve_match_table_path_multi_group_selects_matching_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+
+    dev_dir = tmp_path / "build/release/device-library"
+    dev_dir.mkdir(parents=True)
+    default_table = dev_dir / "MatchTable.yaml"
+    strict_table = dev_dir / "MatchTable_gfx1250-strict.yaml"
+    default_table.write_text("{}\n")
+    strict_table.write_text("{}\n")
+
+    # Explicit arch trusts the hint without probing (important on A0 silicon
+    # when HSA_DISABLE_GFX12_STRICT=0 is only set in child processes).
+    fake_gpu_arch = types.SimpleNamespace(detect_gpu_arch=lambda: "gfx1250")
+    monkeypatch.setitem(sys.modules, "tensilelite", types.SimpleNamespace(GpuArch=fake_gpu_arch))
+    monkeypatch.setitem(sys.modules, "tensilelite.GpuArch", fake_gpu_arch)
+
+    assert butils.resolve_match_table_path(tmp_path, arch="gfx1250-strict") == strict_table
+    assert butils.resolve_match_table_path(tmp_path, arch="gfx1250-strict_96cu") == strict_table
+    assert butils.resolve_match_table_path(tmp_path, arch="gfx1250-strict:xnack-") == strict_table
+    assert butils.resolve_match_table_path(tmp_path, arch="gfx1250v0") == strict_table
+    assert butils.resolve_match_table_path(tmp_path, arch="gfx1250v0_96cu") == strict_table
+    assert butils.resolve_match_table_path(tmp_path, arch="gfx1250") == default_table
+
+    # Auto-detection uses tensilelite.GpuArch when arch is omitted.
+    fake_gpu_arch.detect_gpu_arch = lambda: "gfx1250-strict"
+    assert butils.resolve_match_table_path(tmp_path) == strict_table
+
+    fake_gpu_arch.detect_gpu_arch = lambda: None
+    assert butils.resolve_match_table_path(tmp_path) == default_table

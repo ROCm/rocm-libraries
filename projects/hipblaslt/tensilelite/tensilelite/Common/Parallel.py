@@ -104,14 +104,9 @@ def _poolProcessPeakBytes():
     return mib * 2**20 if mib > 0 else POOL_PROCESS_PEAK_BYTES
 
 
-def _cgroupMemoryLimit(root="/sys/fs/cgroup", selfCgroup="/proc/self/cgroup"):
-    """Smallest memory limit (bytes) from this process's cgroup up to ``root``: v2 ``memory.max``,
-    v1 ``memory.limit_in_bytes`` and ``hierarchical_memory_limit``. A parent's limit binds its
-    children (Slurm, systemd scopes), even when a child sets a larger one. None if no level sets a
-    limit, nothing is readable, or on Windows. ``root``, a container's own cgroup, is checked last.
-    Inside a cgroup namespace, v2 ancestors above the container are invisible."""
+def _cgroupMemoryLimitPaths(root, selfCgroup):
     if os.name == "nt":
-        return None
+        return ()
     files = []  # leaf first
     try:
         with open(selfCgroup) as f:
@@ -132,8 +127,17 @@ def _cgroupMemoryLimit(root="/sys/fs/cgroup", selfCgroup="/proc/self/cgroup"):
         os.path.join(root, "memory.max"),
         os.path.join(root, "memory", "memory.limit_in_bytes"),
     ]
+    return tuple(dict.fromkeys(files))
+
+
+def _cgroupMemoryLimit(root="/sys/fs/cgroup", selfCgroup="/proc/self/cgroup"):
+    """Smallest memory limit (bytes) from this process's cgroup up to ``root``: v2 ``memory.max``,
+    v1 ``memory.limit_in_bytes`` and ``hierarchical_memory_limit``. A parent's limit binds its
+    children (Slurm, systemd scopes), even when a child sets a larger one. None if no level sets a
+    limit, nothing is readable, or on Windows. ``root``, a container's own cgroup, is checked last.
+    Inside a cgroup namespace, v2 ancestors above the container are invisible."""
     limits = []
-    for path in dict.fromkeys(files):
+    for path in _cgroupMemoryLimitPaths(root, selfCgroup):
         try:
             with open(path) as f:
                 limits.append(int(f.read().strip()))
@@ -153,6 +157,33 @@ def _cgroupMemoryLimit(root="/sys/fs/cgroup", selfCgroup="/proc/self/cgroup"):
     # cgroup v1 reports "no limit" as a value near 2**63.
     limits = [limit for limit in limits if 0 < limit < 2**62]
     return min(limits) if limits else None
+
+
+def cgroupMemorySnapshots(root="/sys/fs/cgroup", selfCgroup="/proc/self/cgroup"):
+    """Read memory counters alongside each visible finite limit on the cgroup path."""
+    snapshots = []
+    for path in _cgroupMemoryLimitPaths(root, selfCgroup):
+        try:
+            with open(path) as f:
+                limit = int(f.read().strip())
+        except (OSError, ValueError):
+            continue
+        if not 0 < limit < 2**62:
+            continue
+        scope, limitName = os.path.split(path)
+        snapshot = {"scope": scope, limitName: limit}
+        if limitName == "memory.max":
+            metrics = ("memory.current", "memory.peak", "memory.events")
+        else:
+            metrics = ("memory.usage_in_bytes", "memory.max_usage_in_bytes", "memory.oom_control")
+        for metric in metrics:
+            try:
+                with open(os.path.join(scope, metric), encoding="ascii", errors="replace") as f:
+                    snapshot[metric] = f.read().strip()
+            except OSError:
+                pass  # Older kernels can omit counters such as memory.peak.
+        snapshots.append(snapshot)
+    return snapshots
 
 
 def memoryPoolSizeCap(workers=None):

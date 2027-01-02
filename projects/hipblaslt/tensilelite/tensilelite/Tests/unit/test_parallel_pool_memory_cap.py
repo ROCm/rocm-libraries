@@ -6,6 +6,7 @@ workers stay within POOL_MEMORY_FRACTION of the cgroup memory limit. The cgroup 
 temporary directory; affinity, loky's cpu_count and the environment are mocked."""
 
 import importlib
+from pathlib import Path
 
 import pytest
 
@@ -98,6 +99,48 @@ def test_cgroup_memory_limit_is_none_on_windows(monkeypatch):
     assert P._cgroupMemoryLimit() is None
 
 
+def test_cgroup_memory_snapshot_reads_counters_at_the_limiting_scope(tmp_path):
+    root, proc = writeCgroup(
+        tmp_path,
+        "0::/job/task\n",
+        {
+            "job/task/memory.max": "max\n",
+            "job/task/memory.peak": "100\n",
+            "job/memory.max": "8589934592\n",
+            "job/memory.current": "300\n",
+            "job/memory.peak": "400\n",
+            "job/memory.events": "oom 2\noom_kill 1\n",
+        },
+    )
+    assert P.cgroupMemorySnapshots(root, proc) == [
+        {
+            "scope": str(Path(root) / "job"),
+            "memory.max": 8 * GIB,
+            "memory.current": "300",
+            "memory.peak": "400",
+            "memory.events": "oom 2\noom_kill 1",
+        }
+    ]
+
+
+def test_cgroup_memory_snapshot_v1_without_peak_counter(tmp_path):
+    root, proc = writeCgroup(
+        tmp_path,
+        "4:memory:/\n",
+        {
+            "memory/memory.limit_in_bytes": "8589934592\n",
+            "memory/memory.oom_control": "under_oom 0\noom_kill 0\n",
+        },
+    )
+    assert P.cgroupMemorySnapshots(root, proc) == [
+        {
+            "scope": str(Path(root) / "memory"),
+            "memory.limit_in_bytes": 8 * GIB,
+            "memory.oom_control": "under_oom 0\noom_kill 0",
+        }
+    ]
+
+
 @pytest.fixture
 def host(monkeypatch):
     """Mocked host: affinity CPUs (loky agrees), pytest-xdist workers and cgroup memory limit."""
@@ -143,14 +186,6 @@ def test_cpu_threads_still_caps_below_the_memory_cap(host):
     host(256, workers=4, memory=110 * GIB)
     globalParameters["CpuThreads"] = 8
     assert P.CPUThreadCount() == 8
-
-
-def test_create_library_groups_share_the_capped_budget(host):
-    """TensileCreateLibrary splits the same budget across its architecture groups."""
-    from tensilelite.create_library import run as Run
-
-    host(256, workers=4, memory=110 * GIB)
-    assert Run._cpuCount() == 75
 
 
 @pytest.mark.parametrize(
