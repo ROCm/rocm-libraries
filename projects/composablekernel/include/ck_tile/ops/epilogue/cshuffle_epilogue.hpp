@@ -404,7 +404,20 @@ struct CShuffleEpilogue
                 make_tuple(sequence<0, 1>{}, sequence<2, 3>{}),
                 make_tuple(sequence<0>{}, sequence<1>{}));
 #else
-            constexpr auto PaddingAmount  = 0;
+#if defined(__gfx942__)
+            constexpr index_t PadElems =
+                (DataTypeSize == 1 || DataTypeSize == 2 || DataTypeSize == 4) ? 4 : 0;
+            constexpr bool NeedsPad =
+                isCTransposed && (PadElems > 0) &&
+                ((NPerIterationShuffle * DataTypeSize) % (banks * BytesPerBank) == 0);
+            constexpr index_t CandidatePad = NeedsPad ? PadElems : 0;
+            constexpr bool FitsSmem =
+                (MPerIterationShuffle * (NPerIterationShuffle + CandidatePad) * DataTypeSize) <=
+                get_smem_capacity();
+            constexpr index_t PaddingAmount = FitsSmem ? CandidatePad : 0;
+#else
+            constexpr auto PaddingAmount = 0;
+#endif
             constexpr auto lds_block_desc = make_naive_tensor_descriptor(
                 make_tuple(number<MPerIterationShuffle>{}, number<NPerIterationShuffle>{}),
                 make_tuple(number<NPerIterationShuffle + PaddingAmount>{}, number<1>{}),
