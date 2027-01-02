@@ -9,6 +9,7 @@
 #include <rtc/hip.hpp>
 #include <test.hpp>
 #include <cmath>
+#include <cstddef>
 
 using half = _Float16;
 
@@ -53,7 +54,7 @@ TEST_CASE(test_problem_kernel)
 
     auto solutions = prob.GetSolutions("gfx90a");
     std::cout << "Num solutions: " << solutions.size() << std::endl;
-    for(auto i = 0; i < solutions.size(); ++i)
+    for(std::size_t i = 0; i < solutions.size(); ++i)
     {
         std::cout << "Testing solution " << std::to_string(i + 1) << std::endl;
         auto&& solution = solutions[i];
