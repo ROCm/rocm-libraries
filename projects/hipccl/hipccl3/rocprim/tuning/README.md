@@ -62,11 +62,27 @@ pip3 install jinja2 kernel-tuner numpy
 ./confgen/generate.py --input "./output/*.json" --existing ../rocprim/include/rocprim/device/detail/config/ --output ./tmp --map-gfx gfx90a mi210
 ```
 
-Note that we have to explicitly tell it which specific GPU architecture we're generating the configs for, using `--map-gfx`.
-This is because this information is missing from the output of the tuning scripts.
+The tuner records the GPU it ran on (detected from the device name, like rocPRIM does), so `--map-gfx` is only needed for caches from older tuning runs or to override it.
 
-By default, unknown targets use the algorithm's default config (`*_config_params_base`).
-Pass `--default-tuning fastest` to make unknown targets use the tuned configs of the lowest tuned architecture instead.
+By default, unknown targets keep what the existing header uses (`--default-tuning keep`), or the algorithm's default config (`*_config_params_base`) without `--existing`.
+Pass `--default-tuning base` to use the default config, or `--default-tuning fastest` to make unknown targets use the tuned configs of the lowest tuned architecture instead.
+
+By default, each tuned config is compared case by case to baseline benchmark results, using the per-case results the tuner saved in `<output>/cases/`.
+A tuned config is only used if the geometric mean of its speedups is above `1 + --baseline-margin` and no case is slower than `1 - --baseline-margin` (default 0.05); otherwise the config the library used when tuning is kept.
+The baseline results are primbench CSV files named `benchmark_rocprim_<benchmark>_<arch>.csv`:
+
+```shell
+# Use existing baseline results, e.g. from .gitlab/run_benchmarks.py --csv-out-dir
+./confgen/generate.py --input ./output --existing ../rocprim/include/rocprim/device/detail/config/ --output ./tmp --baseline-path ./baseline/csv
+
+# Or run the benchmarks, built from the baseline sources; the results go to ./tmp/baseline-bench/csv
+./confgen/generate.py --input ./output --existing ../rocprim/include/rocprim/device/detail/config/ --output ./tmp --benchmark-dir ../build/benchmark
+```
+
+The benchmarks run from `--benchmark-dir` only run the cases the tuner measured, at the size it used.
+primbench options such as `--seed`, `--min-gpu-temp` or `--max-warming-secs` are passed on to them; see `./confgen/generate.py --help-primbench`.
+
+With `--no-compare-to-base`, and for algorithms whose tuned cases don't match any baseline case, the configs are compared to the baselines measured by the tuner (`--tune-baseline`) instead.
 
 ## Migrating from old tuning infrastructure
 
