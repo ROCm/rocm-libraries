@@ -134,5 +134,20 @@ TYPED_TEST(TestGroupedConvndFwd3d, Test3D)
                                  {3, 2, 3},
                                  {1, 1, 1},
                                  {1, 1, 1}});
+    // Input larger than 2GB in FP32, strided, no padding
+    if constexpr(std::is_same_v<std::tuple_element_t<0, TypeParam>, float>)
+    {
+        this->conv_params.push_back({3,
+                                     1,
+                                     1,
+                                     16,
+                                     32,
+                                     {3, 3, 3},
+                                     {257, 257, 257},
+                                     {2, 2, 2},
+                                     {1, 1, 1},
+                                     {0, 0, 0},
+                                     {0, 0, 0}});
+    }
     this->template Run<3>();
 }
