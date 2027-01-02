@@ -2000,6 +2000,7 @@ int BatchNormDriver<TInput, Tref, TAcc, TScaleBias, TOut>::RunBackwardCPU()
                                         bnScale.GetTensor(),
                                         dScale_ref,
                                         dBias_ref,
+                                        epsilon,
                                         savedMean.GetTensor(),
                                         savedInvVar.GetTensor());
         }
@@ -2012,6 +2013,7 @@ int BatchNormDriver<TInput, Tref, TAcc, TScaleBias, TOut>::RunBackwardCPU()
                                         bnScale.GetTensor(),
                                         dScale_ref,
                                         dBias_ref,
+                                        epsilon,
                                         empty_tensor,
                                         empty_tensor);
         }

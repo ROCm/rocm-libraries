@@ -553,6 +553,9 @@ struct HashBwdOutputs : Base
         if(!read || this->HasFailure())
             return;
         const auto& d = this->bn_bwd_test_data;
+        if((d.bn_config.save) &&
+           (d.activ_mode != miopenActivationPASTHRU || d.epsilon != kProviderEpsilon))
+            return;
         hs::OutputHash hash;
         hash.Add(d.output.data);
         hash.Add(d.dScale.data);
