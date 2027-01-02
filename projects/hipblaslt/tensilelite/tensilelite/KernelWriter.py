@@ -81,7 +81,7 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
-from .Components.GirFrame.Finalize import nameActions
+from .Components.GirFrame.Finalize import handOver, nameActions
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
                                             LdsTokenState, recorderOf)
@@ -92,7 +92,6 @@ from .Components.LoopModel.Emit import (
 from .Components.LoopModel.Program import early_exit_label
 from .Components.LoopModel.Registers import loopModelRegBuffers, \
     loopModelRegisterLayout, loopModelValuRegs, operandValuPuVaVg
-from .GirContract import girFrameApplies, finalizeGirContract, girNamesStorage
 from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
@@ -225,6 +224,38 @@ def applyStinkyTofuOverrides(options, *overrideSets):
     if "PrefetchLeadWmmas" in overrides and "PrefetchLeadCycles" not in overrides:
       options["PrefetchLeadCycles"] = 0
   return options
+
+
+def stripGirFencedBarriers(rootModule):
+  """Remove the workgroup barriers GIR fences in place of in a legacy kernel GIR owns, and return
+  how many: those between its first and last action. A barrier before the first one orders LDS
+  accesses the frame contract does not describe; one after the last action (the tail loop, the
+  epilogue), a cluster-scope barrier and a scaffold-owned sync stay as well."""
+  actions = [index for index, item in enumerate(rootModule.flatitems())
+             if sched_is_instruction(item) and item.getGirActionData() is not None]
+  first = actions[0] if actions else -1
+  last = actions[-1] if actions else -1
+  position = 0
+  removed = 0
+
+  def strip(module, owned):
+    nonlocal position, removed
+    keptItems = []
+    for item in module.items():
+      if isinstance(item, Module):
+        strip(item, owned or str(item.name) == SCAFFOLD_OWNED_SYNC)
+        keptItems.append(item)
+        continue
+      index, position = position, position + 1
+      if sched_is_barrier(item) and not owned and not sched_rocisa_view(item).clusterScope \
+         and first < index < last:
+        removed += 1
+        continue
+      keptItems.append(item)
+    module.setItems(keptItems)
+
+  strip(rootModule, False)
+  return removed
 
 
 def duplicateLabels(module):
@@ -720,8 +751,6 @@ class StateValues:
   # Wave-separated TDM packs loop-invariant WaveIdx bits into ArgType[8+] before
   # releasing WaveIdx; named ArgType comparisons must mask 0xFF.
   tdmParityPackedInArgType: bool         = False
-  # Main-loop LDS accesses carry GIR frame-contract records (GirContract.py).
-  useGirFrame: bool                      = False
   # Number of WaveIdx bits packed from ArgType bit 8.
   tdmWaveIdBitsInArgType: int            = 0
   # The host selects the pure-gemm store pass through ArgType bit 29
@@ -8037,12 +8066,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     pack = loopComponent.compute(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM)
 
     if kernel["TDMPlusLdsBuf"] == 1 and not kernel.get("UseLoopModel", False) \
-       and not self.girContractActive():
-      # Memory tokens cannot order a 3-buffer rotation. Solution keeps 3 buffers only where
-      # a frame contract applies, so a parameter settled after that check (1LDSBuffer)
-      # took this kernel out of its reach. UseLoopModel brings its own contract.
+       and not GirFrameMode.keepsLegacyTripleBuffer(kernel):
+      # Memory tokens cannot order a 3-buffer rotation. Solution keeps 3 buffers only where GIR can
+      # order them, but a parameter or global may have changed since then, so ask again.
+      # UseLoopModel brings its own contract.
       self.states.overflowedResources = 13
     self.postMainLoopBarrierCheckAndReset(kernel, module)
+    if GirFrameMode.ownsLegacyLds(kernel):
+      removedCount = stripGirFencedBarriers(module)
+      print2(f"[postMainLoopBarrierCheckAndReset] GIR owns the LDS ordering: stripped "
+             f"{removedCount} barrier(s) between its first and last action")
 
     if self.states.actualSummationLoops>1 and self.states.staggerUCode:
       module.addComment1("remove stagger offsets")
@@ -8863,18 +8896,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           bool(isPersistent(kernel)),
           kernel["ProblemType"]["DataType"].isDouble())
 
+      girFrameMode = GirFrameMode.girFrameMode(kernel)
+      GirFrameMode.warnForcedLoopModel(kernel)
       # Token-based DCP requires wait-count insertion at every optimization level.
-      # ULM needs it too: it keeps the scaffold/tail waits and inserts the tagged tensor/ds
-      # waits from the post-schedule frame graph.
+      # ULM and every other GIR-owned kernel need it too: it keeps the scaffold/tail waits and
+      # inserts the tagged tensor/ds waits from the post-schedule frame graph.
       enableWaitCntInsertion = (stinky_opt_level != 0
                                 or dcpThickGateFromTokenPasses(kernel)
                                 or bool(kernel.get("UseLoopModel", False))
+                                or girFrameMode == GirFrameMode.OWN
                                 or not globalParameters.get("DisableSTWaitCnt", True))
-      girContract = finalizeGirContract(moduleKernelBody.body, self.states.numLDSBlk,
-                                        self.girEdges) \
-        if self.girContractActive() else None
-      girFrameMode = GirFrameMode.girFrameMode(kernel)
-      GirFrameMode.warnForcedLoopModel(kernel)
       # Set StinkyTofu module options
       stinky_module_options = {"OptLevel": stinky_opt_level,
                                # Keep the activation policy when lowering owns SGPR dedup.
@@ -8906,12 +8937,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                "DebugPass": str(globalParameters.get("StinkyTofuDebugPass") or ""),
                                "PassOrderSnapshotJson": str(globalParameters.get("StinkyTofuPassOrderSnapshotJson") or ""),
                                # The legacy ST tensor arm stays disabled while GIR owns the kernel
-                               # so exactly one implementation owns tagged tensorcnt. A kernel
-                               # GirContract.py orders keeps it: that contract covers the main loop
-                               # only, and the rest of the kernel keeps its memory tokens.
+                               # so exactly one implementation owns tagged tensorcnt.
                                "EnableWaitCntInsertion": enableWaitCntInsertion,
-                               "DisableTensorcntInsertion": girFrameMode == GirFrameMode.OWN
-                                                            and girContract is None,
+                               "DisableTensorcntInsertion": girFrameMode == GirFrameMode.OWN,
                                # Fences, memory tokens and numeric waits are all StinkyTofu's under
                                # Own, derived after scheduling from the frame contract GIR exports.
                                "GirFrameMode": girFrameMode,
@@ -9082,14 +9110,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Conversion copies the GIR action data onto StinkyTofu's instructions, so a recorded
       # kernel's actions are named first.
       legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
+      if legacyFrame is not None and girFrameMode == GirFrameMode.OWN:
+        handOver(legacyFrame)
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
-      # GirContract.py states the contract of a legacy 3-LDS TDM kernel.
-      if girContract is not None:
-        stModule.setGirFrameContract(girContract)
-      else:
-        attachGirFrame(self, kernel, stModule, stinky_module_options, girFrameDump, legacyFrame)
+      attachGirFrame(self, kernel, stModule, stinky_module_options, girFrameDump, legacyFrame)
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")
 
@@ -9748,10 +9774,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.localReadSideOrder = self._dcpThickThinIssueOrder(kernel)
     # set memory token by LDS buffer setting
     LdsStorageMap.install(self.states, kernel)
-    self.states.useGirFrame = girFrameApplies(kernel, self.states.numLDSBlk,
-                                              self.states.ldsTokens.dcpTokenGate)
-    # Kept off self.states, which is restored between body copies and would drop earlier copies' edges.
-    self.girEdges = []
     self.girActions = ActionLog()
 
     # NamedTuple is immutable
@@ -13705,19 +13727,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     earlier; a prefetch of it would reach up to DepthU - 1 elements past K."""
     return kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
 
-  def girContractActive(self) -> bool:
-    """Whether StinkyTofu, not the token planner, orders the accesses tagged for the frame contract."""
-    # Several loop bodies per trip advance the ring more than once; not modeled yet.
-    return self.states.useGirFrame and self.states.unrollLoopCopies == 1
-
   ##############################################################################
   # PostMainLoopBarrierCheckAndReset
   # Rebuild SBarrier placement by memory-token read/write phase transitions.
   ##############################################################################
   def _usesMainLoopTokenBarrierPlanner(self, kernel):
     # the loop model hands fence placement to GIR, so postMainLoopBarrierCheckAndReset strips
-    # and never re-inserts: the token planner this names does not run.
-    if kernel.get("UseLoopModel", False):
+    # and never re-inserts: the token planner this names does not run. A legacy kernel GIR owns
+    # keeps the planner's barriers outside GIR's actions only, so the main loop is GIR's too.
+    if kernel.get("UseLoopModel", False) or GirFrameMode.ownsLegacyLds(kernel):
       return False
     scheduleIterAlg = kernel.get("_ScheduleIterAlg", self.states.scheduleIterAlg)
     stOptLevel = kernel.get("_StinkyTofuOptLevel", 0)
@@ -13854,7 +13872,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       keptItems = []
       for item in currentModule.items():
         if isinstance(item, Module):
-          if str(item.name) != SCAFFOLD_OWNED_SYNC or self.girContractActive():
+          if str(item.name) != SCAFFOLD_OWNED_SYNC:
             modulesToScan.append(item)
           keptItems.append(item)
         elif sched_is_barrier(item) and not clusterHandoff and not sched_rocisa_view(item).clusterScope \
@@ -13865,10 +13883,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           # prologue arrive, are placed deliberately by other components and
           # carry no LDS token, so preserve them rather than dropping a half of
           # a cluster handshake. Scaffold-owned syncs stay in SCAFFOLD_OWNED_SYNC, which
-          # this walk enters only under GirContract.py's frame contract: StinkyTofu fences
-          # the skip edges too, and its fence placement cannot credit a barrier it did not
-          # place. The planner's kept barriers (`_PLANNER_KEPT_BARRIERS`) are matched on the
-          # comment attribute: str() drops comments under --disable-asm-comments.
+          # this walk does not enter. The planner's kept barriers (`_PLANNER_KEPT_BARRIERS`)
+          # are matched on the comment attribute: str() drops comments under
+          # --disable-asm-comments.
           removedCount += 1
           continue
         else:
@@ -13901,9 +13918,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     def _getTokenList(inst: Instruction):
       # This pass only relies on the existing mem-token API.
-      if self.girContractActive() and girNamesStorage(inst):
-        # StinkyTofu places the barriers for accesses the frame contract names.
-        return []
       if hasattr(inst, "getMemToken"):
         memTokenObj = inst.getMemToken()
         if memTokenObj is not None and hasattr(memTokenObj, "tokens"):

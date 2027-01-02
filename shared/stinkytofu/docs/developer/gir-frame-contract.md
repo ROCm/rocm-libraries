@@ -632,10 +632,10 @@ instructions with `CHECK-NEXT`. See
 TensileLite writes a UseLoopModel kernel's contract from its loop model. For a
 kernel written without the loop model, its GIR frame recorder
 (`tensilelite/Components/GirFrame/`) derives one from the code the kernel writer
-emits. It does so for the kernels of GirFrameMode Lower, whose memory tokens
-StinkyTofu derives from the contract (`Mode.LOWERED_FAMILIES`); see
-[Enabling](gir-frame-passes.md#enabling). A kernel with three LDS buffers takes
-its contract from `GirContract.py` instead.
+emits. It does so for the kernels of GirFrameMode Own, which StinkyTofu orders
+from the contract (the `tdm3` family), and for those of Lower, whose memory
+tokens it derives from the contract (`Mode.LOWERED_FAMILIES`); see
+[Enabling](gir-frame-passes.md#enabling).
 
 **Actions and anchors.** The span StinkyTofu analyses runs from the first
 prefetch load through the last no-load loop body. In it, each recorder entry
@@ -674,7 +674,7 @@ barrier of the span becomes a `fence` action. The barrier planner places one
 because an access conflicts with an earlier one, so the barrier takes the
 operand, the stream and the buffer of the accesses it is placed for, written
 with the text frame of its own block. One the writer places by hand names its
-storage instead.
+storage instead. Under Own GIR places the fences, and the writer's go.
 
 **Relative incomings and edges.** Every anchor transition is an `edge` record and
 carries a `relative=1` incoming of the swaps made in the block it leaves. One

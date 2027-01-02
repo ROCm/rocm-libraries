@@ -369,14 +369,16 @@ def test_a_kernel_in_mode_off_gets_no_action_data():
     assert read.getGirActionData() is None and recorder.actions.records == {}
 
 
-def test_a_lowered_kernel_is_recorded_with_its_barriers(monkeypatch):
-    # An owned one takes its contract from the loop model or from GirContract.py.
+def test_a_lowered_or_owned_kernel_is_recorded_and_a_lowered_one_with_its_barriers(monkeypatch):
     mode = {}
     monkeypatch.setattr(GirFrameMode, "girFrameMode", lambda kernel: mode["is"])
-    for mode["is"], recording in ((GirFrameMode.OFF, False), (GirFrameMode.LOWER, True),
-                                  (GirFrameMode.OWN, False)):
+    for mode["is"], recording, fencing in ((GirFrameMode.OFF, False, False),
+                                           (GirFrameMode.LOWER, True, True),
+                                           (GirFrameMode.OWN, True, False)):
         states = installed()
-        assert states.girRecording == states.girFencing == recording
+        assert (states.girRecording, states.girFencing) == (recording, fencing)
+        # The loop model states its own contract.
+        assert not Recorder.recordsKernel({"UseLoopModel": True})
 
 
 def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_operand():

@@ -3,7 +3,7 @@
 """The GIR frame differential on kernels written without the loop model: TensileLite and StinkyTofu
 must agree.
 
-In GIR frame mode Lower a kernel carries the frame contract `Finalize` derives from the
+In GIR frame modes Lower and Own a kernel carries the frame contract `Finalize` derives from the
 swaps the recorder marked, and both GIR frame dumps are written: TensileLite's from that frame,
 StinkyTofu's from the contract it imported. `FrameDiff` compares them (structure, action
 coverage, frames, and the tokens of each hazard StinkyTofu finds). The mutation tests break
@@ -21,14 +21,14 @@ import warnings
 import pytest
 
 from config_harness import emit_kernels_from_config
-from legacy_gir_corpus import MANIFEST, entryName
+from legacy_gir_corpus import CORPUS_CONFIG, MANIFEST, entryName
 from tensilelite.Components.GirFrame import Families
-from tensilelite.Components.GirFrame.FrameDiff import compare_directory
+from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if any(family == Families.TDM2_PGR1 for family, _ in entry.expect)]
+            if any(family in (Families.TDM2_PGR1, Families.TDM3) for family, _ in entry.expect)]
 
 
 def _emit(config, problem, limit, directory):
@@ -49,15 +49,31 @@ def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_pat
             warnings.warn("%s: %s" % (report.kernel, finding))
 
 
+@pytest.mark.parametrize("problem, waves", [(9, "4"), (10, "2")])
+def test_the_waves_of_local_split_u_get_cross_wave_fences(problem, waves, tmp_path):
+    # Problem 10 has one wave per K slice: were LocalSplitU not counted, StinkyTofu would see a
+    # single wave and find no cross-agent hazard. Under Own it aborts on one that a path reaches
+    # without a fence, so a kernel that emits has them all fenced.
+    results = _emit(CORPUS_CONFIG, problem, 1, str(tmp_path))
+    assert results and not [base for base, _src, err in results if err]
+    [frontend] = tmp_path.glob("*.frontend.gfd")
+    [front] = parse(frontend.read_text(encoding="utf-8"))
+    assert [kernel["num_waves"] for kernel in front.of("kernel")] == [waves]
+    [backend] = tmp_path.glob("*.backend.gfd")
+    backs = parse(backend.read_text(encoding="utf-8"))
+    assert {back.header["num_waves"] for back in backs if "num_waves" in back.header} == {waves}
+    assert [h for back in backs for h in back.of("hazard") if h["cross"] == "1"]
+
+
 # --- mutations ------------------------------------------------------------------------------------
 #
 # StinkyTofu aborts the process on some of these faults after both dumps are written, so each
 # mutation emits in a child process and the parent compares the dumps that child left behind. A
 # fault the recorder's own checks would refuse first has that check switched off.
 
-# The first entry that records a kernel: the probe the mutations below emit.
+# The first entry that records a tdm3 kernel: the probe the mutations below emit.
 _PROBE = next(entry for entry in MANIFEST
-              if any(family == Families.TDM2_PGR1 for family, _ in entry.expect))
+              if any(family == Families.TDM3 for family, _ in entry.expect))
 
 
 def _skip_stamp():
@@ -78,6 +94,55 @@ def _skip_stamp():
     return _PROBE.config, _PROBE.problem
 
 
+def _extra_branch():
+    """A branch from the main loop straight into the no-load loop, which the frame has no edge
+    for: it is added after `Finalize` derived the frame, as conversion begins."""
+    import rocisa
+    from rocisa.code import Label, Module
+    from rocisa.instruction import SCBranchSCC1
+
+    original = rocisa.toStinkyTofuModule
+
+    def walk(module):
+        for item in module.items():
+            yield item
+            if isinstance(item, Module):
+                yield from walk(item)
+
+    def convert(body, *args, **kwargs):
+        target = next(item for item in walk(body)
+                      if isinstance(item, Label) and "toPGR1" in item.getLabelName())
+        loop = [item for item in body.items()
+                if isinstance(item, Module) and str(item.name) == "loopBody"][-1]
+        loop.add(SCBranchSCC1(labelName=target.getLabelName(), comment="frame differential"))
+        return original(body, *args, **kwargs)
+
+    rocisa.toStinkyTofuModule = convert
+    return _PROBE.config, _PROBE.problem
+
+
+def _unmarked_swap(problem):
+    """A's local-read swaps marked as nothing. Its reads then stay in one buffer while the
+    tensor loads rotate, so in a later trip a read and a load of the main loop alias although
+    their tokens name different buffers. The StreamK kernel's main loop reads the buffer its loads
+    do not fill: on two buffers in problem 0, on three in problem 2 (tdm3), where A's swap also
+    advances the LDSBufferReadInc every operand's read address is rebuilt from. K5 and K6 would
+    each refuse the kernel first, so both are off."""
+    from tensilelite.Components.GirFrame import Finalize, Recorder
+
+    original = Recorder.GirFrameRecorder.swap
+
+    def swap(self, item, tc, stream):
+        if tc == "A" and stream == Recorder.READ_STREAM:
+            return item
+        return original(self, item, tc, stream)
+
+    Recorder.GirFrameRecorder.swap = swap
+    Finalize.checkAddressWrites = lambda *args, **kwargs: None
+    Finalize.checkTokenPhases = lambda *args, **kwargs: None
+    return CORPUS_CONFIG, problem
+
+
 def _lowered(change):
     """`change(instruction, its action data, GirActionKind)` alters the action data of a lowered
     kernel after `Finalize`, until it returns true for one instruction."""
@@ -93,7 +158,9 @@ def _lowered(change):
         return original(body, *args, **kwargs)
 
     rocisa.toStinkyTofuModule = convert
-    return _PROBE.config, _PROBE.problem
+    entry = next(entry for entry in MANIFEST
+                 if any(family == Families.TDM2_PGR1 for family, _ in entry.expect))
+    return entry.config, entry.problem
 
 
 def _wrong_gdelta():
@@ -127,7 +194,9 @@ def _forgotten_back_edge():
     return "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml", 0
 
 
-_MUTATIONS = {"skip_stamp": _skip_stamp, "wrong_access": _wrong_gdelta,
+_MUTATIONS = {"skip_stamp": _skip_stamp, "extra_branch": _extra_branch,
+              "unmarked_swap_three_buffers": lambda: _unmarked_swap(2),
+              "wrong_access": _wrong_gdelta,
               "missing_fence": _missing_fence, "forgotten_back_edge": _forgotten_back_edge}
 
 
@@ -181,6 +250,8 @@ def _mutated_reports(mutation, directory):
 
 @pytest.mark.parametrize("mutation,check,evidence", [
     ("skip_stamp", "A", "carries no GirActionData"),
+    ("extra_branch", "S", "is not a GIR edge"),
+    ("unmarked_swap_three_buffers", "Z'", "share none"),
 ])
 def test_the_comparator_names_each_injected_fault(mutation, check, evidence, tmp_path):
     reports = _mutated_reports(mutation, str(tmp_path))
