@@ -21,8 +21,43 @@ cmake --install build --prefix /path/to/install
 
 `ORIGAMI_BUILD_SHARED_LIBS` defaults to `ON`. Explicit static consumers remain
 supported. `ORIGAMI_BUILD_TESTING` defaults to `OFF`, and
-`ORIGAMI_ENABLE_FETCH` controls dependency fetching. The native build has no
-Python options and installs no Python package.
+`ORIGAMI_ENABLE_FETCH` controls dependency fetching. The native build installs
+no Python package. Only the optional `origami-score` adapter below needs Python.
+
+### Optional edit scorer
+
+`edit_delta` predicts how the latency of one TensileLite GEMM grid kernel
+changes when a parameter of that kernel is edited. `score` compares two
+launches of a kernel that differ in `GlobalSplitU` or `WorkGroupMapping`.
+`score_kernels` compares a kernel with the same solution after a structural
+edit, such as another macro tile. The backends are the analytical estimator
+(`origami-analytical`) and the Formocast simulator (`formocast`).
+
+The scorer does not rank or select kernels, and it does not check that an edit
+is legal. The analytical backend refuses `GlobalSplitU` edits, and it scores
+`WorkGroupMapping` edits only on gfx1250. Structural scoring requires the same
+launch and two distinct Origami configs. If the configs differ only in fields
+the model leaves unused, the comparison gives a change of zero.
+
+Both parts are off by default. `-DORIGAMI_ENABLE_EDIT_DELTA=ON` adds the C++
+API to the library. `origami/edit_delta.hpp` documents it.
+`-DORIGAMI_BUILD_EDIT_DELTA_CLI=ON` also builds `origami-score` in the build
+tree. It needs Python 3.9 or newer with nanobind and PyYAML, and the
+TensileLite sources of this repository for their data type table.
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH=/opt/rocm -DORIGAMI_BUILD_EDIT_DELTA_CLI=ON
+cmake --build build
+build/origami-score --repo-root ../.. < edits.json > scores.json
+```
+
+`origami-score` reads a document of edits to the kernels of a TensileLite
+logic file and writes one score per edit and backend. `origami-score --help`
+outlines both documents, and `tests/test_edit_delta_cli.py` builds complete
+ones. The command is written for Linux. It builds a config from the tile and
+launch fields of a stored solution and does not carry the tensor DMA, temporal
+hint and adaptive GEMM fields that the gfx1250 estimator reads.
 
 ## API example
 
