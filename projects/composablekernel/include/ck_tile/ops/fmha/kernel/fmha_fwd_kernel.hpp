@@ -2573,6 +2573,10 @@ struct FmhaFwdKernel
         if constexpr(detail::uses_longest_first_causal_order_v<FmhaPipeline> && kEnableHeadMajor &&
                      kHasMask && !kIsGroupMode && !kHasDropout)
         {
+            // No query tile sees fewer keys than the one before it: no right window, and a left
+            // window only with at least as many keys as rows (it would slide off the last key).
+            const bool keys_grow = kargs.window_size_right == 0 &&
+                                   (kargs.window_size_left < 0 || kargs.seqlen_q <= kargs.seqlen_k);
 #if defined(__gfx1250__)
             // qr_tdm_sched's XCD grouping (whole (batch, head) rows within an XCD,
             // MapFmhaFwdXcdCausalWorkgroup) under its admission, at any head dim, from the
@@ -2582,8 +2586,7 @@ struct FmhaFwdKernel
             {
                 using XcdConfig = FmhaFwdXcdCausalConfig;
                 if(CK_TILE_XCD_REMAP_NUM_XCDS == XcdConfig::kCount && features.uniform_lengths &&
-                   kargs.seqlen_q == kargs.seqlen_k && kargs.window_size_right == 0 &&
-                   grid.num_v_tiles == 1 && kargs.nhead_ratio_qk == 1 &&
+                   keys_grow && grid.num_v_tiles == 1 && kargs.nhead_ratio_qk == 1 &&
                    (grid.num_batches * grid.num_heads) % XcdConfig::kRowDivisor == 0 &&
                    grid.num_qv_tiles >= kMinQTiles && grid.num_qv_tiles <= XcdConfig::kMaxQTiles)
                 {
@@ -2593,10 +2596,8 @@ struct FmhaFwdKernel
                 }
             }
 #endif
-            // The longest tiles of all batches and heads first, under any left window,
-            // generic masks too (a tile's keys grow with its rows up to the window).
-            if(features.is_bhsd && kargs.seqlen_q == kargs.seqlen_k &&
-               kargs.window_size_right == 0 && grid.num_v_tiles == 1)
+            // The longest tiles of all batches and heads first.
+            if(features.is_bhsd && keys_grow && grid.num_v_tiles == 1)
             {
                 const auto tile =
                     FmhaFwdBroadcastTileIndex(MapFmhaFwdGlobalCausalWorkgroup(grid, block));

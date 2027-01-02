@@ -332,8 +332,9 @@ Larger sequences and other cases retain the existing mapping. The opt-in paired-
 including its fallback order, takes precedence over this grouping.
 
 `qr_tdm_pingpong` visits the longest Q tile across all batches and heads first
-for batch BHSD attention with square lengths and right window 0, under any left
-window. At FP16/BF16 and FP8 (not MX) it uses the XCD grouping above instead
+for batch BHSD attention with right window 0 and either no left window or at
+least as many keys as queries: no query tile then sees fewer keys than the one
+before it. At FP16/BF16 and FP8 (not MX) it uses the XCD grouping above instead
 where the grouping's grid conditions hold (from the pipeline's `kXcdCausalMinQTiles` Q tiles
 on, MHA, uniform lengths, no dropout), in either layout, at every head dim and
 with or without LSE.

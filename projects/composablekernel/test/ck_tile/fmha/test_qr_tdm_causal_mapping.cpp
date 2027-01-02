@@ -1009,7 +1009,8 @@ std::vector<int> capture_custom_kernel(int heads,
                                        int hdim_q          = 128,
                                        int hdim_v          = 128,
                                        int seqlen_override = 0,
-                                       int ratio           = 1)
+                                       int ratio           = 1,
+                                       int extra_k         = 0)
 {
     typename Kernel::Kargs args{};
     args.hdim_q         = hdim_q;
@@ -1022,6 +1023,7 @@ std::vector<int> capture_custom_kernel(int heads,
     args.window_size_right        = 0;
     args.mask_type                = mask_type;
     const auto grid               = Kernel::GridSize(batches, heads, args.seqlen_q, args.hdim_v);
+    args.seqlen_k += extra_k;
     const size_t total_blocks =
         static_cast<size_t>(grid.x) * static_cast<size_t>(grid.y) * static_cast<size_t>(grid.z);
     EXPECT_EQ(total_blocks, static_cast<size_t>(batches) * heads * tiles);
@@ -1085,6 +1087,34 @@ std::vector<int> expected_bhsd_head_major_order(int batches, int heads, int tile
             for(int coord = 0; coord < 4; ++coord)
                 physical[4 * slot + coord] = logical[4 * source + coord];
     return physical;
+}
+
+TEST(QrTdmCausalMapping, PingPongLongestTilesFirstWhereKeysGrowWithRows)
+{
+    if(!ck_tile::is_gfx125_supported())
+        GTEST_SKIP();
+    constexpr int heads = 3, batches = 2, tiles = 5;
+    const auto order = [](int left, int extra_k) {
+        return capture_custom_kernel<PingPongMappingKernel, 64>(
+            heads,
+            batches,
+            tiles,
+            left,
+            0,
+            ck_tile::GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT,
+            128,
+            128,
+            0,
+            1,
+            extra_k);
+    };
+    const auto longest_first = expected_global_causal_order(batches, heads, tiles);
+    for(const int extra_k : {0, 1, 700})
+        for(const int left : {-1, 0, 100})
+            EXPECT_EQ(order(left, extra_k), longest_first) << left << " " << extra_k;
+    // fewer keys than rows: a left window slides off the last key
+    EXPECT_EQ(order(-1, -100), longest_first);
+    EXPECT_NE(order(100, -100), longest_first);
 }
 
 TEST(QrTdmCausalMapping, GlobalCausalThresholdAndVarlenThroughKernel)
