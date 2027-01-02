@@ -285,8 +285,12 @@ TEST(IntegrationSetPluginPathsExt, GetLoadedPluginPathsLoadsDefault)
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter envSetter(
         "HIPDNN_PLUGIN_DIR", getTestPluginDefaultDir());
 
+    // Clear paths and plugins that earlier tests left, so the additive call below always
+    // differs from the configuration and the handle loads only the default directory.
     hipdnnStatus_t status
-        = hipdnnSetEnginePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE);
+        = hipdnnSetEnginePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
+    ASSERT_EQ(status, HIPDNN_STATUS_SUCCESS);
+    status = hipdnnSetEnginePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE);
     ASSERT_EQ(status, HIPDNN_STATUS_SUCCESS);
 
     hipdnnHandle_t handle = nullptr;

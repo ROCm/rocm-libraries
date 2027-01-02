@@ -252,6 +252,14 @@ public:
         // then weakPtr will expire after this reset.
         Derived::getPersistentPtr().reset();
 
+        // Something else still holds the plugins, so the call is rejected below and changes
+        // nothing; lazy mode must keep them loaded after their last holder, as before.
+        if(auto loaded = Derived::getWeakPtr().lock();
+           loaded && config.unloadingMode == HIPDNN_PLUGIN_UNLOAD_LAZY)
+        {
+            Derived::getPersistentPtr() = std::move(loaded);
+        }
+
         THROW_IF_FALSE(Derived::getWeakPtr().expired(),
                        HIPDNN_STATUS_NOT_SUPPORTED,
                        std::string("Cannot set ") + Derived::getPluginTypeName()
