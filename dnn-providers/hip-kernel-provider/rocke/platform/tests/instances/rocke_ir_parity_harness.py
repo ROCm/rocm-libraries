@@ -62,6 +62,8 @@ def gemm_spec(
     wave_size,
     cshuffle_no_alias=False,
     dtype="fp16",
+    c_dtype=None,
+    block_size=0,
     **trait,
 ):
     from rocke.instances.common.gemm_universal import (
@@ -94,9 +96,10 @@ def gemm_spec(
         data=(
             DataSpec("fp64", "fp64", "fp64", "fp64")
             if dtype == "fp64"
-            else DataSpec(dtype_a="fp16", dtype_b="fp16", dtype_c="fp16")
+            else DataSpec(dtype_a=dtype, dtype_b=dtype, dtype_c=c_dtype or dtype)
         ),
         wave_size=wave_size,
+        block_size=block_size,
     )
 
 
@@ -1023,6 +1026,260 @@ def cases():
             32,
         ),
     )
+    # The double-buffered (compv4) WMMA K loop on gfx1201, plain and with
+    # lds_swizzle: pins the parity-following fragment reads and the swizzled
+    # read address.
+    for swizzle in (False, True):
+        add(
+            "gemm",
+            f"gemm/gfx1201/t128x128x32_compv4{'_swz' if swizzle else ''}",
+            "gfx1201",
+            build_gemm(
+                f"irhash_gemm_1201_compv4{'_swz' if swizzle else ''}",
+                "gfx1201",
+                128,
+                128,
+                32,
+                2,
+                2,
+                16,
+                16,
+                16,
+                "compv4",
+                "default",
+                32,
+                lds_swizzle=swizzle,
+            ),
+        )
+    # The K-loop traits on the swizzled compv4 loop, one case each and all
+    # together: the deferred-store placement, the GROUP_M raster and the K
+    # stagger. Unpadded: the stagger walks whole K tiles and refuses pad_k.
+    for tag, knobs in (
+        ("lsam", dict(lds_store_after_mma=True)),
+        ("gm4", dict(group_m=4)),
+        ("kst8x4", dict(k_stagger=8, k_stagger_step=4)),
+        (
+            "lsam_gm4_kst8x4",
+            dict(lds_store_after_mma=True, group_m=4, k_stagger=8, k_stagger_step=4),
+        ),
+    ):
+        add(
+            "gemm",
+            f"gemm/gfx1201/t128x128x32_compv4_swz_{tag}",
+            "gfx1201",
+            build_gemm(
+                f"irhash_gemm_1201_compv4_swz_{tag}",
+                "gfx1201",
+                128,
+                128,
+                32,
+                2,
+                2,
+                16,
+                16,
+                16,
+                "compv4",
+                "default",
+                32,
+                lds_swizzle=True,
+                pad_m=False,
+                pad_n=False,
+                pad_k=False,
+                **knobs,
+            ),
+        )
+    # Explicit one-workgroup LDS budgets; the default two-workgroup policy
+    # cannot double-buffer these tiles. Keep each distinct tile/wave layout.
+    for tm, tn, tk, wm, wn in (
+        (128, 128, 64, 2, 4),
+        (256, 128, 32, 4, 2),
+        (128, 256, 32, 2, 4),
+    ):
+        tag = f"t{tm}x{tn}x{tk}_compv4_swz_db1wg"
+        add(
+            "gemm",
+            f"gemm/gfx1201/{tag}",
+            "gfx1201",
+            build_gemm(
+                f"irhash_gemm_1201_{tag}",
+                "gfx1201",
+                tm,
+                tn,
+                tk,
+                wm,
+                wn,
+                16,
+                16,
+                16,
+                "compv4",
+                "default",
+                32,
+                lds_swizzle=True,
+                lds_db_allow_1wg=True,
+                lds_store_after_mma=True,
+                group_m=4,
+                k_stagger=8,
+                k_stagger_step=4,
+                pad_m=False,
+                pad_n=False,
+                pad_k=False,
+            ),
+        )
+    # Prepared global reads: the two-path kernel and the full-width one.
+    for addressing in ("auto", "global64"):
+        tag = f"t128x128x32_compv4_swz_addr_{addressing}"
+        add(
+            "gemm",
+            f"gemm/gfx1201/{tag}",
+            "gfx1201",
+            build_gemm(
+                f"irhash_gemm_1201_{tag}",
+                "gfx1201",
+                128,
+                128,
+                32,
+                2,
+                2,
+                16,
+                16,
+                16,
+                "compv4",
+                "default",
+                32,
+                lds_swizzle=True,
+                lds_store_after_mma=True,
+                group_m=4,
+                k_stagger=8,
+                k_stagger_step=4,
+                global_addressing=addressing,
+                pad_m=False,
+                pad_n=False,
+                pad_k=False,
+            ),
+        )
+    # The direct-A pipeline: with and without B read-ahead, the one-K-atom
+    # tile, BF16 inputs and the unrounded FP32 output.
+    for tm, tn, tk, wm, dtype, c_dtype in (
+        (128, 64, 64, 4, "fp16", None),
+        (128, 96, 64, 4, "fp16", None),
+        (64, 32, 16, 2, "fp16", None),
+        (128, 64, 64, 4, "bf16", None),
+        (128, 64, 64, 4, "bf16", "fp32"),
+    ):
+        tag = f"t{tm}x{tn}x{tk}_direct_a_{dtype}" + (f"_c{c_dtype}" if c_dtype else "")
+        add(
+            "gemm",
+            f"gemm/gfx1201/{tag}",
+            "gfx1201",
+            build_gemm(
+                f"irhash_gemm_1201_{tag}",
+                "gfx1201",
+                tm,
+                tn,
+                tk,
+                wm,
+                1,
+                16,
+                16,
+                16,
+                "direct_a",
+                "default",
+                32,
+                dtype=dtype,
+                c_dtype=c_dtype,
+                lds_swizzle=True,
+                group_m=4,
+                k_stagger=8,
+                k_stagger_step=4,
+                pad_m=False,
+                pad_n=False,
+                pad_k=False,
+            ),
+        )
+    # What dispatch selects: workgroups one K tile apart, the one- and two-wave
+    # K-128 tiles, row strides as arguments, and the swept class tiles.
+    for tm, tn, tk, wm, group_m, row_strides in (
+        (128, 64, 64, 4, 4, False),
+        (128, 64, 64, 4, 4, True),
+        (128, 96, 64, 4, 4, True),
+        (32, 32, 128, 2, 4, False),
+        (16, 16, 128, 1, 4, True),
+        (64, 16, 256, 4, 8, False),
+        (64, 32, 128, 4, 16, True),
+        (128, 48, 64, 4, 8, False),
+        (192, 48, 64, 4, 8, False),
+        (128, 128, 32, 4, 4, False),
+    ):
+        tag = f"t{tm}x{tn}x{tk}_direct_a_kst8x1" + ("_ld" if row_strides else "")
+        add(
+            "gemm",
+            f"gemm/gfx1201/{tag}",
+            "gfx1201",
+            build_gemm(
+                f"irhash_gemm_1201_{tag}",
+                "gfx1201",
+                tm,
+                tn,
+                tk,
+                wm,
+                1,
+                16,
+                16,
+                16,
+                "direct_a",
+                "default",
+                32,
+                lds_swizzle=True,
+                group_m=group_m,
+                k_stagger=8,
+                k_stagger_step=1,
+                row_strides=row_strides,
+                pad_m=False,
+                pad_n=False,
+                pad_k=False,
+            ),
+        )
+    # Split-K: split_k groups of warp_m waves in one block, one part of K each.
+    # The one-wave tiles read B straight into registers.
+    for tm, tn, tk, wm, split_k, row_strides in (
+        (16, 16, 128, 1, 4, True),
+        (32, 32, 64, 1, 4, False),
+        (32, 32, 64, 1, 2, False),
+        (48, 48, 32, 1, 4, False),
+        (32, 32, 128, 2, 4, False),
+        (32, 32, 128, 2, 2, False),
+    ):
+        tag = f"t{tm}x{tn}x{tk}_direct_a_spk{split_k}" + ("_ld" if row_strides else "")
+        add(
+            "gemm",
+            f"gemm/gfx1201/{tag}",
+            "gfx1201",
+            build_gemm(
+                f"irhash_gemm_1201_{tag}",
+                "gfx1201",
+                tm,
+                tn,
+                tk,
+                wm,
+                1,
+                16,
+                16,
+                16,
+                "direct_a",
+                "default",
+                32,
+                block_size=32 * wm * split_k,
+                lds_swizzle=True,
+                group_m=4,
+                k_stagger=8,
+                k_stagger_step=1,
+                row_strides=row_strides,
+                split_k=split_k,
+                pad_m=False,
+                pad_n=False,
+                pad_k=False,
+            ),
+        )
     # Every other member of gfx11-generic / gfx12-generic has a row of its own
     # that points at its generic's facts; one case each, the gfx1151 / gfx1201
     # t32x32x16 configuration, shows it lowers under its own name.

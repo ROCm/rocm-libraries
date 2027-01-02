@@ -15,6 +15,12 @@ from rocke.dispatch.gemm.support import (
     request_shape_supported,
     support_query_from_universal_spec,
 )
+from rocke.instances.common.gemm_universal import (
+    DataSpec,
+    TileSpec,
+    TraitSpec,
+    UniversalGemmSpec,
+)
 from rocke.tests.arch_marks import COVERED_ARCHES
 
 
@@ -195,6 +201,41 @@ class TestGemmSupportPredicates(unittest.TestCase):
                                 v_ok, v_why = is_valid_spec(spec, arch)
                                 self.assertEqual(d_ok, v_ok, f"{d_why} | {v_why}")
 
+    def test_wmma_compv4_dispatch_is_never_looser_than_the_gemm_validator(self):
+        # Dispatch holds compv4 to a 32 KiB single-stage LDS budget; the
+        # validator also accepts a compv4 spec whose doubled buffer does not fit
+        # and builds it single-buffered. Dispatch may therefore refuse a spec the
+        # validator accepts, but only one that would not double-buffer, and it
+        # must never admit what the validator rejects.
+        from rocke.instances.common.gemm_universal import (
+            WMMA_DOUBLE_BUFFER_ARCHES,
+            _ab_lds_plan,
+            is_valid_spec,
+        )
+
+        refused_single_buffered = set()
+        for arch in WMMA_DOUBLE_BUFFER_ARCHES:
+            atom = min(ArchTarget.from_gfx(arch).gemm.wmma_atoms)
+            for tile in ((64, 64, 64), (64, 64, 128), (128, 128, 32), (128, 128, 128)):
+                for allow_1wg in (False, True):
+                    base = _wmma_spec("fp16", tile, atom, "default")
+                    trait = replace(
+                        base.trait, pipeline="compv4", lds_db_allow_1wg=allow_1wg
+                    )
+                    spec = replace(base, trait=trait)
+                    with self.subTest(arch=arch, tile=tile, allow_1wg=allow_1wg):
+                        d_ok, d_why = gemm_config_supported(
+                            support_query_from_universal_spec(spec, arch=arch)
+                        )
+                        v_ok, v_why = is_valid_spec(spec, arch)
+                        if d_ok:
+                            self.assertTrue(v_ok, f"{d_why} | {v_why}")
+                        elif v_ok:
+                            refused_single_buffered.add(not _ab_lds_plan(spec, arch)[1])
+        # Every spec dispatch refused but the validator accepted was
+        # single-buffered, and at least one such spec exists.
+        self.assertEqual(refused_single_buffered, {True})
+
     def test_wmma_pipelines_and_traits_agree_with_the_gemm_validator(self):
         # Every pipeline, and every trait the WMMA path refuses, on a spec that is
         # otherwise valid on each WMMA arch: dispatch and is_valid_spec give the
@@ -202,16 +243,20 @@ class TestGemmSupportPredicates(unittest.TestCase):
         from typing import get_args
 
         from rocke.instances.common.gemm_universal import (
-            WMMA_PIPELINES,
             WMMA_REFUSED_TRAITS,
             Pipeline,
             is_valid_spec,
+            wmma_pipelines,
+            wmma_refused_traits,
         )
 
         outcomes = set()
         for arch in _wmma_arches():
             atom = min(ArchTarget.from_gfx(arch).gemm.wmma_atoms)
-            base = _wmma_spec("fp16", (128, 128, 128), atom, "default")
+            # compv4 double-buffers at this tile (2 x the A+B tile fits two
+            # workgroups per CU), so it is a real compv4 verdict, not a
+            # single-buffered fallback.
+            base = _wmma_spec("fp16", (64, 64, 64), atom, "default")
             variants = [("pipeline", p, {"pipeline": p}) for p in get_args(Pipeline)]
             variants += [("trait", t, {t: True}) for t in WMMA_REFUSED_TRAITS]
             for kind, name, change in variants:
@@ -222,13 +267,63 @@ class TestGemmSupportPredicates(unittest.TestCase):
                     )
                     v_ok, v_why = is_valid_spec(spec, arch)
                     self.assertEqual(d_ok, v_ok, f"{d_why} | {v_why}")
-                    expected = name in WMMA_PIPELINES if kind == "pipeline" else False
+                    if kind == "pipeline":
+                        expected = name in wmma_pipelines(arch)
+                    else:
+                        expected = name not in wmma_refused_traits(arch)
                     self.assertEqual(d_ok, expected, d_why)
                     if not expected:
                         self.assertIn(name, d_why)
                     outcomes.add(d_ok)
         # Both outcomes occur, so the loop above is not vacuous.
         self.assertEqual(outcomes, {True, False})
+
+    def _one_wg_query(self, tile=(128, 128, 64, 2, 4), **traits):
+        tm, tn, tk, wm, wn = tile
+        spec = UniversalGemmSpec(
+            name="support_db1wg",
+            tile=TileSpec(tm, tn, tk, wm, wn, 1, 16, 16, 16),
+            trait=TraitSpec(
+                pipeline="compv4",
+                epilogue="default",
+                lds_db_allow_1wg=True,
+                **traits,
+            ),
+            data=DataSpec(),
+            wave_size=32,
+        )
+        return support_query_from_universal_spec(spec, arch="gfx1201")
+
+    def test_one_workgroup_budget_accepts_exact_capacity(self):
+        for tile in ((128, 128, 64, 2, 4), (256, 128, 32, 4, 2)):
+            with self.subTest(tile=tile):
+                self.assertEqual(
+                    gemm_config_supported(self._one_wg_query(tile)), (True, "ok")
+                )
+
+    def test_one_workgroup_budget_charges_both_padded_stages(self):
+        # The unpadded double buffer exactly fills 64 KiB; a pad on each row
+        # must fail, even though the legacy single-stage estimate still fits.
+        self.assertFalse(gemm_config_supported(self._one_wg_query(lds_k_pad=1))[0])
+        self.assertTrue(
+            gemm_config_supported(
+                self._one_wg_query((256, 128, 32, 4, 2), lds_k_pad=8)
+            )[0]
+        )
+        self.assertFalse(
+            gemm_config_supported(self._one_wg_query((256, 128, 64, 4, 2)))[0]
+        )
+
+    def test_one_workgroup_policy_cannot_escape_its_arch_or_pipeline(self):
+        q = self._one_wg_query()
+        for bad in (
+            replace(q, arch="gfx1151"),
+            replace(q, pipeline="mem"),
+            replace(q, direct_to_lds=True),
+            replace(self._cdna_query("gfx950"), lds_db_allow_1wg=True),
+        ):
+            with self.subTest(query=bad):
+                self.assertFalse(gemm_config_supported(bad)[0])
 
     def test_request_shape_support_respects_padding_flags(self):
         for arch in COVERED_ARCHES:

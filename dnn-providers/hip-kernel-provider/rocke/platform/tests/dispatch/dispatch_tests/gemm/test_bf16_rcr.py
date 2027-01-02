@@ -22,6 +22,47 @@ _EXPECTED_BF16_PTRS = {
     "C": "ptr<bf16, global>",
 }
 
+# A selection whose kernel adds into an f32 workspace writes that, not C. The
+# direct-A split classes divide K inside the workgroup and still write C.
+_EXPECTED_BF16_SPLIT_PTRS = {
+    "A": "ptr<bf16, global>",
+    "B": "ptr<bf16, global>",
+    "Cf32": "ptr<f32, global>",
+}
+
+# The gfx1201 candidates select by shape class, so each takes its request from
+# a grid: the first (M, N, K) it admits. Whatever classes a revision declares,
+# every candidate is then selected at least once.
+_GFX1201_MN = (
+    16, 30, 47, 64, 96, 100, 128, 160, 181, 182, 192, 300, 384, 400, 512, 897,
+    1000, 1500, 2048, 3072, 4096, 6144, 8192,
+)  # fmt: skip
+_GFX1201_K = (
+    64, 512, 640, 1024, 1536, 2048, 2560, 4096, 4112, 6144, 8000, 8192, 16384,
+)  # fmt: skip
+
+
+def _gfx1201_requests():
+    """One request per gfx1201 candidate that the candidate admits."""
+    requests = []
+    for candidate in gemm_bf16_candidates():
+        if "gfx1201" not in candidate.capability.arches:
+            continue
+        for k in _GFX1201_K:
+            probe = next(
+                (
+                    req
+                    for m in _GFX1201_MN
+                    for n in _GFX1201_MN
+                    if candidate.admits(req := _bf16(m, n, k, "gfx1201"))[0]
+                ),
+                None,
+            )
+            if probe is not None:
+                requests.append(probe)
+                break
+    return tuple(requests)
+
 
 class TestBf16RcrDispatch(unittest.TestCase):
     def test_dtype_gate_rejects_non_bf16(self):
@@ -97,6 +138,7 @@ class TestBf16RcrSignature(unittest.TestCase):
         _bf16(64, 128, 32, "gfx950"),
         _bf16(32, 32, 32, "gfx950"),
         _bf16(64, 32, 16, "gfx1151"),
+        *_gfx1201_requests(),
     )
 
     @staticmethod
@@ -108,11 +150,13 @@ class TestBf16RcrSignature(unittest.TestCase):
         for req in self._REQUESTS:
             for result in dispatch_gemm_bf16_all(req):
                 with self.subTest(candidate=result.candidate.name, arch=req.arch):
-                    self.assertEqual(result.spec.trait.split_k, 1)
                     seen.add(result.candidate.name)
-                    self.assertEqual(
-                        self._ptr_types(result.signature), _EXPECTED_BF16_PTRS
+                    expected = (
+                        _EXPECTED_BF16_SPLIT_PTRS
+                        if result.spec.output.accumulates
+                        else _EXPECTED_BF16_PTRS
                     )
+                    self.assertEqual(self._ptr_types(result.signature), expected)
         self.assertEqual(seen, {c.name for c in gemm_bf16_candidates()})
 
     def test_split_k_signature_names_the_f32_workspace(self):

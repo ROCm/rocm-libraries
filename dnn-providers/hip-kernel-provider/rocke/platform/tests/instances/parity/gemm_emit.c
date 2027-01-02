@@ -653,6 +653,237 @@ static int make_spec(int idx, rocke_gemm_universal_spec_t* spec)
         spec->block_size = 256;
         spec->batched = false;
         break;
+    case 33: /* gfx1201 compv4: double-buffered WMMA K loop, 128x128x32 2x2 waves */
+    case 34: /* config 33's loop with lds_swizzle, 128x64x32 2x1 waves */
+    case 35: /* swizzled 33 with the LDS stores after the WMMAs */
+    case 36: /* swizzled 33 with the GROUP_M raster (group_m = 4) */
+    case 37: /* swizzled 34 with all K-loop traits, a K stagger 3 x 2 tiles */
+    {
+        /* mirrors _GFX1201_COMPV4_CONFIGS in gemm_emit.py */
+        static const struct
+        {
+            const char* name;
+            int tn, wn;
+            bool swz, lsam;
+            int group_m, k_stagger, k_stagger_step;
+        } cfgs[] = {
+            {"test_gfx1201_compv4", 128, 2, false, false, 0, 0, 1},
+            {"test_gfx1201_compv4_swizzle", 64, 1, true, false, 0, 0, 1},
+            {"test_gfx1201_compv4_lsam", 128, 2, true, true, 0, 0, 1},
+            {"test_gfx1201_compv4_group_m", 128, 2, true, false, 4, 0, 1},
+            {"test_gfx1201_compv4_kloop_traits", 64, 1, true, true, 8, 3, 2},
+        };
+        const int i = idx - 33;
+        spec->name = cfgs[i].name;
+        spec->tile = (rocke_gemm_tile_spec_t){.tile_m = 128,
+                                              .tile_n = cfgs[i].tn,
+                                              .tile_k = 32,
+                                              .warp_m = 2,
+                                              .warp_n = cfgs[i].wn,
+                                              .warp_k = 1,
+                                              .warp_tile_m = 16,
+                                              .warp_tile_n = 16,
+                                              .warp_tile_k = 16};
+        spec->trait.pipeline = "compv4";
+        spec->trait.scheduler = "intrawave";
+        spec->trait.epilogue = "default";
+        spec->trait.lds_swizzle = cfgs[i].swz;
+        spec->trait.lds_store_after_mma = cfgs[i].lsam;
+        spec->trait.group_m = cfgs[i].group_m;
+        spec->trait.k_stagger = cfgs[i].k_stagger;
+        spec->trait.k_stagger_step = cfgs[i].k_stagger_step;
+        spec->data.dtype_a = "fp16";
+        spec->wave_size = 32;
+        spec->block_size = 32 * 2 * cfgs[i].wn;
+        spec->batched = false;
+        break;
+    }
+    case 38: /* one-workgroup LDS double buffer, 128x128x64 */
+    case 39: /* one-workgroup LDS double buffer, 256x128x32 */
+    case 40: /* one-workgroup LDS double buffer, 128x256x32 */
+    {
+        static const struct
+        {
+            const char* name;
+            int tm, tn, tk, wm, wn;
+        } cfgs[] = {
+            {"test_gfx1201_compv4_db1wg_128x128x64", 128, 128, 64, 2, 4},
+            {"test_gfx1201_compv4_db1wg_256x128x32", 256, 128, 32, 4, 2},
+            {"test_gfx1201_compv4_db1wg_128x256x32", 128, 256, 32, 2, 4},
+        };
+        const int i = idx - 38;
+        spec->name = cfgs[i].name;
+        spec->tile = (rocke_gemm_tile_spec_t){.tile_m = cfgs[i].tm,
+                                              .tile_n = cfgs[i].tn,
+                                              .tile_k = cfgs[i].tk,
+                                              .warp_m = cfgs[i].wm,
+                                              .warp_n = cfgs[i].wn,
+                                              .warp_k = 1,
+                                              .warp_tile_m = 16,
+                                              .warp_tile_n = 16,
+                                              .warp_tile_k = 16};
+        spec->trait.pipeline = "compv4";
+        spec->trait.scheduler = "intrawave";
+        spec->trait.epilogue = "default";
+        spec->trait.lds_swizzle = true;
+        spec->trait.lds_db_allow_1wg = true;
+        spec->trait.lds_store_after_mma = true;
+        spec->trait.group_m = 4;
+        spec->trait.k_stagger = 8;
+        spec->trait.k_stagger_step = 4;
+        spec->data.dtype_a = "fp16";
+        spec->wave_size = 32;
+        spec->block_size = 32 * cfgs[i].wm * cfgs[i].wn;
+        spec->batched = false;
+        break;
+    }
+    case 41: /* prepared reads, auto, 128x128x32 */
+    case 42: /* prepared reads, auto, 64x64x64 */
+    case 43: /* prepared reads, auto, one-workgroup 128x128x64 */
+    case 44: /* prepared reads, global64 only, 128x128x32 */
+    {
+        /* mirrors _GFX1201_PREPARED_READ_CONFIGS in gemm_emit.py */
+        static const struct
+        {
+            const char* name;
+            int tm, tn, tk, wm, wn;
+            bool one_wg;
+            const char* addressing;
+        } cfgs[] = {
+            {"test_gfx1201_compv4_reads_128x128x32", 128, 128, 32, 2, 2, false, "auto"},
+            {"test_gfx1201_compv4_reads_64x64x64", 64, 64, 64, 2, 2, false, "auto"},
+            {"test_gfx1201_compv4_reads_128x128x64", 128, 128, 64, 2, 4, true, "auto"},
+            {"test_gfx1201_compv4_reads_128x128x32", 128, 128, 32, 2, 2, false, "global64"},
+        };
+        const int i = idx - 41;
+        spec->name = cfgs[i].name;
+        spec->tile = (rocke_gemm_tile_spec_t){.tile_m = cfgs[i].tm,
+                                              .tile_n = cfgs[i].tn,
+                                              .tile_k = cfgs[i].tk,
+                                              .warp_m = cfgs[i].wm,
+                                              .warp_n = cfgs[i].wn,
+                                              .warp_k = 1,
+                                              .warp_tile_m = 16,
+                                              .warp_tile_n = 16,
+                                              .warp_tile_k = 16};
+        spec->trait.pipeline = "compv4";
+        spec->trait.scheduler = "intrawave";
+        spec->trait.epilogue = "default";
+        spec->trait.lds_swizzle = true;
+        spec->trait.lds_db_allow_1wg = cfgs[i].one_wg;
+        spec->trait.lds_store_after_mma = true;
+        spec->trait.group_m = 4;
+        spec->trait.k_stagger = 8;
+        spec->trait.k_stagger_step = 4;
+        spec->trait.global_addressing = cfgs[i].addressing;
+        spec->data.dtype_a = "fp16";
+        spec->wave_size = 32;
+        spec->block_size = 32 * cfgs[i].wm * cfgs[i].wn;
+        spec->batched = false;
+        break;
+    }
+    case 45: /* direct_a 128x64x64, B fragments read one atom ahead */
+    case 46: /* direct_a 128x96x64, no read-ahead */
+    case 47: /* direct_a 64x64x64, GROUP_M 8, no stagger */
+    case 48: /* direct_a 64x32x32 two waves, no swizzle, no raster */
+    case 49: /* direct_a 128x64x64, BF16 A/B/C */
+    case 50: /* direct_a 128x64x64, FP16 A/B, FP32 C */
+    case 51: /* direct_a 128x96x64, BF16 A/B, FP32 C */
+    case 52: /* direct_a 128x64x64, row strides, stagger step 1 */
+    case 53: /* direct_a 16x16x128, one wave */
+    case 54: /* direct_a 32x32x128, two waves, BF16, row strides */
+    case 55: /* direct_a 128x96x64, FP32 C, row strides */
+    case 56: /* direct_a 64x16x256, the narrowest B tile and longest K step */
+    case 57: /* direct_a 64x32x128, GROUP_M 16, row strides */
+    case 58: /* direct_a 128x48x64, BF16 */
+    case 59: /* direct_a 192x48x64, 48 rows a wave */
+    case 60: /* direct_a 128x128x32, FP32 C */
+    case 61: /* direct_a 16x16x128, split-K 8 */
+    case 62: /* direct_a 16x16x128, split-K 4, BF16, row strides */
+    case 63: /* direct_a 32x32x128, split-K 4, FP32 C */
+    case 64: /* direct_a 32x32x128, split-K 2 */
+    case 65: /* direct_a 64x16x256, split-K 2, no swizzle, no stagger */
+    case 66: /* direct_a 32x32x64 one wave, B in registers, split-K 4 */
+    case 67: /* direct_a 32x32x64 one wave, split-K 2, BF16, FP32 C, row strides */
+    case 68: /* direct_a 48x16x64 one wave, no swizzle, raster or stagger */
+    case 69: /* direct_a 32x16x128 one wave, fragments do not fit: B in LDS */
+    case 70: /* direct_a 48x48x32 one wave, split-K 4 */
+    {
+        /* mirrors _GFX1201_DIRECT_A_CONFIGS in gemm_emit.py */
+        static const struct
+        {
+            int tm, tn, tk, wm;
+            bool swizzle;
+            int group_m, k_stagger, k_stagger_step;
+            const char* ab;
+            const char* c;
+            bool row_strides;
+        } cfgs[] = {
+            {128, 64, 64, 4, true, 4, 8, 4, "fp16", "fp16", false},
+            {128, 96, 64, 4, true, 4, 8, 4, "fp16", "fp16", false},
+            {64, 64, 64, 4, true, 8, 0, 1, "fp16", "fp16", false},
+            {64, 32, 32, 2, false, 0, 4, 1, "fp16", "fp16", false},
+            {128, 64, 64, 4, true, 4, 8, 4, "bf16", "bf16", false},
+            {128, 64, 64, 4, true, 4, 8, 4, "fp16", "fp32", false},
+            {128, 96, 64, 4, true, 4, 8, 4, "bf16", "fp32", false},
+            {128, 64, 64, 4, true, 4, 8, 1, "fp16", "fp16", true},
+            {16, 16, 128, 1, true, 4, 8, 1, "fp16", "fp16", false},
+            {32, 32, 128, 2, true, 4, 8, 1, "bf16", "bf16", true},
+            {128, 96, 64, 4, true, 4, 8, 1, "fp16", "fp32", true},
+            {64, 16, 256, 4, true, 8, 8, 1, "fp16", "fp16", false},
+            {64, 32, 128, 4, true, 16, 8, 1, "fp16", "fp16", true},
+            {128, 48, 64, 4, true, 8, 8, 1, "bf16", "bf16", false},
+            {192, 48, 64, 4, true, 8, 8, 1, "fp16", "fp16", false},
+            {128, 128, 32, 4, true, 4, 8, 1, "fp16", "fp32", false},
+            {16, 16, 128, 1, true, 4, 8, 1, "fp16", "fp16", false},
+            {16, 16, 128, 1, true, 4, 8, 1, "bf16", "bf16", true},
+            {32, 32, 128, 2, true, 4, 8, 1, "fp16", "fp32", false},
+            {32, 32, 128, 2, true, 4, 8, 1, "fp16", "fp16", false},
+            {64, 16, 256, 4, false, 8, 0, 1, "fp16", "fp16", false},
+            {32, 32, 64, 1, true, 4, 8, 1, "fp16", "fp16", false},
+            {32, 32, 64, 1, true, 4, 8, 1, "bf16", "fp32", true},
+            {48, 16, 64, 1, false, 0, 0, 1, "fp16", "fp16", false},
+            {32, 16, 128, 1, true, 4, 8, 1, "fp16", "fp16", false},
+            {48, 48, 32, 1, true, 4, 8, 1, "fp16", "fp16", false},
+        };
+        /* mirrors _GFX1201_DIRECT_A_SPLIT_K: groups of warp_m waves */
+        static const int split_ks[] = {8, 4, 4, 2, 2, 4, 2, 1, 1, 4};
+        static char name[64];
+        const int i = idx - 45;
+        const int split_k = idx >= 61 ? split_ks[idx - 61] : 1;
+        snprintf(name,
+                 sizeof(name),
+                 "test_gfx1201_direct_a_%dx%dx%d",
+                 cfgs[i].tm,
+                 cfgs[i].tn,
+                 cfgs[i].tk);
+        spec->name = name;
+        spec->tile = (rocke_gemm_tile_spec_t){.tile_m = cfgs[i].tm,
+                                              .tile_n = cfgs[i].tn,
+                                              .tile_k = cfgs[i].tk,
+                                              .warp_m = cfgs[i].wm,
+                                              .warp_n = 1,
+                                              .warp_k = 1,
+                                              .warp_tile_m = 16,
+                                              .warp_tile_n = 16,
+                                              .warp_tile_k = 16};
+        spec->trait.pipeline = "direct_a";
+        spec->trait.scheduler = "intrawave";
+        spec->trait.epilogue = "default";
+        spec->trait.lds_swizzle = cfgs[i].swizzle;
+        spec->trait.group_m = cfgs[i].group_m;
+        spec->trait.k_stagger = cfgs[i].k_stagger;
+        spec->trait.k_stagger_step = cfgs[i].k_stagger_step;
+        spec->trait.row_strides = cfgs[i].row_strides;
+        spec->trait.split_k = split_k;
+        spec->data.dtype_a = cfgs[i].ab;
+        spec->data.dtype_b = cfgs[i].ab;
+        spec->data.dtype_c = cfgs[i].c;
+        spec->wave_size = 32;
+        spec->block_size = 32 * cfgs[i].wm * split_k;
+        spec->batched = false;
+        break;
+    }
     default:
         return -1;
     }
@@ -660,8 +891,8 @@ static int make_spec(int idx, rocke_gemm_universal_spec_t* spec)
     return 0;
 }
 
-/* Configs 9, 11 and 12 exercise gfx942; configs 13-30 and 32 gfx1250; the rest
- * use the gfx950 baseline. */
+/* Configs 9, 11 and 12 exercise gfx942; configs 13-30 and 32 gfx1250; 33-70
+ * gfx1201; the rest use the gfx950 baseline. */
 static const char* arch_for(int idx)
 {
     if(idx == 9 || idx == 11 || idx == 12)
@@ -672,6 +903,10 @@ static const char* arch_for(int idx)
     {
         return "gfx1250";
     }
+    if(idx >= 33 && idx <= 70)
+    {
+        return "gfx1201";
+    }
     return "gfx950";
 }
 
@@ -680,7 +915,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..32>\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..70>\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);

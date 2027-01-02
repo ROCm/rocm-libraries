@@ -128,7 +128,7 @@ class TileSpec:
         return out
 
 
-Pipeline = Literal["mem", "compv3", "compv4", "wsp3", "wmma_v1"]
+Pipeline = Literal["mem", "compv3", "compv4", "wsp3", "wmma_v1", "direct_a"]
 Scheduler = Literal["intrawave", "interwave"]
 Epilogue = Literal["default", "cshuffle"]
 
@@ -256,6 +256,12 @@ class TraitSpec:
     # LDS-double-buffered ``compv4`` load/MFMA inner verbatim; only the
     # K-loop bound and the epilogue change. ``split_k == 1`` (default)
     # keeps the canonical single-K-pass body byte-identical.
+    #
+    # On ``pipeline="direct_a"`` it means something else: ``split_k`` groups
+    # of ``warp_m`` waves share one block (``block_size`` is all of them),
+    # each computes the same output tile over its own part of K, and they
+    # sum their accumulators through LDS. The grid and the arguments stay
+    # those of the unsplit kernel (see ``gemm_direct_a.py``).
     split_k: int = 1
     # compv4/compv3 schedule directives: the per-cluster s_setprio(1/0) +
     # sched_barrier(0) fences (_mma_cluster) AND the two-stage
@@ -320,6 +326,44 @@ class TraitSpec:
     # than the early refill saves. False (default) keeps the current loop and
     # byte-identical output.
     tdm_early_refill: bool = False
+    # In the compv4 double-buffered K loop, issue the next tile's global loads,
+    # run the current tile's WMMAs, and only then store the loaded tile to LDS.
+    # The loads stay in flight across the WMMAs instead of being waited on
+    # before them (each LDS store has to wait for its load). Costs the loaded
+    # tile's VGPRs across the WMMAs. Needs the double buffer (compv4, direct
+    # epilogue, fitting LDS) on the WMMA path. False (default) stores before
+    # the WMMAs and keeps byte-identical output.
+    lds_store_after_mma: bool = False
+    # Launch workgroups in groups of ``group_m`` M-tiles, walking the N-tiles of
+    # one group before the next (the GROUP_M raster), so concurrently running
+    # workgroups share A and B panels in L2. The super-tile walk of
+    # ``chiplet_swizzle`` without its multi-die XCD remap; the two are
+    # exclusive. WMMA path only. 0 (default) keeps the row-major launch order
+    # and byte-identical output.
+    group_m: int = 0
+    # Per-workgroup K stagger for the compv4 double-buffered loop: workgroup
+    # ``w`` starts at K tile ``(w mod k_stagger) * k_stagger_step`` (mod the
+    # K-tile count) and wraps at K, so concurrently running workgroups read
+    # different K columns. When K is a large power of two the A/B row stride is
+    # too, and workgroups walking K in lockstep otherwise load from the same
+    # memory channels. The same K tiles are summed in another order. Needs the
+    # double buffer on the WMMA path, ``split_k == 1`` and no ``pad_k``. 0
+    # (default) starts every workgroup at K tile 0 and keeps byte-identical
+    # output.
+    k_stagger: int = 0
+    k_stagger_step: int = 1
+    # Let gfx1201's WMMA compv4 double buffer use the full LDS budget of one
+    # resident workgroup instead of reserving room for two. Explicit opt-in;
+    # actual padded row bytes must still fit the device's LDS capacity.
+    lds_db_allow_1wg: bool = False
+    # Prepared global-read addressing. The opt-in paths hoist invariant
+    # coordinates, select bounded buffer loads once per workgroup (auto),
+    # and retain full-width input/output addressing for larger spans.
+    global_addressing: Literal["legacy", "auto", "global64"] = "legacy"
+    # direct_a only: the kernel takes the row strides of A and B, in elements,
+    # as two more arguments (``lda``, ``ldb``) after K. Off, both operands are
+    # packed (row stride K) and the signature is unchanged.
+    row_strides: bool = False
 
 
 @dataclass(frozen=True)
@@ -410,7 +454,10 @@ class UniversalGemmSpec(WarpTileBlockSizeMixin):
     def output(self) -> UniversalGemmOutput:
         """The output buffer this spec's kernel writes, and the host's duties
         toward it (see :class:`UniversalGemmOutput`)."""
-        if self.trait.split_k > 1:
+        # ``direct_a`` reads ``split_k`` as K groups inside one workgroup (see
+        # ``TraitSpec.split_k``); its kernel writes C itself, so it never has
+        # the f32 workspace.
+        if self.trait.split_k > 1 and self.trait.pipeline != "direct_a":
             return UniversalGemmOutput(
                 param_name="Cf32",
                 dtype="fp32",
@@ -456,10 +503,18 @@ class UniversalGemmSpec(WarpTileBlockSizeMixin):
                 "spb": tr.split_barrier,
                 "alti": tr.tdm_alternate_issuers,
                 "erf": tr.tdm_early_refill,
+                # The WMMA K-loop placement / raster / stagger knobs, each named
+                # only when on.
+                "lsam": tr.lds_store_after_mma,
+                f"gm{tr.group_m}": tr.group_m > 0,
+                f"kst{tr.k_stagger}x{tr.k_stagger_step}": tr.k_stagger > 0,
                 # The C dtype, named only when it differs from A's (the fp8/bf8
                 # path), so fp8 with bf16 C and fp8 with fp16 C are two symbols
                 # and every other kernel keeps its name.
                 f"c{self.data.dtype_c}": self.data.dtype_c != self.data.dtype_a,
+                "db1wg": tr.lds_db_allow_1wg,
+                f"addr_{tr.global_addressing}": tr.global_addressing != "legacy",
+                "ld": tr.row_strides,
             },
         )
 
@@ -646,7 +701,7 @@ def _ab_lds_plan(spec: UniversalGemmSpec, arch: str) -> Tuple[int, bool, bool]:
       the A/B element size (1 for the fp8/bf8 operands).
     * ``db`` — whether the compv4 software-pipelined double buffer is
       enabled (compv4, direct epilogue, not DTL, and the doubled buffer
-      still fits 2 WG/CU).
+      still fits the requested 2 WG/CU, or 1 WG/CU with ``lds_db_allow_1wg``).
     * ``two_buf`` — whether the AB LDS is double-buffered at all
       (``dtl_prefetch`` ping-pong OR ``db``).
 
@@ -665,12 +720,13 @@ def _ab_lds_plan(spec: UniversalGemmSpec, arch: str) -> Tuple[int, bool, bool]:
     lds_pad = 0 if spec.trait.direct_to_lds else spec.trait.lds_k_pad
     ab_single = (t.tile_m + t.tile_n) * (t.tile_k + lds_pad) * _elem_bytes(spec)
     lds_cap = ArchTarget.from_gfx(arch).lds_capacity_bytes
-    db_fits_2wg = (2 * ab_single) * 2 <= lds_cap
+    resident_wgs = 1 if spec.trait.lds_db_allow_1wg else 2
+    db_fits = (2 * ab_single) * resident_wgs <= lds_cap
     db = (
         spec.trait.pipeline == "compv4"
         and spec.trait.epilogue != "cshuffle"
         and not spec.trait.direct_to_lds
-        and db_fits_2wg
+        and db_fits
     )
     two_buf = bool(spec.trait.dtl_prefetch) or db or _tdm_pipelined(spec.trait)
     return ab_single, db, two_buf
@@ -720,7 +776,8 @@ def _tdm_ring_depth(trait: "TraitSpec") -> int:
 
 # The pipelines the WMMA path builds, and the traits it refuses (see the WMMA
 # block of ``is_valid_spec`` for why). The GEMM dispatcher's support check reads
-# both, so dispatch and this validator cannot disagree on a WMMA spec.
+# both through ``wmma_pipelines`` / ``wmma_refused_traits``, so dispatch and
+# this validator cannot disagree on a WMMA spec.
 WMMA_PIPELINES: Tuple[str, ...] = ("mem", "wmma_v1")
 WMMA_REFUSED_TRAITS: Tuple[str, ...] = (
     "preshuffle_b",
@@ -730,6 +787,23 @@ WMMA_REFUSED_TRAITS: Tuple[str, ...] = (
     "chiplet_swizzle",
     "lds_swizzle",
 )
+# The WMMA targets whose double-buffered K loop (``compv4``) and ``lds_swizzle``
+# are verified on silicon. gfx1151 and gfx1250 keep the full refusal.
+WMMA_DOUBLE_BUFFER_ARCHES: Tuple[str, ...] = ("gfx1201",)
+
+
+def wmma_pipelines(arch: str) -> Tuple[str, ...]:
+    """The K-loop pipelines the WMMA path builds on ``arch``."""
+    if arch in WMMA_DOUBLE_BUFFER_ARCHES:
+        return WMMA_PIPELINES + ("compv4",)
+    return WMMA_PIPELINES
+
+
+def wmma_refused_traits(arch: str) -> Tuple[str, ...]:
+    """The traits the WMMA path refuses on ``arch``."""
+    if arch in WMMA_DOUBLE_BUFFER_ARCHES:
+        return tuple(t for t in WMMA_REFUSED_TRAITS if t != "lds_swizzle")
+    return WMMA_REFUSED_TRAITS
 
 
 def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, str]:
@@ -749,7 +823,48 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
     except KeyError as e:
         return False, str(e)
 
+    # The direct-A pipeline has its own emitter and its own gate.
+    if spec.trait.pipeline == "direct_a":
+        from .gemm_direct_a import is_valid_direct_a_spec
+
+        return is_valid_direct_a_spec(spec, arch)
+    if spec.trait.row_strides:
+        return False, "row_strides needs the direct_a pipeline"
+
     t = spec.tile
+    if spec.trait.global_addressing not in ("legacy", "auto", "global64"):
+        return False, "global_addressing must be legacy, auto, or global64"
+    if spec.trait.global_addressing != "legacy":
+        if not (
+            arch == "gfx1201"
+            and spec.wave_size == 32
+            and spec.data.dtype_a in ("fp16", "f16")
+            and spec.data.dtype_b == spec.data.dtype_a
+            and spec.data.dtype_c == spec.data.dtype_a
+            and spec.data.dtype_acc in ("fp32", "f32")
+            and spec.data.layout == "RCR"
+            and spec.trait.pipeline == "compv4"
+            and spec.trait.epilogue == "default"
+            and not spec.batched
+            and getattr(spec, "_fused_epilogue", None) is None
+            and not spec.trait.persistent
+            and spec.trait.split_k == 1
+            and not any(
+                (
+                    spec.trait.pad_m,
+                    spec.trait.pad_n,
+                    spec.trait.pad_k,
+                    spec.trait.preshuffle_b,
+                    spec.trait.direct_to_lds,
+                    spec.trait.dtl_prefetch,
+                    spec.trait.tdm,
+                )
+            )
+        ):
+            return False, (
+                "global_addressing needs unpadded nonbatched gfx1201 FP16 RCR "
+                "compv4/default without split-K, persistence, preshuffle, DTL, TDM, or fusion"
+            )
     try:
         _storage_dtype(spec)  # validates the storage dtypes / fp32 acc / RCR
     except ValueError as e:
@@ -819,10 +934,13 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
     # WMMA coverage is intentionally narrower than the full CDNA MFMA matrix:
     # the arch's ``gemm.wmma_atoms`` (16x16x16 on gfx11/gfx12 RDNA; 16x16x32
     # f16/bf16, 16x16x64 fp8/bf8 and the dedicated fp8 x fp8 16x16x128 on
-    # gfx1250), all through the simple ``mem`` / ``wmma_v1`` pipelines. The richer pipelines
-    # (compv3 / compv4 scheduler interleave), DTLA and preshuffle encode
-    # MFMA-shaped assumptions and are gated off until ported. CDNA MFMA keeps
-    # the full matrix.
+    # gfx1250), all through the simple ``mem`` / ``wmma_v1`` pipelines. gfx1201
+    # additionally takes ``compv4``: the double-buffered K loop, whose WMMA phase
+    # reads the LDS half the loop filled (``_emit_wmma_phase`` follows the parity
+    # under ``_db`` as under ``_prefetch``). It is verified on silicon there only.
+    # The other richer pipelines (compv3 / compv4 scheduler interleave), DTLA and
+    # preshuffle encode MFMA-shaped assumptions and are gated off until ported.
+    # CDNA MFMA keeps the full matrix.
     if family == "wmma":
         supported_atoms = set(target.gemm.wmma_atoms)
         if atom not in supported_atoms:
@@ -830,9 +948,11 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
                 f"{m}x{n}x{k}" for (m, n, k) in sorted(supported_atoms)
             )
             return False, f"WMMA path supports only {supported} (got {atom}) on {arch}"
-        if spec.trait.pipeline not in WMMA_PIPELINES:
+        pipelines = wmma_pipelines(arch)
+        if spec.trait.pipeline not in pipelines:
+            names = " or ".join(f"'{p}'" for p in pipelines)
             return False, (
-                f"WMMA path supports only the 'mem' or 'wmma_v1' pipeline "
+                f"WMMA path supports only the {names} pipeline "
                 f"(got {spec.trait.pipeline!r}) on {arch}"
             )
         # The cshuffle epilogue is admitted only where ``gemm.wmma_cshuffle``
@@ -850,18 +970,18 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
                 f"epilogue on {arch} "
                 f"(supported on: {_gemm_arches_with('wmma_cshuffle')})"
             )
-        # ``lds_swizzle`` is rejected for the whole family, not only the load
-        # paths that structurally cannot express it. It XORs the LDS *column*
-        # on the store side, and the inverse permutation is applied on the MFMA
-        # read path (``emit_mfma_phase``) but not on the WMMA one
-        # (``_emit_wmma_phase`` has no ``_swz_col``). Where it emits at all it
-        # therefore writes one address and reads another: fast, plausible, and
-        # numerically wrong, so a sweep ranks it as a winner while it is
-        # incorrect. Under TDM it emits nothing instead, the mover owning the
-        # LDS write -- silently inert rather than silently wrong. It is bit-exact
-        # on the CDNA MFMA path, hence family scope rather than a global gate.
-        # Every WMMA target is affected: gfx1151 returns wrong outputs with it too.
-        for label in WMMA_REFUSED_TRAITS:
+        # ``lds_swizzle`` XORs the LDS *column* on the store side, so the WMMA
+        # fragment read has to apply the same XOR. Without it the kernel writes
+        # one address and reads another: fast, plausible, and numerically wrong,
+        # so a sweep ranks it as a winner while it is incorrect. gfx1201's
+        # fragment read applies the XOR (``_emit_frag_smem_load``) keyed on the
+        # same parity-free row, verified on silicon, so it is admitted there; the
+        # other WMMA targets (gfx1151 returns wrong outputs with it) refuse it
+        # until they are verified too. gfx1201 has neither TDM (where the mover
+        # owns the LDS write and no store-side XOR exists) nor fp8 A/B (whose
+        # dword fragments are not element-indexed), so both excluded cases are
+        # already rejected above for it.
+        for label in wmma_refused_traits(arch):
             if getattr(spec.trait, label):
                 return False, f"WMMA path does not support {label} on {arch}"
 
@@ -929,6 +1049,40 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
             )
         if spec.trait.tdm_depth != 2:
             return False, "tdm_early_refill needs tdm_depth == 2"
+
+    # The store placement and the K stagger reshape the compv4 double-buffered
+    # K loop; without it they would be silently inert. Both are measured on the
+    # WMMA path only, which keeps the MFMA compv4 HotLoop schedule untouched.
+    _, _db, _ = _ab_lds_plan(spec, arch)
+    if spec.trait.lds_db_allow_1wg:
+        if arch != "gfx1201" or family != "wmma" or not _db:
+            return False, (
+                "lds_db_allow_1wg needs the gfx1201 WMMA compv4 double-buffered K loop"
+            )
+    if spec.trait.lds_store_after_mma:
+        if family != "wmma" or not _db:
+            return False, (
+                "lds_store_after_mma needs the WMMA compv4 double-buffered K loop"
+            )
+    if spec.trait.k_stagger < 0 or spec.trait.k_stagger_step < 1:
+        return False, (
+            f"k_stagger must be >= 0 and k_stagger_step >= 1 (got "
+            f"{spec.trait.k_stagger}, {spec.trait.k_stagger_step})"
+        )
+    if spec.trait.k_stagger:
+        if family != "wmma" or not _db:
+            return False, "k_stagger needs the WMMA compv4 double-buffered K loop"
+        if spec.trait.split_k != 1:
+            return False, "k_stagger does not support split_k"
+        if spec.trait.pad_k:
+            return False, "k_stagger does not support pad_k"
+    if spec.trait.group_m < 0:
+        return False, f"group_m must be >= 0 (got {spec.trait.group_m})"
+    if spec.trait.group_m:
+        if family != "wmma":
+            return False, "group_m is supported on the WMMA path only"
+        if spec.trait.chiplet_swizzle:
+            return False, "group_m and chiplet_swizzle are exclusive"
     # fp64 is limited to the 16x16x4 MFMA atom, the mem / compv3 / compv4
     # pipelines and the matmul-only default / cshuffle epilogues.
     if a_name == "fp64":
@@ -1060,6 +1214,18 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
     b_total = t.tile_n * t.tile_k
     if a_total < threads or b_total < threads:
         return False, "block too small for one element/thread/phase"
+    if spec.trait.global_addressing != "legacy":
+        width = _choose_load_vec(spec)
+        if width > 8:
+            return (
+                False,
+                "global_addressing needs FP16 load vectors of at most 8 elements",
+            )
+        if a_total // width // threads + b_total // width // threads > 128:
+            return (
+                False,
+                "global_addressing needs at most 128 prepared input vectors per thread",
+            )
 
     # Split-K (over the production body): the K-slice each CTA processes
     # is ``ks = K // split_k`` and must itself be a whole number of
@@ -1133,6 +1299,22 @@ def _emit_zero_acc(b: IRBuilder, spec: UniversalGemmSpec) -> Value:
     """Zero accumulator vector sized from the spec geometry (MFMA-only callers)."""
     _, _, c_per = _mfma_atom_widths(spec)
     return b.zero_vec_f32(c_per)
+
+
+def wmma_lds_swizzle_row_shift(row_bytes: int) -> int:
+    """Row shift of the LDS XOR swizzle key for 16-byte accesses on gfx1201.
+
+    A 16-byte LDS access is served eight lanes at a time, and two of those
+    lanes conflict when their addresses agree modulo 128 bytes (the gfx1201
+    profile of ``rocke.analysis.lds``). The eight lanes read eight consecutive
+    rows at one column. Rows inside one 128-byte window already differ, so
+    they share a key and consecutive windows take consecutive keys:
+    ``row >> log2(128 / row_bytes)``. A row of 128 bytes or more, or one that
+    does not divide 128, keys on the row itself.
+    """
+    if row_bytes <= 0 or row_bytes >= 128 or 128 % row_bytes:
+        return 0
+    return (128 // row_bytes).bit_length() - 1
 
 
 def _atom_frag_lengths(op) -> Tuple[int, int, int]:
@@ -1319,6 +1501,12 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
     pipelines/epilogues remain CDNA-only until ported.
     """
 
+    global_reads = spec.trait.global_addressing != "legacy"
+    if global_reads:
+        ok, why = is_valid_spec(spec, arch=arch)
+        if not ok:
+            raise ValueError(f"invalid GEMM spec: {why}")
+
     # Warp-specialized producer/consumer 3-stage pipeline.
     # Lives in a SEPARATE emitter (gemm_wsp3.py) and produces new kernel
     # names, so the byte-identical golden gate over the existing
@@ -1328,9 +1516,16 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
 
         return build_wsp3_gemm(spec, arch=arch)
 
-    ok, why = is_valid_spec(spec, arch=arch)
-    if not ok:
-        raise ValueError(f"invalid GEMM spec: {why}")
+    # gfx1201 direct-A WMMA pipeline: its own emitter and its own kernel names.
+    if spec.trait.pipeline == "direct_a":
+        from .gemm_direct_a import build_direct_a_gemm
+
+        return build_direct_a_gemm(spec, arch=arch)
+
+    if not global_reads:
+        ok, why = is_valid_spec(spec, arch=arch)
+        if not ok:
+            raise ValueError(f"invalid GEMM spec: {why}")
 
     op = _resolve_mma_op(spec, arch)
     if op is None:  # pragma: no cover - is_valid_spec already rejects this
@@ -1520,6 +1715,17 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
     _auto_w = _ilog2(_swz_slots)
     if _auto_l is not None and _auto_w is not None:
         _def_r, _def_w, _def_l = 0, _auto_w, _auto_l
+        if (
+            _SWZ
+            and arch == "gfx1201"
+            and _swz_elem == 8
+            and spec.data.dtype_a in ("fp16", "f16", "bf16")
+        ):
+            # 16-byte chunks on gfx1201: key on the 128-byte window, not the row.
+            _row_elems = block_k + (
+                0 if spec.trait.direct_to_lds else spec.trait.lds_k_pad
+            )
+            _def_r = wmma_lds_swizzle_row_shift(2 * _row_elems)
     else:
         _def_r, _def_w, _def_l = 3, 1, 4
     _swz_r = int(_os.environ.get("CK_SWZ_R", str(_def_r)))
@@ -1598,6 +1804,26 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         # P57: pin chiplet-swizzled offsets in SGPR. ``swz.row`` / ``swz.col``
         # are wave-uniform (function of CTA-uniform inputs), so
         # ``readfirstlane`` is safe.
+        block_m_off = b.to_sgpr_u32(b.mul(swz.row, c_block_m))
+        block_n_off = b.to_sgpr_u32(b.mul(swz.col, c_block_n))
+    elif spec.trait.group_m:
+        # GROUP_M raster (``trait.group_m``): the super-tile walk without the
+        # XCD remap, so workgroups launched together share A/B panels in L2.
+        from ...helpers.grid import super_tile_swizzle_dynamic
+
+        n_pid_m = b.div(b.add(M, b.const_i32(block_m - 1)), c_block_m)
+        n_pid_n = b.div(b.add(N, b.const_i32(block_n - 1)), c_block_n)
+        wgid_flat = b.add(
+            b.mul(b.block_id_y(), n_pid_n),
+            b.block_id_x(),
+        )
+        swz = super_tile_swizzle_dynamic(
+            b,
+            wgid_flat,
+            num_pid_m=n_pid_m,
+            num_pid_n=n_pid_n,
+            wgm=spec.trait.group_m,
+        )
         block_m_off = b.to_sgpr_u32(b.mul(swz.row, c_block_m))
         block_n_off = b.to_sgpr_u32(b.mul(swz.col, c_block_n))
     else:
@@ -1712,6 +1938,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
     b_view = make_global_view(
         Bp, shape=(1, 1, 1), dtype=storage_dtype, strides=(1, K, 1)
     )
+    prepared_loads = None
     # LDS views are 2D packed (block_m, block_k) / (block_n, block_k).
     from ...helpers.tensor_view import TensorDescriptor, TensorView
 
@@ -1815,6 +2042,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         k_off: Value,
         lds_parity=0,
         before_issue: Optional[Callable[[], None]] = None,
+        defer_stores: Optional[List[Callable[[], None]]] = None,
     ) -> None:
         """Coalesced global -> LDS copy for one K tile.
 
@@ -1829,7 +2057,20 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         half-buffer; 1 writes the second. May be a Python int (0/1) or
         an i32 :class:`Value` for runtime parity. Ignored when prefetch
         is off.
+
+        ``defer_stores`` (VGPR-staged path): when a list, every global load
+        is issued here and each LDS store is appended to it as a thunk for
+        the caller to emit later (``trait.lds_store_after_mma``); the store
+        address arithmetic is still emitted here. None stores each tile
+        right after its load.
         """
+
+        def _lds_store(store, *args, **kwargs) -> None:
+            if defer_stores is None:
+                store(*args, **kwargs)
+            else:
+                defer_stores.append(lambda: store(*args, **kwargs))
+
         if spec.trait.tdm:
             # One descriptor per operand. The tile origin rides in the global
             # address; the tensor extents are what remains of the tensor from
@@ -2152,6 +2393,37 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 vals.append(_mask_storage_scalar(raw, valid))
             return vals[0] if n == 1 else b.vec_pack(vals, storage_dtype)
 
+        if prepared_loads is not None:
+            deltas = (c0, c0, k_off)
+            for prepared, lds_tile, ld_row in (
+                (prepared_loads[0], a_lds_tile, _ld_a_row),
+                (prepared_loads[1], b_lds_tile, _ld_b_row),
+            ):
+                for cursor, row, col in prepared:
+                    value = (
+                        cursor.load_scalar(b, deltas)
+                        if load_vec == 1
+                        else cursor.load_vec(b, deltas, n=load_vec)
+                    )
+                    if load_vec == 1:
+                        _lds_store(
+                            lds_tile.store_scalar,
+                            b,
+                            ld_row(row),
+                            _swz_col(col, row),
+                            value=value,
+                        )
+                    else:
+                        _lds_store(
+                            lds_tile.store_vec,
+                            b,
+                            ld_row(row),
+                            _swz_col(col, row),
+                            value=value,
+                            n=load_vec,
+                        )
+            return
+
         for e in range(a_vecs_per_thread):
             vec_idx = b.add(b.mul(b.const_i32(e), c_threads), tid)
             row, col_v, col = _vec_rc(vec_idx)
@@ -2161,8 +2433,12 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                     if spec.trait.pad_k
                     else a_global_tile.load_scalar(b, b.const_i32(0), row, col)
                 )
-                a_lds_tile.store_scalar(
-                    b, _ld_a_row(row), _swz_col(col, row), value=a_val
+                _lds_store(
+                    a_lds_tile.store_scalar,
+                    b,
+                    _ld_a_row(row),
+                    _swz_col(col, row),
+                    value=a_val,
                 )
             else:
                 a_val = (
@@ -2170,8 +2446,13 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                     if spec.trait.pad_k
                     else a_global_tile.load_vec(b, b.const_i32(0), row, col, n=load_vec)
                 )
-                a_lds_tile.store_vec(
-                    b, _ld_a_row(row), _swz_col(col, row), value=a_val, n=load_vec
+                _lds_store(
+                    a_lds_tile.store_vec,
+                    b,
+                    _ld_a_row(row),
+                    _swz_col(col, row),
+                    value=a_val,
+                    n=load_vec,
                 )
         # B-load branch.
         #
@@ -2211,8 +2492,12 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                         if spec.trait.pad_k
                         else b.global_load(Bp, glob_off, storage_dtype)
                     )
-                    b_lds_tile.store_scalar(
-                        b, _ld_b_row(row), _swz_col(col, row), value=b_val
+                    _lds_store(
+                        b_lds_tile.store_scalar,
+                        b,
+                        _ld_b_row(row),
+                        _swz_col(col, row),
+                        value=b_val,
                     )
                 else:
                     b_val = (
@@ -2220,8 +2505,13 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                         if spec.trait.pad_k
                         else b.global_load_vN(Bp, glob_off, storage_dtype, load_vec)
                     )
-                    b_lds_tile.store_vec(
-                        b, _ld_b_row(row), _swz_col(col, row), value=b_val, n=load_vec
+                    _lds_store(
+                        b_lds_tile.store_vec,
+                        b,
+                        _ld_b_row(row),
+                        _swz_col(col, row),
+                        value=b_val,
+                        n=load_vec,
                     )
         else:
             for e in range(b_vecs_per_thread):
@@ -2233,8 +2523,12 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                         if spec.trait.pad_k
                         else b_global_tile.load_scalar(b, b.const_i32(0), row, col)
                     )
-                    b_lds_tile.store_scalar(
-                        b, _ld_b_row(row), _swz_col(col, row), value=b_val
+                    _lds_store(
+                        b_lds_tile.store_scalar,
+                        b,
+                        _ld_b_row(row),
+                        _swz_col(col, row),
+                        value=b_val,
                     )
                 else:
                     b_val = (
@@ -2244,8 +2538,13 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                             b, b.const_i32(0), row, col, n=load_vec
                         )
                     )
-                    b_lds_tile.store_vec(
-                        b, _ld_b_row(row), _swz_col(col, row), value=b_val, n=load_vec
+                    _lds_store(
+                        b_lds_tile.store_vec,
+                        b,
+                        _ld_b_row(row),
+                        _swz_col(col, row),
+                        value=b_val,
+                        n=load_vec,
                     )
 
     def _emit_frag_smem_load(
@@ -2255,6 +2554,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         atom_mn_base: Value,
         k_tile_base: Value,
         frag_len: int,
+        swz_row: Optional[Value] = None,
     ) -> Value:
         """Load one ``frag_len``-wide operand fragment from a row-major LDS tile.
 
@@ -2272,6 +2572,12 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         dword per slot covering four K-contiguous bytes. The lane therefore
         reads ``4 * frag_len`` LDS elements, and the byte vector is bitcast to
         the dword vector the intrinsic takes.
+
+        ``swz_row`` is the parity-free tile row the store side keyed
+        ``lds_swizzle`` on; when given, every chunk's column goes through the
+        same ``_swz_col`` XOR. The XOR moves whole ``elem``-wide slots and
+        ``elem`` is at least the fragment width, so each 8-wide chunk stays
+        contiguous.
         """
         lds_row = b.add(atom_mn_base, mn_in_atom)
         lds_col = b.add(k_tile_base, k_in_atom)
@@ -2294,17 +2600,14 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             return frag
         max_vec = 8 if storage_dtype in (F16, BF16) else frag_len
         if frag_len <= max_vec:
-            return _emit_smem_load(b, src, lds_row, lds_col, frag_len, storage_dtype)
+            col = lds_col if swz_row is None else _swz_col(lds_col, swz_row)
+            return _emit_smem_load(b, src, lds_row, col, frag_len, storage_dtype)
         frag = None
         for off in range(0, frag_len, max_vec):
-            chunk = _emit_smem_load(
-                b,
-                src,
-                lds_row,
-                b.add(lds_col, b.const_i32(off)),
-                max_vec,
-                storage_dtype,
-            )
+            col = b.add(lds_col, b.const_i32(off))
+            if swz_row is not None:
+                col = _swz_col(col, swz_row)
+            chunk = _emit_smem_load(b, src, lds_row, col, max_vec, storage_dtype)
             frag = chunk if frag is None else b.vec_concat(frag, chunk)
         return frag
 
@@ -2340,12 +2643,15 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         warp_m_off = b.mul(warp_m_idx, b.const_i32(mfmas_m * t.warp_tile_m))
         warp_n_off = b.mul(warp_n_idx, b.const_i32(mfmas_n * t.warp_tile_n))
         # The ring/ping-pong slot this K-tile was filled into. The load side
-        # already offsets its LDS destination by the parity; without the same
-        # shift here every WMMA reads slot 0 while the mover is filling another,
-        # which is a read/write race rather than a wrong-address bug -- hence
-        # non-deterministic output that worsens with ring depth.
+        # already offsets its LDS destination by the parity, under both the
+        # DTL prefetch ring and the compv4 double buffer; without the same
+        # shift here every WMMA reads slot 0 while the next tile is being
+        # filled into the other, which is a read/write race rather than a
+        # wrong-address bug -- hence non-deterministic output that worsens
+        # with ring depth.
         _parity_is_value = isinstance(lds_parity, Value)
-        if _prefetch and _parity_is_value:
+        _two_buf = _prefetch or _db
+        if _two_buf and _parity_is_value:
             a_par_row_v = b.mul(lds_parity, b.const_i32(block_m))
             b_par_row_v = b.mul(lds_parity, b.const_i32(block_n))
             a_par_row_static = 0
@@ -2353,8 +2659,8 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         else:
             a_par_row_v = None
             b_par_row_v = None
-            a_par_row_static = lds_parity * block_m if _prefetch else 0
-            b_par_row_static = lds_parity * block_n if _prefetch else 0
+            a_par_row_static = lds_parity * block_m if _two_buf else 0
+            b_par_row_static = lds_parity * block_n if _two_buf else 0
         new_accs: List[Value] = list(iter_vars)
         for kk in range(k_atoms):
             k_tile_base = b.const_i32(kk * t.warp_tile_k)
@@ -2366,6 +2672,14 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 )
                 if a_par_row_v is not None:
                     atom_row = b.add(atom_row, a_par_row_v)
+                a_swz_row = (
+                    b.add(
+                        b.add(warp_m_off, b.const_i32(mi * t.warp_tile_m)),
+                        a_row_in_atom,
+                    )
+                    if _SWZ
+                    else None
+                )
                 a_rows.append(
                     _emit_frag_smem_load(
                         A_src,
@@ -2374,6 +2688,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                         atom_row,
                         k_tile_base,
                         a_per_lane,
+                        a_swz_row,
                     )
                 )
             b_cols = []
@@ -2384,6 +2699,14 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 )
                 if b_par_row_v is not None:
                     atom_row = b.add(atom_row, b_par_row_v)
+                b_swz_row = (
+                    b.add(
+                        b.add(warp_n_off, b.const_i32(ni * t.warp_tile_n)),
+                        b_col_in_atom,
+                    )
+                    if _SWZ
+                    else None
+                )
                 b_cols.append(
                     _emit_frag_smem_load(
                         B_src,
@@ -2392,6 +2715,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                         atom_row,
                         k_tile_base,
                         b_per_lane,
+                        b_swz_row,
                     )
                 )
             if after_last_reads is not None and kk == k_atoms - 1:
@@ -2647,10 +2971,34 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         c1_i32 = b.const_i32(1)
         K_minus_one_tile = b.sub(_k_upper, c_block_k)
 
+        # ``trait.k_stagger``: workgroup ``w`` starts at K tile
+        # ``(w mod k_stagger) * k_stagger_step`` (mod the K-tile count) and
+        # wraps at K. The gate guarantees split_k == 1 (k_lo == 0, K is the
+        # bound) and no pad_k (K is a multiple of block_k).
+        kstag_off = None
+        if spec.trait.k_stagger:
+            n_pid_n = b.div(b.add(N, b.const_i32(block_n - 1)), c_block_n)
+            wgid_flat = b.add(b.mul(b.block_id_y(), n_pid_n), b.block_id_x())
+            kstag_off = b.to_sgpr_u32(
+                b.mod(
+                    b.mul(
+                        b.mod(wgid_flat, b.const_i32(spec.trait.k_stagger)),
+                        b.const_i32(spec.trait.k_stagger_step * block_k),
+                    ),
+                    K,
+                )
+            )
+
+        def _k_tile(k: Value) -> Value:
+            if kstag_off is None:
+                return k
+            k_shifted = b.add(k, kstag_off)
+            return b.select(b.cmp_ge(k_shifted, K), b.sub(k_shifted, K), k_shifted)
+
         # Prologue: issue tile 0's load into half 0. The first iteration's
         # start-sync drains these ds_writes before the MFMA reads half 0.
         # In split-K mode tile 0 is the slice base ``k_lo``.
-        emit_load_phase(A_smem, B_smem, k_lo, lds_parity=0)
+        emit_load_phase(A_smem, B_smem, _k_tile(k_lo), lds_parity=0)
 
         loop_args = [("par", c0)] + list(accs)
         for_op = b.scf_for_iter(
@@ -2660,15 +3008,35 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             parity = iter_vars[0]
             acc_iter = iter_vars[1:]
             next_parity = b.sub(c1_i32, parity)
-            k_next = b.add(k0, c_block_k)
+            k_next = _k_tile(b.add(k0, c_block_k))
             # Start-of-iter barrier: makes half(parity) RAW-safe to read
             # (its load was issued last iter / prologue) and half(next)
             # WAR-safe to overwrite (its reads finished last iter).
             b.sync()
             # Issue next-tile global->VGPR->LDS copy into the other half;
             # this VMEM + ds_write stream overlaps the MFMAs below.
-            emit_load_phase(A_smem, B_smem, k_next, lds_parity=next_parity)
-            new_accs = emit_mfma_phase(A_smem, B_smem, acc_iter, lds_parity=parity)
+            if spec.trait.lds_store_after_mma:
+                # Loads of tile k+1 into VGPRs, the WMMAs of tile k, then the
+                # LDS stores of tile k+1: the loads stay in flight across the
+                # WMMAs. The fences keep the scheduler from sinking the loads
+                # past the WMMAs or hoisting the stores back above them.
+                pending: List[Callable[[], None]] = []
+                emit_load_phase(
+                    A_smem,
+                    B_smem,
+                    k_next,
+                    lds_parity=next_parity,
+                    defer_stores=pending,
+                )
+                b.sched_barrier(0)
+                new_accs = emit_mfma_phase(A_smem, B_smem, acc_iter, lds_parity=parity)
+                b.sched_barrier(0)
+                for store in pending:
+                    store()
+                b.sched_barrier(0)
+            else:
+                emit_load_phase(A_smem, B_smem, k_next, lds_parity=next_parity)
+                new_accs = emit_mfma_phase(A_smem, B_smem, acc_iter, lds_parity=parity)
             b.scf_yield(next_parity, *new_accs)
 
         # Epilogue: drain the last in-loop load (it wrote the K-1 tile
@@ -2877,9 +3245,53 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 c_per_lane,
                 batch_off_c=batch_off_c,
                 fused_epilogue=fused_ep,
+                wide_c=wide_c_offsets,
             )
 
-    if do_work_cond is None:
+    wide_c_offsets = False
+    if global_reads:
+        from ...helpers import GlobalReadSpec, emit_global_read_paths
+
+        def emit_prepared_body(plans) -> None:
+            nonlocal prepared_loads, _for_results, wide_c_offsets
+            # C's span is part of the guard, so the buffer path may keep
+            # 32-bit C offsets; only the full-width path pays for wide ones.
+            wide_c_offsets = plans[2].addressing != "buffer"
+            prepared = []
+            for plan, vectors, block_off in (
+                (plans[0], a_vecs_per_thread, block_m_off),
+                (plans[1], b_vecs_per_thread, block_n_off),
+            ):
+                operand = []
+                for e in range(vectors):
+                    vec_idx = b.add(b.mul(b.const_i32(e), c_threads), tid)
+                    row = b.div(vec_idx, c_block_k_div_vec)
+                    col_v = b.mod(vec_idx, c_block_k_div_vec)
+                    col = b.mul(col_v, c_load_vec) if load_vec > 1 else col_v
+                    global_row = b.add(block_off, row)
+                    cursor = plan.bind(b, (c0, global_row, col))
+                    operand.append((cursor, row, col))
+                prepared.append(operand)
+            prepared_loads = tuple(prepared)
+            _for_results = ()
+            emit_compute_and_epilogue()
+
+        emit_global_read_paths(
+            b,
+            (
+                GlobalReadSpec(a_view, (1, M, K)),
+                GlobalReadSpec(b_view, (1, N, K)),
+                GlobalReadSpec(
+                    make_global_view(
+                        C, shape=(1, 1, 1), dtype=storage_dtype, strides=(1, N, 1)
+                    ),
+                    (1, M, N),
+                ),
+            ),
+            emit_prepared_body,
+            addressing=spec.trait.global_addressing,
+        )
+    elif do_work_cond is None:
         emit_compute_and_epilogue()
     else:
         with b.scf_if(do_work_cond):
@@ -3063,6 +3475,7 @@ def _emit_epilogue_default(
     *,
     batch_off_c: Optional[Value] = None,
     fused_epilogue=None,  # Optional[FusedEpilogue] from helpers.fuse
+    wide_c: bool = False,
 ) -> None:
     """Direct vector-store epilogue.
 
@@ -3105,6 +3518,12 @@ def _emit_epilogue_default(
         if record_runtime is not None:
             record_runtime(b, N=N)
 
+    wide_c_desc = None
+    if op.family == "wmma" and wide_c:
+        from ...helpers import TensorDescriptor
+
+        wide_c_desc = TensorDescriptor.with_strides((1, 1, 1), (1, N, 1), c_dtype)
+
     def _store_masked(c_m: Value, c_n: Value, c_off: Value, h: Value) -> None:
         """Per-element global store with optional ``pad_m`` / ``pad_n`` guard.
 
@@ -3134,6 +3553,15 @@ def _emit_epilogue_default(
     block_warp_n_off = b.add(block_n_off, warp_n_off)
 
     def _store_cell(c_m: Value, c_n: Value, acc_h: Value, i: int) -> None:
+        if wide_c_desc is not None:
+            # The store's index operand lowers as i32, so a wide offset goes
+            # into the pointer instead.
+            batch = batch_off_c if batch_off_c is not None else b.const_i32(0)
+            c_wide = wide_c_desc.offset_i64(b, (batch, c_m, c_n))
+            c_ptr = b.global_ptr_offset(C, b.mul(c_wide, b.const_i64(elem_bytes)))
+            h = b.vec_extract(acc_h, i)
+            b.global_store(c_ptr, b.const_i32(0), h, align=elem_bytes)
+            return
         c_off = b.add(b.mul(c_m, N), c_n)
         if batch_off_c is not None:
             c_off = b.add(batch_off_c, c_off)

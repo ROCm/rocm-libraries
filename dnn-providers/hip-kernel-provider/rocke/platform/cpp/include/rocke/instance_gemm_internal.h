@@ -51,6 +51,7 @@
 #include <stdint.h>
 
 #include "rocke/helper_rocke.core.arch.h" /* rocke_mmaop_t, rocke_archtarget_t */
+#include "rocke/helper_rocke.helpers.global_read.h" /* prepared global read cursors */
 #include "rocke/helper_rocke.helpers.schedule.h" /* rocke_hotloop_inst_list_t, policy */
 #include "rocke/helper_rocke.helpers.tensor_view.h" /* rocke_tensor_view_t, descriptors */
 #include "rocke/instance_gemm_universal.h"
@@ -73,6 +74,18 @@ extern "C" {
 
 /* Maximum TDM ring depth. Mirrors Python _TDM_MAX_DEPTH = 4. */
 #define ROCKE_GEMM_TDM_MAX_DEPTH 4
+
+/* gfx1201's LDS limit admits at most 128 f16 eight-element A/B vectors per
+ * thread at the minimum 32-thread workgroup. Reject any configuration that
+ * exceeds this shared inline storage rather than allocating per-vector state. */
+#define ROCKE_GEMM_MAX_GLOBAL_READS 128
+
+typedef struct rocke_gemm_global_read
+{
+    rocke_global_read_cursor_t cursor;
+    rocke_value_t* row;
+    rocke_value_t* col;
+} rocke_gemm_global_read_t;
 
 /* ===================================================================== *
  *  rocke_gemm_build_ctx_t
@@ -216,6 +229,13 @@ typedef struct rocke_gemm_build_ctx
     rocke_tensor_view_t a_lds_view; /* LDS view over A_smem              */
     rocke_tensor_view_t b_lds_view; /* LDS view over B_smem              */
 
+    /* ---- prepared A/B reads (non-legacy global_addressing only) -- */
+    bool global_reads;
+    bool wide_c_offsets; /* set per addressing path by the read callback */
+    /* A entries precede B entries; all cursors are bound in the selected
+     * helper callback and consumed before its resolved plans leave scope. */
+    rocke_gemm_global_read_t global_read[ROCKE_GEMM_MAX_GLOBAL_READS];
+
     /* ---- DirectToLDS (DTLA/DTLB) plumbing (direct_to_lds only) -- */
     bool dtl; /* spec.trait.direct_to_lds                  */
     int dtl_dwords; /* _DTL_DWORDS = 4                           */
@@ -279,6 +299,19 @@ typedef struct rocke_gemm_build_ctx
 
 /* _atom_frag_lengths(op) -> (src0, src1, dst) fragment lengths. Pure; fills out-params. */
 void rocke_gemm_atom_frag_lengths(const rocke_mmaop_t* op, int* a_frag, int* b_frag, int* c_frag);
+
+/* gemm_direct_a.py: the VGPRs a direct_a tile's accumulators and fragments
+ * hold at once, whether its B fragments are read one K atom ahead, and whether
+ * a one-wave group reads B straight into registers instead of through LDS. */
+int rocke_gemm_direct_a_fragment_vgprs(const rocke_gemm_universal_spec_t* spec,
+                                       bool local_prefetch);
+int rocke_gemm_direct_a_held_vgprs(const rocke_gemm_universal_spec_t* spec, bool local_prefetch);
+bool rocke_gemm_direct_a_local_prefetch(const rocke_gemm_universal_spec_t* spec);
+bool rocke_gemm_direct_a_direct_b(const rocke_gemm_universal_spec_t* spec);
+
+/* gemm_universal.py :: wmma_lds_swizzle_row_shift: the row shift of the LDS
+ * XOR swizzle key for 16-byte accesses on gfx1201. */
+int rocke_gemm_wmma_lds_swizzle_row_shift(int row_bytes);
 
 /* _emit_zero_acc_op(b, op): zero_vec(srcs[2].dtype, srcs[2].frag_len). Used to build
  * acc_init. (The MFMA-only _emit_zero_acc / _mfma_atom_widths variants are not
@@ -409,26 +442,57 @@ typedef struct rocke_gemm_emit_hook
     void* user;
 } rocke_gemm_emit_hook_t;
 
+/* One LDS store of the VGPR-staged load phase, captured instead of emitted
+ * (trait.lds_store_after_mma). The tile window is copied by value: its view
+ * points at ctx->a_lds_view / b_lds_view, which outlive the K loop. */
+typedef struct rocke_gemm_lds_store
+{
+    rocke_tile_window_t win;
+    rocke_value_t* idx[2];
+    rocke_value_t* val;
+    int n; /* vector width; 0 = scalar store */
+} rocke_gemm_lds_store_t;
+
+/* Per-thread A + B vectors of one K tile: each is at most
+ * 256 * 256 / (8 * 32) = 256 for every buildable tile. */
+#define ROCKE_GEMM_MAX_LDS_STORES 512
+
+/* The C form of Python emit_load_phase's ``defer_stores`` list. */
+typedef struct rocke_gemm_lds_store_queue
+{
+    rocke_gemm_lds_store_t items[ROCKE_GEMM_MAX_LDS_STORES];
+    int count;
+} rocke_gemm_lds_store_queue_t;
+
 /* emit_load_phase with before_issue: on the TDM path, emitted after each
- * descriptor is built and right before its tensor_load_to_lds. */
+ * descriptor is built and right before its tensor_load_to_lds. defer_stores
+ * (VGPR-staged path): NULL stores each tile right after its load; otherwise
+ * every LDS store is appended to the queue for rocke_gemm_flush_lds_stores. */
 void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
                                    rocke_value_t* A_dst,
                                    rocke_value_t* B_dst,
                                    rocke_value_t* k_off,
                                    int parity_imm,
                                    rocke_value_t* parity_v,
-                                   rocke_gemm_emit_hook_t before_issue);
+                                   rocke_gemm_emit_hook_t before_issue,
+                                   rocke_gemm_lds_store_queue_t* defer_stores);
+
+/* Emit every queued LDS store in order and empty the queue. */
+void rocke_gemm_flush_lds_stores(rocke_gemm_build_ctx_t* ctx, rocke_gemm_lds_store_queue_t* q);
 
 /* _emit_frag_smem_load(ctx, src, mn_in_atom, k_in_atom, atom_mn_base,
- * k_tile_base, frag_len): one frag_len-wide operand fragment from a row-major
- * LDS tile (8-wide chunked + vec_concat for wide WMMA frags). */
+ * k_tile_base, frag_len, swz_row): one frag_len-wide operand fragment from a
+ * row-major LDS tile (8-wide chunked + vec_concat for wide WMMA frags).
+ * swz_row is the parity-free row lds_swizzle was keyed on at the store, or
+ * NULL when the swizzle is off. */
 rocke_value_t* rocke_gemm_emit_frag_smem_load(rocke_gemm_build_ctx_t* ctx,
                                               rocke_value_t* src,
                                               rocke_value_t* mn_in_atom,
                                               rocke_value_t* k_in_atom,
                                               rocke_value_t* atom_mn_base,
                                               rocke_value_t* k_tile_base,
-                                              int frag_len);
+                                              int frag_len,
+                                              rocke_value_t* swz_row);
 
 /* _emit_wmma_phase(ctx, A_src, B_src, iter_vars[n], out_accs[n]): one K-tile of
  * WMMA atoms, fully contract-driven. Reads iter_vars (length ctx->num_accs),
@@ -559,7 +623,8 @@ void rocke_gemm_emit_epilogue_default(rocke_ir_builder_t* b,
                                       int c_per_lane,
                                       rocke_value_t* batch_off_c,
                                       void* fused_epilogue,
-                                      bool fused_is_mde);
+                                      bool fused_is_mde,
+                                      bool wide_c);
 
 /* _emit_epilogue_split_k(...): split-K atomic-add epilogue. Scatters each
  * warp's per-lane f32 accumulator to its output (c_m, c_n) (the canonical MFMA

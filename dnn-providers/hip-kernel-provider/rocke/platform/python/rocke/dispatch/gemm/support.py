@@ -10,9 +10,9 @@ from typing import Tuple
 
 from ...core.arch import ArchTarget
 from ...instances.common.gemm_universal import (
-    WMMA_PIPELINES,
-    WMMA_REFUSED_TRAITS,
     UniversalGemmSpec,
+    wmma_pipelines,
+    wmma_refused_traits,
 )
 from .common import GemmRequest, normalize_dtype
 
@@ -51,6 +51,8 @@ class GemmSupportQuery:
     active_tile_skip: bool = False
     chiplet_swizzle: bool = False
     lds_swizzle: bool = False
+    lds_k_pad: int = 0
+    lds_db_allow_1wg: bool = False
 
 
 def support_query_from_universal_spec(
@@ -84,6 +86,8 @@ def support_query_from_universal_spec(
         active_tile_skip=tr.active_tile_skip,
         chiplet_swizzle=tr.chiplet_swizzle,
         lds_swizzle=tr.lds_swizzle,
+        lds_k_pad=tr.lds_k_pad,
+        lds_db_allow_1wg=tr.lds_db_allow_1wg,
     )
 
 
@@ -128,12 +132,18 @@ def _lds_bytes(q: GemmSupportQuery) -> float:
     # truth) intentionally does NOT add double-buffer or C-shuffle bytes here,
     # so we don't either -- the previous DSL estimate was strictly more gating.
     tm, tn, tk = q.cta_tile
+    if q.lds_db_allow_1wg:
+        # This opt-in is a physical double-buffer budget, including the pad
+        # on every row, not the legacy single-stage pipeline estimate.
+        return 2 * (tm + tn) * (tk + q.lds_k_pad) * _dtype_bytes(q.dtype_a)
     matrix_a = tm * tk * _dtype_bytes(q.dtype_a)
     matrix_b = tn * tk * _dtype_bytes(q.dtype_b)
     return matrix_a + matrix_b
 
 
 def _lds_capacity(q: GemmSupportQuery) -> int:
+    if q.lds_db_allow_1wg:
+        return _LDS_CAPACITY_LIMITS["default"]
     return _LDS_CAPACITY_LIMITS.get(q.pipeline, _LDS_CAPACITY_LIMITS["default"])
 
 
@@ -217,8 +227,9 @@ def gemm_config_supported(q: GemmSupportQuery) -> Tuple[bool, str]:
                 False,
                 f"WMMA path supports only {supported or 'no atom'}, got {q.warp_tile}",
             )
-        if q.pipeline not in WMMA_PIPELINES:
-            supported = " or ".join(repr(p) for p in WMMA_PIPELINES)
+        pipelines = wmma_pipelines(q.arch)
+        if q.pipeline not in pipelines:
+            supported = " or ".join(repr(p) for p in pipelines)
             return (
                 False,
                 f"WMMA path supports only the {supported} pipeline, got {q.pipeline!r}",
@@ -228,11 +239,21 @@ def gemm_config_supported(q: GemmSupportQuery) -> Tuple[bool, str]:
                 False,
                 f"WMMA path supports only the 'default' epilogue, got {q.epilogue!r}",
             )
-        for label in WMMA_REFUSED_TRAITS:
+        for label in wmma_refused_traits(q.arch):
             if getattr(q, label):
                 return False, f"WMMA path does not support {label} on {q.arch}"
 
     lds_used = _lds_bytes(q)
+    if q.lds_db_allow_1wg and (
+        q.arch != "gfx1201"
+        or family != "wmma"
+        or q.pipeline != "compv4"
+        or q.direct_to_lds
+        or lds_used > target.lds_capacity_bytes
+    ):
+        return False, (
+            "lds_db_allow_1wg needs the gfx1201 WMMA compv4 double-buffered K loop"
+        )
     lds_cap = min(_lds_capacity(q), target.lds_capacity_bytes)
     if lds_used > lds_cap:
         return (
@@ -249,9 +270,12 @@ def gemm_config_supported(q: GemmSupportQuery) -> Tuple[bool, str]:
 def request_shape_supported(
     req: GemmRequest, spec: UniversalGemmSpec
 ) -> Tuple[bool, str]:
-    """Return whether ``req.M/N/K`` satisfy the spec's padding/granularity."""
+    """Return whether ``req.M/N/K`` satisfy the spec's padding/granularity,
+    and its row strides the kernel's."""
     t = spec.tile
     tr = spec.trait
+    if not req.packed() and not tr.row_strides:
+        return False, "A and B row strides other than K need a row_strides kernel"
     checks = (
         ("M", req.M, t.tile_m, tr.pad_m),
         ("N", req.N, t.tile_n, tr.pad_n),

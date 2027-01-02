@@ -118,7 +118,12 @@ typedef struct rocke_gemm_trait_spec
      * [z*ks, (z+1)*ks) (ks = K // split_k) for the CTA's K-loop, replaces the
      * C output param with an f32 workspace Cf32[M, N], and the epilogue
      * atomic-adds each warp's f32 accumulator into it. split_k == 1 (default)
-     * keeps the canonical single-K-pass body byte-identical. */
+     * keeps the canonical single-K-pass body byte-identical.
+     *
+     * On pipeline "direct_a" it is instead the count of groups of warp_m waves
+     * in one block (block_size is all of them): each computes the same output
+     * tile over its own part of K and they sum their accumulators through
+     * LDS. The grid and the arguments stay those of the unsplit kernel. */
     int split_k; /* default 1 */
     /* cshuffle epilogue LDS aliasing. False (default): the smem-pool packer
      * aliases the cshuffle C tile onto the A/B staging bytes (pool = max(ab,c))
@@ -148,6 +153,32 @@ typedef struct rocke_gemm_trait_spec
      * iteration with static parity. Needs split_barrier and
      * tdm_alternate_issuers. Python TraitSpec.tdm_early_refill. */
     bool tdm_early_refill; /* default false */
+    /* In the compv4 double-buffered K loop, issue the next tile's global
+     * loads, run the WMMAs, then store the tile to LDS, so the loads stay in
+     * flight across the WMMAs. WMMA path with the double buffer only.
+     * Python TraitSpec.lds_store_after_mma. */
+    bool lds_store_after_mma; /* default false */
+    /* GROUP_M raster: launch workgroups in groups of group_m M-tiles (the
+     * super-tile walk without the XCD remap). 0 keeps the row-major order.
+     * WMMA path only; exclusive with chiplet_swizzle. Python TraitSpec.group_m. */
+    int group_m; /* default 0 */
+    /* Per-workgroup K stagger in the compv4 double-buffered loop: workgroup w
+     * starts at K tile (w mod k_stagger) * k_stagger_step and wraps at K.
+     * 0 starts every workgroup at K tile 0. Needs the double buffer on the
+     * WMMA path, split_k == 1 and no pad_k. Python TraitSpec.k_stagger /
+     * k_stagger_step. */
+    int k_stagger; /* default 0 */
+    int k_stagger_step; /* default 1 */
+    /* Permit one resident workgroup for the gfx1201 WMMA compv4 double
+     * buffer. False retains the two-workgroup LDS budget. */
+    bool lds_db_allow_1wg; /* default false */
+    /* Prepared read paths: legacy preserves existing emission; auto selects
+     * bounded buffer reads or full-width global reads once per workgroup;
+     * global64 forces the full-width path. Python TraitSpec.global_addressing. */
+    const char* global_addressing; /* default "legacy" */
+    /* direct_a only: the kernel takes the A and B row strides, in elements,
+     * as two more arguments (lda, ldb) after K. Python TraitSpec.row_strides. */
+    bool row_strides; /* default false */
 } rocke_gemm_trait_spec_t;
 
 /* ------------------------------------------------------------------ DataSpec */

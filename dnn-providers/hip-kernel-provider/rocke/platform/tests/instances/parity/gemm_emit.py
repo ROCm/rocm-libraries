@@ -805,6 +805,137 @@ def _spec(idx: int) -> UniversalGemmSpec:
             ),
             "gfx950",
         )
+    if idx in _GFX1201_COMPV4_CONFIGS:
+        # gfx1201 compv4: the double-buffered WMMA K loop, whose fragment reads
+        # follow the LDS parity the loop filled. 34 adds lds_swizzle, whose
+        # WMMA read applies the store's XOR on the parity-free row. 35-37 add
+        # the K-loop traits: stores after the WMMAs, the GROUP_M raster, and
+        # all three with a K stagger whose span wraps.
+        name, tm, tn, wm, wn, swizzle, *knobs = _GFX1201_COMPV4_CONFIGS[idx]
+        lsam, group_m, k_stagger, k_stagger_step = knobs or (False, 0, 0, 1)
+        return (
+            UniversalGemmSpec(
+                name=name,
+                tile=TileSpec(
+                    tile_m=tm,
+                    tile_n=tn,
+                    tile_k=32,
+                    warp_m=wm,
+                    warp_n=wn,
+                    warp_k=1,
+                    warp_tile_m=16,
+                    warp_tile_n=16,
+                    warp_tile_k=16,
+                ),
+                trait=TraitSpec(
+                    pipeline="compv4",
+                    scheduler="intrawave",
+                    epilogue="default",
+                    lds_swizzle=swizzle,
+                    lds_store_after_mma=lsam,
+                    group_m=group_m,
+                    k_stagger=k_stagger,
+                    k_stagger_step=k_stagger_step,
+                ),
+                data=DataSpec(dtype_a="fp16", dtype_b="fp16", dtype_c="fp16"),
+                wave_size=32,
+                block_size=32 * wm * wn,
+                batched=False,
+            ),
+            "gfx1201",
+        )
+    if idx in _GFX1201_DB1WG_CONFIGS:
+        tm, tn, tk, wm, wn = _GFX1201_DB1WG_CONFIGS[idx]
+        return (
+            UniversalGemmSpec(
+                name=f"test_gfx1201_compv4_db1wg_{tm}x{tn}x{tk}",
+                tile=TileSpec(tm, tn, tk, wm, wn, 1, 16, 16, 16),
+                trait=TraitSpec(
+                    pipeline="compv4",
+                    scheduler="intrawave",
+                    epilogue="default",
+                    lds_swizzle=True,
+                    lds_store_after_mma=True,
+                    group_m=4,
+                    k_stagger=8,
+                    k_stagger_step=4,
+                    lds_db_allow_1wg=True,
+                ),
+                data=DataSpec(dtype_a="fp16", dtype_b="fp16", dtype_c="fp16"),
+                wave_size=32,
+                block_size=32 * wm * wn,
+                batched=False,
+            ),
+            "gfx1201",
+        )
+    if idx in _GFX1201_PREPARED_READ_CONFIGS:
+        # Prepared global reads: invariant A/B coordinates bound once outside
+        # the K loop, one workgroup-uniform buffer/global64 selection (auto) or
+        # the full-width path alone (global64), and wide C offsets.
+        tm, tn, tk, wm, wn, one_wg, addressing = _GFX1201_PREPARED_READ_CONFIGS[idx]
+        return (
+            UniversalGemmSpec(
+                name=f"test_gfx1201_compv4_reads_{tm}x{tn}x{tk}",
+                tile=TileSpec(tm, tn, tk, wm, wn, 1, 16, 16, 16),
+                trait=TraitSpec(
+                    pipeline="compv4",
+                    scheduler="intrawave",
+                    epilogue="default",
+                    lds_swizzle=True,
+                    lds_store_after_mma=True,
+                    group_m=4,
+                    k_stagger=8,
+                    k_stagger_step=4,
+                    lds_db_allow_1wg=one_wg,
+                    global_addressing=addressing,
+                ),
+                data=DataSpec(dtype_a="fp16", dtype_b="fp16", dtype_c="fp16"),
+                wave_size=32,
+                block_size=32 * wm * wn,
+                batched=False,
+            ),
+            "gfx1201",
+        )
+    if idx in _GFX1201_DIRECT_A_CONFIGS:
+        # direct_a: A fragments straight from global memory, B through one LDS
+        # buffer (or straight into registers on a one-wave tile), bounded
+        # buffer loads and stores with partial M/N tiles.
+        (
+            tm,
+            tn,
+            tk,
+            wm,
+            swizzle,
+            group_m,
+            k_stagger,
+            k_stagger_step,
+            ab,
+            c,
+            row_strides,
+        ) = _GFX1201_DIRECT_A_CONFIGS[idx]
+        split_k = _GFX1201_DIRECT_A_SPLIT_K.get(idx, 1)
+        return (
+            UniversalGemmSpec(
+                name=f"test_gfx1201_direct_a_{tm}x{tn}x{tk}",
+                tile=TileSpec(tm, tn, tk, wm, 1, 1, 16, 16, 16),
+                trait=TraitSpec(
+                    pipeline="direct_a",
+                    scheduler="intrawave",
+                    epilogue="default",
+                    lds_swizzle=swizzle,
+                    group_m=group_m,
+                    k_stagger=k_stagger,
+                    k_stagger_step=k_stagger_step,
+                    row_strides=row_strides,
+                    split_k=split_k,
+                ),
+                data=DataSpec(dtype_a=ab, dtype_b=ab, dtype_c=c),
+                wave_size=32,
+                block_size=32 * wm * split_k,
+                batched=False,
+            ),
+            "gfx1201",
+        )
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -838,12 +969,77 @@ _TDM_SYNC_CONFIGS = {
 # Config 28 with ``batched=True``, appended after config 31.
 _TDM_BATCHED_CONFIG = 32
 
+# idx -> (name, tile_m, tile_n, warp_m, warp_n, lds_swizzle
+#         [, lds_store_after_mma, group_m, k_stagger, k_stagger_step]).
+# Appended after config 32 so no existing index moves.
+_GFX1201_COMPV4_CONFIGS = {
+    33: ("test_gfx1201_compv4", 128, 128, 2, 2, False),
+    34: ("test_gfx1201_compv4_swizzle", 128, 64, 2, 1, True),
+    35: ("test_gfx1201_compv4_lsam", 128, 128, 2, 2, True, True, 0, 0, 1),
+    36: ("test_gfx1201_compv4_group_m", 128, 128, 2, 2, True, False, 4, 0, 1),
+    37: ("test_gfx1201_compv4_kloop_traits", 128, 64, 2, 1, True, True, 8, 3, 2),
+}
+
+# idx -> (tile_m, tile_n, tile_k, warp_m, warp_n). Explicit one-WG LDS budget.
+_GFX1201_DB1WG_CONFIGS = {
+    38: (128, 128, 64, 2, 4),
+    39: (256, 128, 32, 4, 2),
+    40: (128, 256, 32, 2, 4),
+}
+
+# idx -> (tile_m, tile_n, tile_k, warp_m, warp_n, one_wg, global_addressing).
+_GFX1201_PREPARED_READ_CONFIGS = {
+    41: (128, 128, 32, 2, 2, False, "auto"),
+    42: (64, 64, 64, 2, 2, False, "auto"),
+    43: (128, 128, 64, 2, 4, True, "auto"),
+    44: (128, 128, 32, 2, 2, False, "global64"),
+}
+
+# idx -> (tile_m, tile_n, tile_k, warp_m, lds_swizzle, group_m, k_stagger,
+#         k_stagger_step, A/B dtype, C dtype, row_strides).
+_GFX1201_DIRECT_A_CONFIGS = {
+    45: (128, 64, 64, 4, True, 4, 8, 4, "fp16", "fp16", False),
+    46: (128, 96, 64, 4, True, 4, 8, 4, "fp16", "fp16", False),
+    47: (64, 64, 64, 4, True, 8, 0, 1, "fp16", "fp16", False),
+    48: (64, 32, 32, 2, False, 0, 4, 1, "fp16", "fp16", False),
+    49: (128, 64, 64, 4, True, 4, 8, 4, "bf16", "bf16", False),
+    50: (128, 64, 64, 4, True, 4, 8, 4, "fp16", "fp32", False),
+    51: (128, 96, 64, 4, True, 4, 8, 4, "bf16", "fp32", False),
+    # Row strides as arguments, and the one- and two-wave K-128 tiles.
+    52: (128, 64, 64, 4, True, 4, 8, 1, "fp16", "fp16", True),
+    53: (16, 16, 128, 1, True, 4, 8, 1, "fp16", "fp16", False),
+    54: (32, 32, 128, 2, True, 4, 8, 1, "bf16", "bf16", True),
+    55: (128, 96, 64, 4, True, 4, 8, 1, "fp16", "fp32", True),
+    # The tiles of the swept dispatch classes.
+    56: (64, 16, 256, 4, True, 8, 8, 1, "fp16", "fp16", False),
+    57: (64, 32, 128, 4, True, 16, 8, 1, "fp16", "fp16", True),
+    58: (128, 48, 64, 4, True, 8, 8, 1, "bf16", "bf16", False),
+    59: (192, 48, 64, 4, True, 8, 8, 1, "fp16", "fp16", False),
+    60: (128, 128, 32, 4, True, 4, 8, 1, "fp16", "fp32", False),
+    # Split-K (the group counts are in _GFX1201_DIRECT_A_SPLIT_K).
+    61: (16, 16, 128, 1, True, 4, 8, 1, "fp16", "fp16", False),
+    62: (16, 16, 128, 1, True, 4, 8, 1, "bf16", "bf16", True),
+    63: (32, 32, 128, 2, True, 4, 8, 1, "fp16", "fp32", False),
+    64: (32, 32, 128, 2, True, 4, 8, 1, "fp16", "fp16", False),
+    65: (64, 16, 256, 4, False, 8, 0, 1, "fp16", "fp16", False),
+    # One-wave tiles that read B straight into registers, split and whole,
+    # and one whose fragments do not fit, which keeps B in LDS.
+    66: (32, 32, 64, 1, True, 4, 8, 1, "fp16", "fp16", False),
+    67: (32, 32, 64, 1, True, 4, 8, 1, "bf16", "fp32", True),
+    68: (48, 16, 64, 1, False, 0, 0, 1, "fp16", "fp16", False),
+    69: (32, 16, 128, 1, True, 4, 8, 1, "fp16", "fp16", False),
+    70: (48, 48, 32, 1, True, 4, 8, 1, "fp16", "fp16", False),
+}
+
+# idx -> split_k: that many groups of warp_m waves in the block.
+_GFX1201_DIRECT_A_SPLIT_K = {61: 8, 62: 4, 63: 4, 64: 2, 65: 2, 66: 4, 67: 2, 70: 4}
+
 
 def main() -> int:
     return run_emit(
         _spec,
         build_universal_gemm,
-        usage="usage: gemm_emit.py <config_index 0..32>\n",
+        usage="usage: gemm_emit.py <config_index 0..70>\n",
     )
 
 

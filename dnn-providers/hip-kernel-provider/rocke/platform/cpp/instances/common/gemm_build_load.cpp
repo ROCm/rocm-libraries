@@ -29,6 +29,7 @@
 
 #include "rocke/helper_rocke.helpers.grid.h" /* rocke_chiplet_aware_super_tile_dynamic */
 #include "rocke/instance_gemm_internal.h"
+#include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 /* Widest global A/B load vector, in elements: the 4-dword buffer_load limit is
  * 16 bytes, so a 1-byte operand tops out at 16 elements. The pad_k gather
@@ -169,6 +170,55 @@ static void rocke_gemm_tdm_issue(rocke_gemm_build_ctx_t* ctx,
     rocke_b_tensor_load_to_lds(b, groups[0], groups[1], groups[2], groups[3], groups[4], 0);
 }
 
+/* One VGPR-staged LDS store: emitted now when defer_stores is NULL (the
+ * historical order, byte-identical), else captured for
+ * rocke_gemm_flush_lds_stores. n == 0 is a scalar store. Mirrors Python
+ * emit_load_phase's _lds_store. */
+static void rocke_gemm_lds_store(rocke_ir_builder_t* b,
+                                 rocke_gemm_lds_store_queue_t* defer_stores,
+                                 const rocke_tile_window_t* win,
+                                 rocke_value_t* const* lidx,
+                                 rocke_value_t* val,
+                                 int n)
+{
+    if(defer_stores == NULL)
+    {
+        if(n == 0)
+            rocke_tile_window_store_scalar(b, win, lidx, 2, val, 0);
+        else
+            rocke_tile_window_store_vec(b, win, lidx, 2, val, n);
+        return;
+    }
+    if(defer_stores->count >= ROCKE_GEMM_MAX_LDS_STORES)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "lds_store_after_mma: more than %d LDS stores per K tile",
+                        ROCKE_GEMM_MAX_LDS_STORES);
+        return;
+    }
+    rocke_gemm_lds_store_t* s = &defer_stores->items[defer_stores->count++];
+    s->win = *win;
+    s->idx[0] = lidx[0];
+    s->idx[1] = lidx[1];
+    s->val = val;
+    s->n = n;
+}
+
+void rocke_gemm_flush_lds_stores(rocke_gemm_build_ctx_t* ctx, rocke_gemm_lds_store_queue_t* q)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    for(int i = 0; i < q->count; ++i)
+    {
+        rocke_gemm_lds_store_t* s = &q->items[i];
+        if(s->n == 0)
+            rocke_tile_window_store_scalar(b, &s->win, s->idx, 2, s->val, 0);
+        else
+            rocke_tile_window_store_vec(b, &s->win, s->idx, 2, s->val, s->n);
+    }
+    q->count = 0;
+}
+
 void rocke_gemm_emit_load_phase(rocke_gemm_build_ctx_t* ctx,
                                 rocke_value_t* A_dst,
                                 rocke_value_t* B_dst,
@@ -177,7 +227,7 @@ void rocke_gemm_emit_load_phase(rocke_gemm_build_ctx_t* ctx,
                                 rocke_value_t* parity_v)
 {
     rocke_gemm_emit_hook_t none = {NULL, NULL};
-    rocke_gemm_emit_load_phase_ex(ctx, A_dst, B_dst, k_off, parity_imm, parity_v, none);
+    rocke_gemm_emit_load_phase_ex(ctx, A_dst, B_dst, k_off, parity_imm, parity_v, none, NULL);
 }
 
 void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
@@ -186,7 +236,8 @@ void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
                                    rocke_value_t* k_off,
                                    int parity_imm,
                                    rocke_value_t* parity_v,
-                                   rocke_gemm_emit_hook_t before_issue)
+                                   rocke_gemm_emit_hook_t before_issue,
+                                   rocke_gemm_lds_store_queue_t* defer_stores)
 {
     rocke_ir_builder_t* b = ctx->b;
     const rocke_gemm_universal_spec_t* spec = ctx->spec;
@@ -470,6 +521,32 @@ void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
          : rocke_b_cast_f32_to(b, rocke_b_const_f32(b, 0.0), ctx->storage_dtype))
 #define MASK_STORAGE(value, valid) rocke_b_select(b, (valid), (value), STORAGE_ZERO())
 
+    if(ctx->global_reads)
+    {
+        rocke_value_t* deltas[3] = {ctx->c0, ctx->c0, k_off};
+        int offset = 0;
+        for(int operand = 0; operand < 2; ++operand)
+        {
+            const int vectors = operand == 0 ? ctx->a_vecs_per_thread : ctx->b_vecs_per_thread;
+            const int rows = operand == 0 ? ctx->block_m : ctx->block_n;
+            const rocke_tile_window_t* lds_tile = operand == 0 ? &a_lds_tile : &b_lds_tile;
+            for(int e = 0; e < vectors; ++e)
+            {
+                const rocke_gemm_global_read_t* read = &ctx->global_read[offset + e];
+                rocke_value_t* val
+                    = load_vec == 1
+                          ? rocke_global_read_load_scalar(b, &read->cursor, deltas, 3)
+                          : rocke_global_read_load_vec(b, &read->cursor, deltas, 3, load_vec);
+                rocke_value_t* lidx[2]
+                    = {LD_ROW(read->row, rows), rocke_gemm_swz_col(ctx, read->col, read->row)};
+                rocke_gemm_lds_store(
+                    b, defer_stores, lds_tile, lidx, val, load_vec == 1 ? 0 : load_vec);
+            }
+            offset += vectors;
+        }
+        return;
+    }
+
     /* A-load loop. */
     for(int e = 0; e < ctx->a_vecs_per_thread; ++e)
     {
@@ -497,23 +574,23 @@ void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
                                     : rocke_b_vec_pack(b, comps, load_vec, ctx->storage_dtype);
             rocke_value_t* lidx[2] = {LD_ROW(row, ctx->block_m), rocke_gemm_swz_col(ctx, col, row)};
             if(load_vec == 1)
-                rocke_tile_window_store_scalar(b, &a_lds_tile, lidx, 2, a_val, 0);
+                rocke_gemm_lds_store(b, defer_stores, &a_lds_tile, lidx, a_val, 0);
             else
-                rocke_tile_window_store_vec(b, &a_lds_tile, lidx, 2, a_val, load_vec);
+                rocke_gemm_lds_store(b, defer_stores, &a_lds_tile, lidx, a_val, load_vec);
         }
         else if(load_vec == 1)
         {
             rocke_value_t* gidx[3] = {rocke_b_const_i32(b, 0), row, col};
             rocke_value_t* a_val = rocke_tile_window_load_scalar(b, &a_global_tile, gidx, 3);
             rocke_value_t* lidx[2] = {LD_ROW(row, ctx->block_m), rocke_gemm_swz_col(ctx, col, row)};
-            rocke_tile_window_store_scalar(b, &a_lds_tile, lidx, 2, a_val, 0);
+            rocke_gemm_lds_store(b, defer_stores, &a_lds_tile, lidx, a_val, 0);
         }
         else
         {
             rocke_value_t* gidx[3] = {rocke_b_const_i32(b, 0), row, col};
             rocke_value_t* a_val = rocke_tile_window_load_vec(b, &a_global_tile, gidx, 3, load_vec);
             rocke_value_t* lidx[2] = {LD_ROW(row, ctx->block_m), rocke_gemm_swz_col(ctx, col, row)};
-            rocke_tile_window_store_vec(b, &a_lds_tile, lidx, 2, a_val, load_vec);
+            rocke_gemm_lds_store(b, defer_stores, &a_lds_tile, lidx, a_val, load_vec);
         }
     }
 
@@ -564,9 +641,9 @@ void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
                 rocke_value_t* lidx[2]
                     = {LD_ROW(row, ctx->block_n), rocke_gemm_swz_col(ctx, col, row)};
                 if(load_vec == 1)
-                    rocke_tile_window_store_scalar(b, &b_lds_tile, lidx, 2, b_val, 0);
+                    rocke_gemm_lds_store(b, defer_stores, &b_lds_tile, lidx, b_val, 0);
                 else
-                    rocke_tile_window_store_vec(b, &b_lds_tile, lidx, 2, b_val, load_vec);
+                    rocke_gemm_lds_store(b, defer_stores, &b_lds_tile, lidx, b_val, load_vec);
             }
             else if(load_vec == 1)
             {
@@ -574,7 +651,7 @@ void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
                     = rocke_b_global_load(b, ctx->Bp, glob_off, ctx->storage_dtype, 0);
                 rocke_value_t* lidx[2]
                     = {LD_ROW(row, ctx->block_n), rocke_gemm_swz_col(ctx, col, row)};
-                rocke_tile_window_store_scalar(b, &b_lds_tile, lidx, 2, b_val, 0);
+                rocke_gemm_lds_store(b, defer_stores, &b_lds_tile, lidx, b_val, 0);
             }
             else
             {
@@ -582,7 +659,7 @@ void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
                     = rocke_b_global_load_vN(b, ctx->Bp, glob_off, ctx->storage_dtype, load_vec, 0);
                 rocke_value_t* lidx[2]
                     = {LD_ROW(row, ctx->block_n), rocke_gemm_swz_col(ctx, col, row)};
-                rocke_tile_window_store_vec(b, &b_lds_tile, lidx, 2, b_val, load_vec);
+                rocke_gemm_lds_store(b, defer_stores, &b_lds_tile, lidx, b_val, load_vec);
             }
         }
     }
@@ -615,9 +692,9 @@ void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
                 rocke_value_t* lidx[2]
                     = {LD_ROW(row, ctx->block_n), rocke_gemm_swz_col(ctx, col, row)};
                 if(load_vec == 1)
-                    rocke_tile_window_store_scalar(b, &b_lds_tile, lidx, 2, b_val, 0);
+                    rocke_gemm_lds_store(b, defer_stores, &b_lds_tile, lidx, b_val, 0);
                 else
-                    rocke_tile_window_store_vec(b, &b_lds_tile, lidx, 2, b_val, load_vec);
+                    rocke_gemm_lds_store(b, defer_stores, &b_lds_tile, lidx, b_val, load_vec);
             }
             else if(load_vec == 1)
             {
@@ -625,7 +702,7 @@ void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
                 rocke_value_t* b_val = rocke_tile_window_load_scalar(b, &b_global_tile, gidx, 3);
                 rocke_value_t* lidx[2]
                     = {LD_ROW(row, ctx->block_n), rocke_gemm_swz_col(ctx, col, row)};
-                rocke_tile_window_store_scalar(b, &b_lds_tile, lidx, 2, b_val, 0);
+                rocke_gemm_lds_store(b, defer_stores, &b_lds_tile, lidx, b_val, 0);
             }
             else
             {
@@ -634,7 +711,7 @@ void rocke_gemm_emit_load_phase_ex(rocke_gemm_build_ctx_t* ctx,
                     = rocke_tile_window_load_vec(b, &b_global_tile, gidx, 3, load_vec);
                 rocke_value_t* lidx[2]
                     = {LD_ROW(row, ctx->block_n), rocke_gemm_swz_col(ctx, col, row)};
-                rocke_tile_window_store_vec(b, &b_lds_tile, lidx, 2, b_val, load_vec);
+                rocke_gemm_lds_store(b, defer_stores, &b_lds_tile, lidx, b_val, load_vec);
             }
         }
     }
@@ -656,11 +733,14 @@ rocke_value_t* rocke_gemm_emit_frag_smem_load(rocke_gemm_build_ctx_t* ctx,
                                               rocke_value_t* k_in_atom,
                                               rocke_value_t* atom_mn_base,
                                               rocke_value_t* k_tile_base,
-                                              int frag_len)
+                                              int frag_len,
+                                              rocke_value_t* swz_row)
 {
     rocke_ir_builder_t* b = ctx->b;
     rocke_value_t* lds_row = rocke_b_add(b, atom_mn_base, mn_in_atom);
     rocke_value_t* lds_col = rocke_b_add(b, k_tile_base, k_in_atom);
+    /* swz_row: the parity-free tile row the store side keyed lds_swizzle on
+     * (NULL when off); every chunk's column goes through the same XOR. */
     /* fp8/bf8 is the one case where frag_len is not an element count: the
      * gfx1250 K=64 WMMA carries its operands as <frag_len x i32>, one dword per
      * slot covering four K-contiguous bytes. 8-bit LDS loads cap at 16 elements
@@ -691,18 +771,17 @@ rocke_value_t* rocke_gemm_emit_frag_smem_load(rocke_gemm_build_ctx_t* ctx,
     int max_vec = is_half ? 8 : frag_len;
     if(frag_len <= max_vec)
     {
-        return rocke_gemm_emit_smem_load(b, src, lds_row, lds_col, frag_len, ctx->storage_dtype);
+        rocke_value_t* col = swz_row ? rocke_gemm_swz_col(ctx, lds_col, swz_row) : lds_col;
+        return rocke_gemm_emit_smem_load(b, src, lds_row, col, frag_len, ctx->storage_dtype);
     }
     rocke_value_t* frag = NULL;
     for(int off = 0; off < frag_len; off += max_vec)
     {
+        rocke_value_t* col = rocke_b_add(b, lds_col, rocke_b_const_i32(b, off));
+        if(swz_row)
+            col = rocke_gemm_swz_col(ctx, col, swz_row);
         rocke_value_t* chunk
-            = rocke_gemm_emit_smem_load(b,
-                                        src,
-                                        lds_row,
-                                        rocke_b_add(b, lds_col, rocke_b_const_i32(b, off)),
-                                        max_vec,
-                                        ctx->storage_dtype);
+            = rocke_gemm_emit_smem_load(b, src, lds_row, col, max_vec, ctx->storage_dtype);
         frag = (frag == NULL) ? chunk : rocke_b_vec_concat(b, frag, chunk);
     }
     return frag;
@@ -764,15 +843,17 @@ void rocke_gemm_emit_wmma_phase_ex(rocke_gemm_build_ctx_t* ctx,
         = rocke_b_mul(b, ctx->warp_n_idx, rocke_b_const_i32(b, ctx->mfmas_n * t->warp_tile_n));
 
     /* The ring/ping-pong slot this K-tile was filled into. The load side already
-     * offsets its LDS destination by the parity; without the same shift here
-     * every WMMA reads slot 0 while the mover is filling another -- a read/write
-     * race, not a wrong-address bug. */
+     * offsets its LDS destination by the parity, under both the DTL prefetch
+     * ring and the compv4 double buffer; without the same shift here every
+     * WMMA reads slot 0 while the next tile is being filled into the other --
+     * a read/write race, not a wrong-address bug. */
     bool parity_is_value = parity_v != NULL;
+    bool two_buf = ctx->prefetch || ctx->db;
     rocke_value_t* a_par_row_v;
     rocke_value_t* b_par_row_v;
     int a_par_row_static;
     int b_par_row_static;
-    if(ctx->prefetch && parity_is_value)
+    if(two_buf && parity_is_value)
     {
         a_par_row_v = rocke_b_mul(b, parity_v, rocke_b_const_i32(b, ctx->block_m));
         b_par_row_v = rocke_b_mul(b, parity_v, rocke_b_const_i32(b, ctx->block_n));
@@ -783,8 +864,8 @@ void rocke_gemm_emit_wmma_phase_ex(rocke_gemm_build_ctx_t* ctx,
     {
         a_par_row_v = NULL;
         b_par_row_v = NULL;
-        a_par_row_static = ctx->prefetch ? parity_imm * ctx->block_m : 0;
-        b_par_row_static = ctx->prefetch ? parity_imm * ctx->block_n : 0;
+        a_par_row_static = two_buf ? parity_imm * ctx->block_m : 0;
+        b_par_row_static = two_buf ? parity_imm * ctx->block_n : 0;
     }
 
     /* new_accs = list(iter_vars) */
@@ -804,8 +885,21 @@ void rocke_gemm_emit_wmma_phase_ex(rocke_gemm_build_ctx_t* ctx,
                 b, warp_m_off, rocke_b_const_i32(b, mi * t->warp_tile_m + a_par_row_static));
             if(a_par_row_v != NULL)
                 atom_row = rocke_b_add(b, atom_row, a_par_row_v);
-            a_rows[mi] = rocke_gemm_emit_frag_smem_load(
-                ctx, A_src, a_row_in_atom, a_k_in_atom, atom_row, k_tile_base, ctx->a_per_lane);
+            rocke_value_t* a_swz_row
+                = ctx->swz
+                      ? rocke_b_add(
+                            b,
+                            rocke_b_add(b, warp_m_off, rocke_b_const_i32(b, mi * t->warp_tile_m)),
+                            a_row_in_atom)
+                      : NULL;
+            a_rows[mi] = rocke_gemm_emit_frag_smem_load(ctx,
+                                                        A_src,
+                                                        a_row_in_atom,
+                                                        a_k_in_atom,
+                                                        atom_row,
+                                                        k_tile_base,
+                                                        ctx->a_per_lane,
+                                                        a_swz_row);
         }
         for(int ni = 0; ni < ctx->mfmas_n; ++ni)
         {
@@ -813,8 +907,21 @@ void rocke_gemm_emit_wmma_phase_ex(rocke_gemm_build_ctx_t* ctx,
                 b, warp_n_off, rocke_b_const_i32(b, ni * t->warp_tile_n + b_par_row_static));
             if(b_par_row_v != NULL)
                 atom_row = rocke_b_add(b, atom_row, b_par_row_v);
-            b_cols[ni] = rocke_gemm_emit_frag_smem_load(
-                ctx, B_src, b_col_in_atom, b_k_in_atom, atom_row, k_tile_base, ctx->b_per_lane);
+            rocke_value_t* b_swz_row
+                = ctx->swz
+                      ? rocke_b_add(
+                            b,
+                            rocke_b_add(b, warp_n_off, rocke_b_const_i32(b, ni * t->warp_tile_n)),
+                            b_col_in_atom)
+                      : NULL;
+            b_cols[ni] = rocke_gemm_emit_frag_smem_load(ctx,
+                                                        B_src,
+                                                        b_col_in_atom,
+                                                        b_k_in_atom,
+                                                        atom_row,
+                                                        k_tile_base,
+                                                        ctx->b_per_lane,
+                                                        b_swz_row);
         }
         bool last_k_atom = kk == ctx->k_atoms - 1;
         if(after_last_reads.fn != NULL && last_k_atom)

@@ -74,6 +74,199 @@ unified tuning candidates are the first **tuned** candidates: each is one
 geometry variant whose configuration is a point in a knob space
 (see [Tuned candidates](#tuned-candidates)).
 
+### gfx1201 FP16 RCR selection
+
+Automatic FP16 selection on **gfx1201 only** tries the `direct_a` palette
+first and falls back to the declared `compv4` palette, both in
+`gemm/fp16_rcr.py`. `GemmRequest.dims()` exposes `output_elements = M * N`
+alongside `M`, `N`, and `K`, so coverage manifests carry the output-area bounds.
+Selection is a pure function of the request; it never probes a GPU or timings.
+
+A request is in the direct-A domain when K is a multiple of 16 and long
+enough for its output band, and the A, B and C byte spans (M and N rounded up
+to whole tiles) are each below 2 GiB. M and N need not divide the tile, and K
+need not be whole tiles: partial tiles are part of the pipeline. A packed
+request whose K is a multiple of 8192 is classed by the second table first.
+The classes are exclusive and are read top to bottom:
+
+| Class | Tile M×N×K / waves | Constraint |
+|---|---|---|
+| Split 4 | 16×16×128 / 1×1, 4 split-K groups | 2¹⁰ ≤ output ≤ 3·2¹², M and N ≥ 16, M ≤ 896, no 16 KiB stride, and K ≥ 2048 (K ≥ 768 up to 2¹³ outputs) |
+| Split 4 wide | 32×32×64 / 1×1, 4 split-K groups | the same with K ≥ 4096 and 3·2¹² < output ≤ 2¹⁵; from K 2048 where M and N ≥ 64 and output ≥ 2¹⁴ |
+| Split 2 wide | 32×32×64 / 1×1, 2 split-K groups | the same with K ≥ 4096 and 2¹⁵ < output ≤ 2¹⁶ |
+| Split 2 | 32×32×128 / 2×1, 2 split-K groups | the same with K ≥ 4096 and 2¹⁶ < output ≤ 2¹⁷; 2048 ≤ K < 4096 with M and N ≥ 64 and 2¹⁵ < output ≤ 2¹⁶; or 897 ≤ M ≤ 1500 with N in 48..64, K ≥ 4096 and output ≤ 2¹⁷ |
+| Split 4, 48 wide | 48×48×32 / 1×1, 4 split-K groups | 897 ≤ M ≤ 1500 with N in 33..47, K ≥ 4096, output ≤ 2¹⁷, no 16 KiB stride |
+| Deep 16 | 64×16×256 / 4×1, grouped-M 8 | K ≥ 2048, 2¹⁴ ≤ output ≤ 2¹⁶, M and N ≥ 64, no 16 KiB stride, outside the Split classes (M > 896) |
+| Deep 32, many rows | 64×32×128 / 4×1, grouped-M 16 | M > 1500, N in 33..64, K ≥ 4096, output ≤ 2¹⁷, no 16 KiB stride |
+| Deep 32 | 64×32×128 / 4×1, grouped-M 16 | K ≥ 2048, 2¹⁶ < output ≤ 2¹⁸, M and N ≥ 64, M not in 65..85, no 16 KiB stride |
+| Micro | 16×16×128 / 1×1, stagger 4×1 | output ≤ 2¹⁶, K ≥ 64 |
+| Tiny | 32×32×128 / 2×1 | output ≤ 2¹⁷ and K ≥ 64, or the Deep 32 band with M in 65..85 |
+| Small, short K | 64×64×64 / 4×1 | output ≤ 2¹⁹, 48 ≤ K < 128 |
+| Narrow 48 | 128×48×64 / 4×1, grouped-M 8 | K ≥ 128, output > 2¹⁸, M ≥ 8·N, N > 64 and N rounded up to 64 at least 15% above N rounded up to 48 (N in 65..96 or 129..144) |
+| Small | 64×64×64 / 4×1, grouped-M 8 when M ≥ 8·N | K ≥ 128 and `ceil(M/128)·ceil(N/64)` in 1..48 or 65..80 |
+| Tall | 128×64×64 / 4×1, grouped-M 8 | M ≥ 8·N, below the tall Wide 96 sizes |
+| Low 192 | 192×48×64 / 4×1, grouped-M 8 | output > 2¹⁸, M in 129..192 |
+| Wide 96 | 128×96×64 / 4×1 | M ≥ 8·N with K ≥ 9200 and output ≥ 2²², or K ≥ 10240 and output ≥ 3·2¹⁹, or N a multiple of 96 and output ≥ 2²⁰ |
+| Wide 128 | 128×128×32 / 4×1 | K ≤ 1024 and output ≥ 2²² |
+| Default | 128×64×64 / 4×1 | everything else with K ≥ 128 |
+
+All use LDS swizzle, grouped-M 4 unless noted, and stagger 8×1 unless noted.
+The stagger and the raster interact: on the one-wave 16-wide tile, eight
+phases with grouped-M 4 run far behind on some outputs of many rows whose
+columns leave a partial second column tile (N in 17..31), and changing either
+one removes it. Micro therefore runs four phases, which is level or ahead on
+every other output measured; dropping the raster instead costs outputs of
+many columns. The class
+edges are measured. Short K loops do not amortise the prologue. The 64×64 and
+128×64 tiles trade places with the number of 128×64 workgroups the output
+makes against the 64 compute units, not with the output size. From a long K
+on, the 128×64 tile falls behind on some row strides and the 96-wide one does
+not. A large tall output takes the 96-wide tile from a shorter K: on every N
+measured the tall 128×64 tile fell well behind there, by more the larger the
+output.
+
+The Deep, Narrow 48, Low 192 and Wide 128 classes come from timing every tile
+the pipeline admits (327 of them) on 120 random and framework-sized shapes,
+and each held on shapes drawn after its rule was fixed. A long K loop over a
+small output wants more workgroups than the square tiles make and fewer K
+trips: a narrow B tile with a 256- or 128-element K step. A partial tile is
+worth a tile of its own where it is a large share of the work: an M that
+leaves the second row of 128-row tiles mostly empty, and a tall output whose
+few columns pad a third more on 64-wide tiles. A short K loop over a very
+large output takes the widest B tile at half the K step. Each stops where it
+was measured to stop helping: Deep on a 16 KiB stride and below 64 rows or
+columns, Deep 32 where M leaves the second row of its 64-row tiles at most a
+third full (the 32-row Tiny tile is ahead there), Wide 128 on a tall output,
+and Low 192 inside the workgroup bands of the 64×64 tile, which has no mostly
+empty row there.
+
+The Split classes are the `split_k` trait of the pipeline: several groups of
+waves in one block, each over its own part of K, summed through LDS before C
+is stored. A long K loop over an output of a few thousand elements launches
+too few waves to fill the 64 compute units, and no unsplit tile changes that;
+splitting K multiplies the waves in the same launch, with the same arguments
+and grid. A one-wave tile shares its B tile with no other wave, so it reads B
+straight into registers as it reads A, and its K loop has no LDS traffic and
+no barrier; four groups of the 16-row tile, then of the 32-row tile, are
+ahead up to 2¹⁵ outputs and two groups of the 32-row tile up to 2¹⁶. Above
+that the two-wave tile, which shares B through LDS, is ahead to 2¹⁷, where
+the machine is full without splitting. Below K = 4096 the unsplit kernel is
+within a launch's fixed cost on most outputs. The exceptions are measured:
+the smallest outputs gain from K = 768, the 16-row tile's outputs from
+K = 2048, and so do the outputs the Deep 16 tile used to take with both
+sides from 64, where four groups of the 32-row tile (to 2¹⁵ outputs) and two
+groups of the two-wave tile (above) were ahead of it on every shape. Many
+rows of A under a few columns do not gain from the one-wave split tiles: by
+1024 rows they were level with the unsplit tile on average and some shapes
+ran half as fast again, so those classes stop at 896 rows; the same shape on
+its side (N long) does gain. With more rows, under 33 to 64 columns, the
+four-wave 64×32 tile is ahead beyond 1500 rows. Up to 1500 rows two groups
+of the two-wave tile are ahead from 48 columns, and below 48 four groups of
+a 48-wide one-wave tile, which covers the columns with a single tile; below
+33 columns no tile was consistently ahead of the one-wave 16-wide one. The
+bands come from timing
+42 kernels on 130 random shapes, the K and row extensions from 420 more;
+each was checked on shapes drawn afterwards. A split kernel's C can differ
+from the unsplit kernel's in the last bit (the partial sums are added in
+another order).
+
+A row stride that is a multiple of 8192 elements (16 KiB) makes the 16 rows
+of one A fragment load alias in the caches. The split kernels lose far less
+to it than the unsplit ones, so a request with such a stride, with at least
+2¹⁰ outputs, takes a class by its output, read left to right, where one was
+measured ahead. The rows are those of the stride: K for a packed request,
+and the larger multiple when the two strides differ:
+
+| Rows (K) | Class by output |
+|---|---|
+| 16 KiB (8192) | Split 4 to 3·2¹²; Split 4 wide to 2¹⁸ |
+| other odd multiples (24576, 40960, …) | Split 4 to 3·2¹²; Split 4 wide to 2¹⁶; Split 2 to 2¹⁸. With M > 896, Split 2 throughout |
+| multiples of 32 KiB (16384, 32768, …) | Split 4 to 3·2¹²; Split 4 wide to 3·2¹³; Split 2 to 2¹⁶. With M > 896, Split 2 throughout. Deep 32 for 2¹⁷ < output ≤ 3·2¹⁶ with M and N ≥ 160 and not both multiples of 64 |
+
+The output each multiple stops at is measured: on rows of a 32 KiB multiple
+every split kernel is far behind above 2¹⁶ outputs, and the one-wave tiles
+fall behind on some shapes from 3·2¹³; on the other odd multiples the
+two-wave split tile is behind from 2¹⁸. The table comes from 570 shapes
+drawn in five rounds, K from 8192 to 65536, each round checking the rules of
+the one before, and held on 120 shapes drawn after it was fixed. The shapes
+it can lose on have one side of 33 to 47 on rows of a 32 KiB multiple, or
+many rows over that few columns; no stagger or raster setting of a split
+tile recovers them, and neighbouring shapes gain.
+
+Two more cases follow the same table. An output with one side of 7 to 15
+takes Split 4 up to 2¹⁷ outputs, whatever the multiple. A request whose
+stride is such a multiple but not its K follows the table from K 2048 and up
+to 2¹⁷ outputs; above that the unsplit tiles are level or ahead. Both held
+on shapes drawn after they were fixed, the second with both strides and with
+only one of them on such a multiple.
+
+Above those outputs such a request takes the unsplit Small tile up to 2¹⁹
+outputs and the Wide 96 tile above, but with a K stagger made for the
+aliasing. The usual eight phases one K tile apart keep the workgroups within
+512 elements of each other, so they all read the columns that alias. Above
+2¹⁷ outputs they are instead spread over the whole 16 KiB period: four
+phases 2048 elements apart where the output has at most 16 column tiles, and
+32 phases 256 apart where it has more. Either setting is behind on the other
+kind of output, and the eight adjacent phases are behind on both. The
+two-wave Tiny tile takes the same stagger from 2¹⁶ outputs; the 64×32 tile
+gains nothing from it. Both strides have to be on such a multiple: with only
+one, the long stagger gains nothing and loses on some shapes. The phase
+follows the launch index. Taken from the tile's row and column instead, in
+any combination measured, it is behind on most shapes. With the long
+stagger the unsplit tiles are ahead of every split kernel above 2¹⁸ outputs
+on rows of exactly 16 KiB, and ahead of the K-64 LDS tiles on the outputs
+those divide between 2¹⁸ and 2²¹. The rule held on 88 shapes above 2¹⁷
+outputs drawn after it was fixed, 18 of them outputs the LDS tiles divide.
+
+A packed request whose M and N are multiples of 64 goes to the long-stride
+compv4 band below up to 2¹⁸ outputs and above 2²¹. A request with such a
+stride that none of the above takes (a K under 2048 on a stride that is not
+K, a side under 7) keeps the unsplit tiles with the usual stagger, and is
+slower than the same request at a stride that does not alias.
+
+`GemmRequest(lda=..., ldb=...)` gives the row strides of A and B in elements
+(0, the default, is packed). A request with a stride other than K is served
+only by direct-A, with the same tile and `row_strides` set; its kernel takes
+`(lda, ldb)` after K and the binding passes them. Padding a 16 KiB stride
+this way puts the request back in the measured classes.
+
+When no class and no other candidate's tile takes the request, the
+last-resort direct-A candidate (64×64×64) serves it. It is correct for any M
+and N with K a multiple of 16 and is not tuned.
+
+Outside that domain the ordered compv4 bands are:
+
+| Band | Tile M×N×K / wave grid | Additional constraints |
+|---|---|---|
+| Short K=32 | 128×128×32 / 2×4 | `K <= 32`; stores before WMMA |
+| Long contiguous-row stride | 128×128×64 / 2×4: grouped-M 8 without stagger from 2²¹ outputs, grouped-M 4 with stagger above 2¹⁸; then 64×64×64 / 2×2, grouped-M 8 without stagger above 2¹⁸ outputs | K a multiple of 8192 (a 16 KiB row stride): rows alias in the caches, so the K-32 tiles and direct A reads are the slow choices there |
+| Small output | 64×64×64 / 2×2 | output area ≤ 3·2¹⁸ |
+| Medium output | 128×128×64 / 2×4 | 3·2¹⁸ < area ≤ 2²⁰ |
+| Large output, long K | 256×128×32 / 4×2 | 2²² < area < 2²⁴; 4096 ≤ K < 8192 |
+| Large wide output | 128×256×32 / 2×4 | same area band; M ≤ 2048, N ≥ 4096; 2048 ≤ K < 4096 |
+| General aligned output | 128×128×32 / 2×2 | exact tile divisibility |
+| Alignment alternatives | 64×64×64, 128×128×16, then 32-wide tiles | first exactly dividing tile |
+
+The compv4 palette starts at K ≥ 32; K=16 retains the legacy `mem` selection.
+All bands require exact M/N/K tile divisibility and keep padding disabled.
+The larger double-buffer tiles explicitly enable `lds_db_allow_1wg`; both
+buffers, including every padded row, must fit the 64 KiB device budget.
+The common traits are LDS swizzle, stores after WMMA, grouped-M 4 and stagger
+8×4. Medium reductions with 1024 ≤ K < 2048 and the large-wide band instead
+use grouped-M 8 without stagger. The longer-K medium band retains stagger.
+Compv4 candidates set `global_addressing="auto"`, whether selected
+automatically or pinned, except the K16-tile and short-K32 candidates: the
+two-path kernel measured slower there, so they keep `"legacy"`. The legacy
+`mem` pins are unaffected.
+
+The existing explicit `rdna_wmma_default` and `rdna_wmma_32x32` pins keep their
+original `mem` specs. Other architectures are unchanged. BF16 on gfx1201 takes
+the same direct-A classes and last-resort candidates (`gemm/direct_a.py` is
+shared by both families; the kernel differs only in the matrix atom) and keeps
+its `mem` candidates outside them: there is no BF16 compv4 palette.
+Candidates outside a declared band are rejected even when pinned;
+the registry's normal priority and divisibility checks choose the next candidate.
+
 ### Declared coverage and the arch gate
 
 Every candidate declares a `Capability`: the exact `gfx` targets it was built

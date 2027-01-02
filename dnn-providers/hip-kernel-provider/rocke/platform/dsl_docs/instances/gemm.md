@@ -84,7 +84,7 @@ class TileSpec:
  mfmas_per_warp_n -> tile_n // (warp_n * warp_tile_n)
  k_atoms_per_tile_k -> tile_k // warp_tile_k
 
-Pipeline = Literal["mem", "compv3", "compv4"]
+Pipeline = Literal["mem", "compv3", "compv4", "wsp3", "wmma_v1", "direct_a"]
 Scheduler = Literal["intrawave", "interwave"]
 Epilogue = Literal["default", "cshuffle"]
 
@@ -130,7 +130,7 @@ Shipped tile geometries cover `64..256 x 64..256 x 16..128` with warp grids `1x1
 
 `is_valid_spec(spec)` returns `(ok, reason)` and rejects unsupported combinations before IR build:
 
-- target architecture support (gfx942 / gfx950 CDNA wave64, gfx1151 / gfx1201 RDNA wave32; `is_valid_spec(spec, arch="gfx950")` defaults to gfx950 but is arch-aware — the WMMA RDNA path is limited to the 16x16x16 atom + `mem` pipeline + `default` epilogue);
+- target architecture support (gfx942 / gfx950 CDNA wave64, gfx1151 / gfx1201 RDNA wave32; `is_valid_spec(spec, arch="gfx950")` defaults to gfx950 but is arch-aware — the WMMA RDNA path is limited to the 16x16x16 atom, the `mem` pipeline (plus the `compv4` double buffer on gfx1201) and the `default` epilogue; the gfx1201 K-loop traits `lds_store_after_mma`, `group_m` and `k_stagger` are admitted on the WMMA path only, and the two loop traits only with the double buffer);
 - dtype combinations supported by IR lowering and the MFMA atom catalog;
 - supported layout string (`RCR` is the production family);
 - `tile_m`, `tile_n` divisible by `warp_* * warp_tile_*`;
@@ -170,6 +170,8 @@ NUM_XCDS_GFX950 = 8
 
 `chiplet_wgm` is the WGM super-tile group size (default 8); `chiplet_chunk_size` is the WGs-per-XCD granularity (default 64).
 
+`group_m > 0` (WMMA path, exclusive with `chiplet_swizzle`) applies the same super-tile walk without the XCD remap: `super_tile_swizzle_dynamic` groups `group_m` M-tiles and walks their N-tiles before the next group, so workgroups launched together share A and B panels in L2. The launch grid is unchanged.
+
 ## Thread / Warp Geometry
 
 `helpers/geometry.py::WarpGrid` computes per-CTA constants:
@@ -194,6 +196,108 @@ B_smem: <f16, [tile_n, tile_k + lds_k_pad]>
 ```
 
 For `pipeline="compv4"` (double-buffer), two slabs are allocated and indexed with a ping-pong slot. `lds_k_pad` defaults to `+8` on sync paths (avoid ds_read bank conflicts) and `0` on async paths (lane-contiguous LDS requirement).
+
+The register-staged compv4 double buffer normally reserves enough LDS for two
+resident workgroups per CU. `TraitSpec(lds_db_allow_1wg=True)` explicitly relaxes
+that reservation to one workgroup, only on the gfx1201 WMMA compv4 path with a
+default epilogue and without DirectToLDS. The allocation still charges both A/B
+slabs using the actual padded row width:
+`2 * (tile_m + tile_n) * (tile_k + lds_k_pad) * element_bytes <= 65536`.
+The fp16/bf16 layouts `128x128x64` (2x4 waves), `256x128x32` (4x2 waves), and
+`128x256x32` (2x4 waves) fit this policy with zero row padding; adding padding
+to the first exceeds the capacity and is rejected rather than silently falling
+back to a single buffer. The flag is also allowed when the tile already fits
+two workgroups. It is default-off on every architecture: existing kernel names
+and IR are unchanged. Opted-in names append `db1wg` after every other flag,
+including the C dtype. Combine it with `lds_store_after_mma`, `group_m`, and
+`k_stagger` only under those traits' existing validity rules.
+
+`TraitSpec(global_addressing=...)` selects how the A/B global loads are
+addressed. `"legacy"` (default) keeps the per-load 32-bit element index and
+every existing kernel byte-identical. `"auto"` and `"global64"` route the loads
+through `rocke.helpers.global_read`: each lane's row and column address is
+bound once outside the K loop, and C offsets are formed in 64 bits. `"auto"`
+chooses bounded buffer loads or full-width global loads once per workgroup
+from the runtime `M`, `N` and `K`; `"global64"` always uses the full-width
+path. Both are admitted only for the unpadded, non-batched gfx1201 FP16 RCR
+compv4 kernel with the default epilogue and no split-K, persistence,
+preshuffle, DirectToLDS, TDM or fused epilogue. Names append `addr_auto` or
+`addr_global64`.
+
+### gfx1201 `direct_a` pipeline
+
+`TraitSpec(pipeline="direct_a")` selects a separate emitter
+(`instances/common/gemm_direct_a.py`, C++ `rocke_build_direct_a_gemm`) for
+gfx1201 RCR with the 16x16x16 WMMA atom and `warp_n == 1`. A and B are FP16 or
+BF16 (the same type); C is that type, or FP32 (`DataSpec(dtype_c="fp32")`),
+which stores the fp32 accumulator unrounded and halves the C span limit:
+
+- each wave owns its M rows and loads its A fragments from global memory in
+  the matrix operand layout, so A never enters LDS and is never read twice;
+- B goes through one LDS buffer, which the waves of a group share. The next B
+  tile is stored after the last K atom's LDS reads and before that atom's
+  matrix operations, between two workgroup barriers;
+- when the tile's accumulators and fragments leave room
+  (`direct_a_local_prefetch`), each K atom's B fragments are read one atom
+  ahead;
+- a one-wave tile (`warp_m == 1`) shares its B tile with no other wave, so
+  when two tiles of both operands' fragments fit the register file
+  (`direct_a_direct_b`) it reads B straight into registers, one tile ahead,
+  exactly as it reads A. Its K loop has no LDS traffic and no barrier, and
+  its LDS holds nothing but the split-K exchange. The choice follows from the
+  tile alone, so a spec always builds the same kernel;
+- A, B and C go through bounded buffer resources. A load past the end of A or
+  B reads zero and a store outside C is dropped, so the grid is
+  `ceil(N / tile_n) x ceil(M / tile_m)` and M and N need not divide the tile;
+- K is whole 16-element atoms, not whole tiles. The whole tiles run first and
+  a partial last tile after them; its atoms past K load zero from both
+  operands, so only the prologue and that one loop trip carry the masks;
+- `TraitSpec(row_strides=True)` appends `(lda, ldb)`, the row strides of A and
+  B in elements, to the `(A, B, C, M, N, K)` arguments. C stays packed. Names
+  append `ld`;
+- `TraitSpec(split_k=S)` with `S > 1` makes the block S groups of `warp_m`
+  waves (`block_size = 32 * warp_m * S`, spelled out in the spec). Every group
+  computes the same output tile over its own part of K, from its own B tile;
+  the groups after the first then store their accumulators to LDS and the
+  first adds them and stores C. Each group runs `K // (S * tile_k)` whole
+  tiles, and the elements they leave go one tile to each group as its last,
+  masked, tile, so the loop bounds and the barriers are the same in every
+  group. The grid, the arguments and the launch contract are the unsplit
+  kernel's. Names append `spk<S>`. This is the lever for a long K loop over an
+  output too small to fill the machine: S times the waves in one launch. Where
+  B tiles are in LDS the accumulator exchange takes their bytes, between two
+  barriers; a one-wave tile needs only the barrier between the stores and the
+  reads, and up to 32 groups fit. C can differ from the unsplit kernel's in
+  the last bit, because S partial fp32 sums are added where one accumulator
+  ran through K.
+
+The traits it reads are `group_m`, `k_stagger` / `k_stagger_step`,
+`lds_swizzle`, `row_strides`, `split_k` and `waves_per_eu`; every other
+non-default trait is rejected. Keep `lds_swizzle` on: without it the B fragment
+reads of a tile that keeps B in LDS conflict
+in LDS and the kernel is much slower. The swizzle keys a B row on the
+128-byte window it falls in (`wmma_lds_swizzle_row_shift`), so a tile whose
+B rows are shorter than 128 bytes still spreads its reads; the gfx1201 compv4
+swizzle uses the same key. The validator
+rejects a tile whose accumulators, fragments and pending B vectors do not fit
+the register file; such tiles build but spill inside the K loop.
+
+The launch contract is `K % 16 == 0`, `lda >= K` and `ldb >= K` (exactly K
+without `row_strides`), and every byte span below 2 GiB with M and N rounded
+up to whole tiles; `direct_a_launch_supported(spec, M, N, K, lda, ldb)` checks
+it and dispatch applies it.
+
+Row strides and the memory system. One A fragment load touches 16 rows. When
+the rows are 16 KiB apart (16-bit elements at a stride that is a multiple of
+8192) they alias in the caches and the kernel is slow, whatever the tile. A
+caller that owns the allocation avoids that with a padded stride and
+`row_strides`; B's stride matters as much as A's. `k_stagger` starts the
+workgroups that share rows at different K tiles. Keep the step at one tile:
+a longer step spreads them further than the caches keep the shared rows, and
+on large outputs with a long K the kernel then falls far behind on some row
+strides.
+
+
 
 LDS allocations are part of the algorithm. They control:
 

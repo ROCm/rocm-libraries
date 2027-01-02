@@ -92,6 +92,214 @@
           "sha256": "fa4af7d07cbcc2d1a9c972c92e0419736f47f84c73e85a53a44f9872446312a7",
           "status": "ok"
         },
+        "gemm/gfx1201/t128x128x32_compv4": {
+          "arch": "gfx1201",
+          "bytes": 225878,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "90e2e158fd09ae4147946878c6100816011c8d428e4661ce641fe0677ce553eb",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz": {
+          "arch": "gfx1201",
+          "bytes": 235456,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "3f8c2e16a495ed04993da8a77640bfb9406bfe7eb55b368d42973c7d48f43b8c",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_addr_auto": {
+          "arch": "gfx1201",
+          "bytes": 289884,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_compv4_swz_addr_auto_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_addr_auto",
+          "sha256": "63d7b6be40c764006389eb34fe496e882490a556cd3f9023be0df81f2b1ba00e",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_addr_global64": {
+          "arch": "gfx1201",
+          "bytes": 158421,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_compv4_swz_addr_global64_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_addr_global64",
+          "sha256": "7c703fcf7d7733a925e07f811277424938daabfe6dfa5e9bfd542d4b4a466c34",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_gm4": {
+          "arch": "gfx1201",
+          "bytes": 122195,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_gm4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_gm4",
+          "sha256": "0bfa59f98ea22bd1e8f0f04b442af77b09329221ff8f9f56cb9b05da7ccadd7c",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_kst8x4": {
+          "arch": "gfx1201",
+          "bytes": 122617,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_kst8x4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_kst8x4",
+          "sha256": "dbf67396eb96c3361de120adfc02342d5725dfb76e4abd02ab7c2d142b893443",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_lsam": {
+          "arch": "gfx1201",
+          "bytes": 121815,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_lsam_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam",
+          "sha256": "c36fecedd4060652c30035a0a30fe863292739df8a752b51e4364c4fca4c4d25",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_lsam_gm4_kst8x4": {
+          "arch": "gfx1201",
+          "bytes": 123960,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_lsam_gm4_kst8x4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4",
+          "sha256": "52a8bb1b710718d7bd33bce1d52f4cb1f5af4890e0ec86ae20311d4a388bb5a8",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 197386,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_direct_a_kst8x1_fp16_t128x128x32_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "825e78739ac29d3b55439e3247b1f442c50d23f52af0e3be21b2e5535448a23e",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x64_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 98937,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x64_compv4_swz_db1wg_fp16_t128x128x64_w2x4x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "245ebedda41ae935313316c0d1af2169efb72e7e0e800567641d7e4e08440a5e",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x256x32_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 119693,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x256x32_compv4_swz_db1wg_fp16_t128x256x32_w2x4x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "e3ea0042468b190efb18d65d4212cb9d578c3cb8a5cd737025e256da13bdc2c0",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x48x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 119090,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x48x64_direct_a_kst8x1_fp16_t128x48x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "0c66ce93b061c66564ef787e4c443e3a182f05772195f7cc75cd66ce06373f0d",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_bf16": {
+          "arch": "gfx1201",
+          "bytes": 171672,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_bf16_bf16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "30608deba34fd83998c6ba409a037c4afe7521ca5616b2f55e2497b25b08cbef",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_bf16_cfp32": {
+          "arch": "gfx1201",
+          "bytes": 172176,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_bf16_cfp32_bf16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4_cfp32",
+          "sha256": "2d5c5771faab6f6ce1143d37b2f4d269ebce4f05266b92d63b42a8f2a04c838f",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 150449,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_fp16_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "813f6ef28a44d5a71c22a51fe6f657ff0c36ca2e3665a14b0c1f77725900a573",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 150652,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_kst8x1_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "9a32b2328685a8b6ee4d993a46f82e84e43aff833007520952168663c266dd94",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 151463,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_kst8x1_ld_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "e4b8834174bcc05349d64c0cb53acd5be32a3903badd45f3da472e2bff4d7aad",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x96x64_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 211987,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x96x64_direct_a_fp16_fp16_t128x96x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "d0a49d0ea41c8bf8d262d759b211ad0465ee973be59e37040d2c3834be6af97f",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x96x64_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 213402,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x96x64_direct_a_kst8x1_ld_fp16_t128x96x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "cae8516d54b507c84b8f7148af7ae596741735d0dca199a7fa4ffd55ab914879",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t16x16x128_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 49116,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t16x16x128_direct_a_kst8x1_ld_fp16_t16x16x128_w1x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "654eaa5d6e974d0babac96760bfc564d3816162f15fb3a86f049a108e1ac6512",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t16x16x128_direct_a_spk4_ld": {
+          "arch": "gfx1201",
+          "bytes": 59796,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t16x16x128_direct_a_spk4_ld_fp16_t16x16x128_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1_ld",
+          "sha256": "c6bca31d94a6fffc1901d4040db8dcad5034b1b6bd72057090ba1793451bfb39",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t192x48x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 153103,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t192x48x64_direct_a_kst8x1_fp16_t192x48x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "d347a190fe2f2ee3fce9259be372af48051f3c0b730c22411fe26fd0ccd6bdd7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t256x128x32_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 120196,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t256x128x32_compv4_swz_db1wg_fp16_t256x128x32_w4x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "459e4663335d27e4bf6732f9e9585edd1f4342be4de1045b5d64ee2bc7711d7d",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 114791,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_kst8x1_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "03f47d4d568370f998c945939caf7f2c14dc081e6697dc60c3f1ea5418cc4b92",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_spk2": {
+          "arch": "gfx1201",
+          "bytes": 129725,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_spk2_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_spk2_gm4_kst8x1",
+          "sha256": "3bb9f3de684ef5e37c5f6b664eacf95b325ead1707878b0453980d2bbae70197",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 137737,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_spk4_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "6f5ae10fef98f158a695a1b8ab78f1b62ebbc4d57a39a22cf5ab1de4d498210c",
+          "status": "ok"
+        },
         "gemm/gfx1201/t32x32x16": {
           "arch": "gfx1201",
           "bytes": 16723,
@@ -100,12 +308,60 @@
           "sha256": "059cb8f47dc1f122fed3f2606dfde59fa1f99801eb20d75e5bad24b432752cd1",
           "status": "ok"
         },
+        "gemm/gfx1201/t32x32x64_direct_a_spk2": {
+          "arch": "gfx1201",
+          "bytes": 91278,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x64_direct_a_spk2_fp16_t32x32x64_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk2_gm4_kst8x1",
+          "sha256": "34b08f14da2a65ba68fc9d85e9bf2ee925bb33d5256ea5c3726c2d80f7d8a01a",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x64_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 107041,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x64_direct_a_spk4_fp16_t32x32x64_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "d5cf354e7cad5b6736f989acded15c158d7e789b13a9feca67b2e21d1f8f20e2",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t48x48x32_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 172990,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t48x48x32_direct_a_spk4_fp16_t48x48x32_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "381d43864a0069f76204d06e511ca76c64c7f5fd21c4c91f63443de264b0c366",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x16x256_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 117256,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x16x256_direct_a_kst8x1_fp16_t64x16x256_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "4fe907b03a7e19810ad387cace49994418e11661b09d41bd507684f2fc82253b",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x32x128_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 103942,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x32x128_direct_a_kst8x1_ld_fp16_t64x32x128_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm16_kst8x1_ld",
+          "sha256": "f8b0279e062e9f3056e8e835ff3e99ba43ebf62d8c2323a733eddf371ab042da",
+          "status": "ok"
+        },
         "gemm/gfx1201/t64x32x16": {
           "arch": "gfx1201",
           "bytes": 48802,
           "family": "gemm",
           "kernel_name": "irhash_gemm_1201_b_fp16_t64x32x16_w2x1x1_wt16x16x16_mem_intrawave_default_pad",
           "sha256": "b1b73ffd2e8f236a150c10784fc620babed4c93ac49e8e5ffc0dd2f3a1d32df5",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x32x16_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 48459,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x32x16_direct_a_fp16_fp16_t64x32x16_w2x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "7f9d4a126b85bf9a2c53efe82909bd7779efe034930f8e988cc7ff4f69468acc",
           "status": "ok"
         },
         "gemm/gfx1250/t32x32x32": {
@@ -330,6 +586,214 @@
           "sha256": "4cb83449506e58571690b89ab34c03541188ce66c70149b2deb5d0ecc90f27ce",
           "status": "ok"
         },
+        "gemm/gfx1201/t128x128x32_compv4": {
+          "arch": "gfx1201",
+          "bytes": 225885,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "5d90188efb2464c00320600e9d2f39486e7e8cb020b2c88253231bfaed545a70",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz": {
+          "arch": "gfx1201",
+          "bytes": 235463,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "b59287673d6809cda1551cfea14b7c525868811a49b9872537432550c5e58a7d",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_addr_auto": {
+          "arch": "gfx1201",
+          "bytes": 290023,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_compv4_swz_addr_auto_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_addr_auto",
+          "sha256": "dbc79e8a90fea651552158ae6a78969e1e38eb1015c2a3394cba3984912ac25d",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_addr_global64": {
+          "arch": "gfx1201",
+          "bytes": 158428,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_compv4_swz_addr_global64_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_addr_global64",
+          "sha256": "aa0ba339ff98784dc28f76ce902d16d5c319b2a88167f248e6be45c5c01bf058",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_gm4": {
+          "arch": "gfx1201",
+          "bytes": 122202,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_gm4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_gm4",
+          "sha256": "257ce2c309b86c0c85528ef30f51ffc0b74a5aab4cd0628e831a10d06a12d651",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_kst8x4": {
+          "arch": "gfx1201",
+          "bytes": 122624,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_kst8x4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_kst8x4",
+          "sha256": "9a7c008d908abd370790fa1f1f3a5723e6f88d8489ce38096d7a3c1879a2f656",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_lsam": {
+          "arch": "gfx1201",
+          "bytes": 121822,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_lsam_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam",
+          "sha256": "704b4723524bd57f360db9a33b3a324dcb35d19ad125fb577c37546ee1b02905",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_lsam_gm4_kst8x4": {
+          "arch": "gfx1201",
+          "bytes": 123967,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_lsam_gm4_kst8x4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4",
+          "sha256": "7df42190e75817d4b073187d5e40f33970c6cdec98bf33cf03e5fb30ff3b886a",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 197525,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_direct_a_kst8x1_fp16_t128x128x32_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "c376835cbfe5d9c0fe4010d379b1cf1d40cf6788b1794d0dcf2bf47bd4b3ead2",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x64_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 98944,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x64_compv4_swz_db1wg_fp16_t128x128x64_w2x4x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "e5c415d6382349c70c119be50c318569241f71057b7a686f27fcc24217bc3c12",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x256x32_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 119700,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x256x32_compv4_swz_db1wg_fp16_t128x256x32_w2x4x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "9d9eaaf9ae5c53cbfee640c717f2f90e9fcdc2ef0b0c0a4b196847045c1f3c60",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x48x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 119229,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x48x64_direct_a_kst8x1_fp16_t128x48x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "3ccfe64af7e23c68ec9184d7f5a53f41db4356826b4ecad6bffb45eb15fafbcd",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_bf16": {
+          "arch": "gfx1201",
+          "bytes": 171811,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_bf16_bf16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "583f57c4b839fc443c736c4caaaccf9910bd0641a1a3feaa3820d6fc3dc8b81a",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_bf16_cfp32": {
+          "arch": "gfx1201",
+          "bytes": 172315,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_bf16_cfp32_bf16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4_cfp32",
+          "sha256": "03c642870af3126cc54aecc54508cb0d6f3131c0a491a3cd7730684d1a419756",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 150588,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_fp16_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "2f1e4df66faa6f2874cd0217e30eddda3d2ed369115211736973ea1b86572bcc",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 150791,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_kst8x1_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "800599592f25efe6e893a60c9a8f9589e87cdc4be219d5cc75daa9474ebc1552",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 151602,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_kst8x1_ld_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "77653d728edcbecbfda8640a18cfe745ec73d4cbe5ccf6901e1e0f87d1bf337c",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x96x64_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 212126,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x96x64_direct_a_fp16_fp16_t128x96x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "40f4be8a7f6e54d2c97403a02bb68c5e8684166bbdc068971aac75b21f6388c4",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x96x64_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 213541,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x96x64_direct_a_kst8x1_ld_fp16_t128x96x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "bc59cf07f23e5fb311278b41541652c1dd54d9c60faa70bcc1d5a5f439ffc056",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t16x16x128_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 49249,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t16x16x128_direct_a_kst8x1_ld_fp16_t16x16x128_w1x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "076f83c330d5393885174ef1747e8de68dab60fe87855e6a1686ad44984765fe",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t16x16x128_direct_a_spk4_ld": {
+          "arch": "gfx1201",
+          "bytes": 59935,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t16x16x128_direct_a_spk4_ld_fp16_t16x16x128_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1_ld",
+          "sha256": "1ed54a96d019ca7251c63dc3ce5c5a05c0738c1005a87abe5730c608bd4629d3",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t192x48x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 153242,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t192x48x64_direct_a_kst8x1_fp16_t192x48x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "3ebd1e97d86e8c097e21e6cf31eafe7f21f3184de68c089992b0e99f555a229b",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t256x128x32_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 120203,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t256x128x32_compv4_swz_db1wg_fp16_t256x128x32_w4x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "eb8b94ccae8c37980b3151073e6fee6906b70394929da924bbbf70a5630579b7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 114930,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_kst8x1_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "7db6991e1b1a484bea1e4b426085c40afd94d3c1b2a2ce6d581fa5251fa49a2b",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_spk2": {
+          "arch": "gfx1201",
+          "bytes": 129864,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_spk2_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_spk2_gm4_kst8x1",
+          "sha256": "b21471b3a9b12f4a173b8ca091194383981733fb8e05770e979abce6eb795dd7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 137876,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_spk4_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "520a0c8678c0e69cbe4c57d605fe69e45b873d48c12e19fc9f7f5142160faab1",
+          "status": "ok"
+        },
         "gemm/gfx1201/t32x32x16": {
           "arch": "gfx1201",
           "bytes": 16730,
@@ -338,12 +802,60 @@
           "sha256": "58ee3d73509908ee54a8a5f6ea559ac9a9787625d8746191b82231507bae3466",
           "status": "ok"
         },
+        "gemm/gfx1201/t32x32x64_direct_a_spk2": {
+          "arch": "gfx1201",
+          "bytes": 91417,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x64_direct_a_spk2_fp16_t32x32x64_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk2_gm4_kst8x1",
+          "sha256": "0dbf8856207c508762b6de03ffa465f8c26a08ae07d01f5b2fc798c6199bae9b",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x64_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 107180,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x64_direct_a_spk4_fp16_t32x32x64_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "3a3e89d8244ba06fc17b325964b38106f5bacc976826e82bc4ca885e6ba159b7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t48x48x32_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 173129,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t48x48x32_direct_a_spk4_fp16_t48x48x32_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "cca6ee9e3f372a90d32800e66169b3b307ffd2729e44a3a1581f0c5d671a4c6b",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x16x256_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 117395,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x16x256_direct_a_kst8x1_fp16_t64x16x256_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "e56e8e56db8d801d5de2bed32cf79c739dfa2401edf36259ab1dc3d6e61f9569",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x32x128_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 104081,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x32x128_direct_a_kst8x1_ld_fp16_t64x32x128_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm16_kst8x1_ld",
+          "sha256": "94840d95923cff91733357f10eef670a7f7543344164e174dd5d3efef678e440",
+          "status": "ok"
+        },
         "gemm/gfx1201/t64x32x16": {
           "arch": "gfx1201",
           "bytes": 48809,
           "family": "gemm",
           "kernel_name": "irhash_gemm_1201_b_fp16_t64x32x16_w2x1x1_wt16x16x16_mem_intrawave_default_pad",
           "sha256": "07357b1163eab3ccca1763ffa57b86e5a5c7626b870160623086525d937ccb89",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x32x16_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 48592,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x32x16_direct_a_fp16_fp16_t64x32x16_w2x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "66feaa3b80b2d0a488bc723a7b6f7615f9e20961ebe509832bf961a2916a4aae",
           "status": "ok"
         },
         "gemm/gfx1250/t32x32x32": {
@@ -568,6 +1080,214 @@
           "sha256": "363d29ae9c620d7ddc26b0902e602651cc16149c3adb52faadfbabb0da9f6d78",
           "status": "ok"
         },
+        "gemm/gfx1201/t128x128x32_compv4": {
+          "arch": "gfx1201",
+          "bytes": 225949,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "32ff6d4cd9cd1e2bd1d26f43691f6342261858115b46d66621d8042a9841d7e7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz": {
+          "arch": "gfx1201",
+          "bytes": 235527,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "c4dc8a8d54b7ae30869466a77ccfcdda41ef99f2defd0fba21e24a96aa497110",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_addr_auto": {
+          "arch": "gfx1201",
+          "bytes": 290087,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_compv4_swz_addr_auto_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_addr_auto",
+          "sha256": "2997798a41c867fc2d50ac4c7e6200474b3c421d011796f34bb4d8b3ccb33a5f",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_addr_global64": {
+          "arch": "gfx1201",
+          "bytes": 158492,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_compv4_swz_addr_global64_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_addr_global64",
+          "sha256": "8346d5de1cb131ad544bfe15ba0f68b3694ef756a937122a400815a14a1b9c6f",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_gm4": {
+          "arch": "gfx1201",
+          "bytes": 122266,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_gm4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_gm4",
+          "sha256": "8d4856854e61c79975bc515943ea15a1198bce421251a3a8e46b347ddd88a182",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_kst8x4": {
+          "arch": "gfx1201",
+          "bytes": 122688,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_kst8x4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_kst8x4",
+          "sha256": "87e2a7a7e622fb92b3f0592d42f2666d617d30f24984f1f6a653c9e816797db3",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_lsam": {
+          "arch": "gfx1201",
+          "bytes": 121886,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_lsam_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam",
+          "sha256": "2557306dcb66f4d774d15e2e314046483cb66f861709f3da70726dbdb295c4ea",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_lsam_gm4_kst8x4": {
+          "arch": "gfx1201",
+          "bytes": 124031,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_lsam_gm4_kst8x4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4",
+          "sha256": "1d99fca996458f922a8f846696c81f93f0f5996b5acf14b92262f9aaac23acaf",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 197589,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_direct_a_kst8x1_fp16_t128x128x32_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "50c6e3b5aebebc1ba6afe9345468546d6c0d67951774f08d8337925fc35cef09",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x64_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 99008,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x64_compv4_swz_db1wg_fp16_t128x128x64_w2x4x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "efe7b61ca2ac1cba00a1e8b6f842f7d2ee8057df673e60b3e095606739f59f48",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x256x32_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 119764,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x256x32_compv4_swz_db1wg_fp16_t128x256x32_w2x4x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "ae8333be6fb7628f4c83ff38c07caf2cf41756401bd685859b92a172c4efc606",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x48x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 119293,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x48x64_direct_a_kst8x1_fp16_t128x48x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "0598b3395cf834cc3679bc71f655c76f742ac6cbf572db76fbbaf0b0d5abf4ee",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_bf16": {
+          "arch": "gfx1201",
+          "bytes": 171875,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_bf16_bf16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "0331b57ae668ac0d1d475c012974bbeb66972c037e0c27d2af4a118b5cd70dc6",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_bf16_cfp32": {
+          "arch": "gfx1201",
+          "bytes": 172379,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_bf16_cfp32_bf16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4_cfp32",
+          "sha256": "69f1c5704b9e6e69945143d6aeb4415007d04866c8df9ff6fdb1ada364655311",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 150652,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_fp16_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "4b95ded59adfef0e34a23a0cfe89d4c1ebf9e01fb9980fdfaf282f7f88523f0a",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 150855,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_kst8x1_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "fa959b18f49d36bcb2a7a92a4eaa0cf79495d4561aa6fb9c017c6b69b23c5048",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 151666,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_kst8x1_ld_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "7800085917b0d910fe0638281916a3373cabe0a05cfaca92326dfe3baeadf94e",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x96x64_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 212190,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x96x64_direct_a_fp16_fp16_t128x96x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "b8442adf1a1f15b003f6bcab8b0887326136a88db73775aca1c7aa452ac73e2a",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x96x64_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 213605,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x96x64_direct_a_kst8x1_ld_fp16_t128x96x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "c0847ec407e9115b144293c0a009b265b535fb90480c1f29ec987d196bf18cd5",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t16x16x128_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 49313,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t16x16x128_direct_a_kst8x1_ld_fp16_t16x16x128_w1x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "0c1b79a6ddda0d4cb8adb7e4813e966e1ab5856b2aab0482d1aee5bcba3e9899",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t16x16x128_direct_a_spk4_ld": {
+          "arch": "gfx1201",
+          "bytes": 59999,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t16x16x128_direct_a_spk4_ld_fp16_t16x16x128_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1_ld",
+          "sha256": "5515c2cfbd6a677d3563e36b550c4c52cb6c8500bb97c6cb1e8554863b843fe7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t192x48x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 153306,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t192x48x64_direct_a_kst8x1_fp16_t192x48x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "0eff30e910eb2ab1ce8d7648bbfc6a8925a00a0fde16d8a716890ff028ee295c",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t256x128x32_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 120267,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t256x128x32_compv4_swz_db1wg_fp16_t256x128x32_w4x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "9c9ce0509bdb41e2a9837a0c07291fee8837f8ca47db124a42037fc2b089ccf0",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 114994,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_kst8x1_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "dc56d266eec67c5910173efa33d8da967074bb9046acbaa700004a38b55cd81b",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_spk2": {
+          "arch": "gfx1201",
+          "bytes": 129928,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_spk2_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_spk2_gm4_kst8x1",
+          "sha256": "0af02ef8805e97ed30424494c5bee0545d5d80f07f206160dda20bd4000cc3cf",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 137940,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_spk4_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "c6cbca3c9f2567a6a86e5e31cb94ded232735a924e7f267a7df11099ff391147",
+          "status": "ok"
+        },
         "gemm/gfx1201/t32x32x16": {
           "arch": "gfx1201",
           "bytes": 16794,
@@ -576,12 +1296,60 @@
           "sha256": "8abf35ac41e0021a3363c4aba9b2645aa532ba018c5dbb23336c13485d863c5d",
           "status": "ok"
         },
+        "gemm/gfx1201/t32x32x64_direct_a_spk2": {
+          "arch": "gfx1201",
+          "bytes": 91481,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x64_direct_a_spk2_fp16_t32x32x64_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk2_gm4_kst8x1",
+          "sha256": "13d352a31952ec7bab7a2d6d7a84806c735041c6b327f26a6a8fdfb9fd2cca58",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x64_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 107244,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x64_direct_a_spk4_fp16_t32x32x64_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "0cf4fcc866fa5b993128a63cff48d7a21b99984f6c3d520f75b69c439962fc43",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t48x48x32_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 173193,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t48x48x32_direct_a_spk4_fp16_t48x48x32_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "547ed80023ce342745d02a6b80710477b249f7f829fae1e64af6ca55b9f84def",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x16x256_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 117459,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x16x256_direct_a_kst8x1_fp16_t64x16x256_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "8dc0938cabdcedebadb8f722cbf4b487efbcc477def93b2b86a4017a6c3171ce",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x32x128_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 104145,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x32x128_direct_a_kst8x1_ld_fp16_t64x32x128_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm16_kst8x1_ld",
+          "sha256": "d7441ad285e9215f6639750f58973a70d61f6b99542c9f383742f4aa3c1259c6",
+          "status": "ok"
+        },
         "gemm/gfx1201/t64x32x16": {
           "arch": "gfx1201",
           "bytes": 48873,
           "family": "gemm",
           "kernel_name": "irhash_gemm_1201_b_fp16_t64x32x16_w2x1x1_wt16x16x16_mem_intrawave_default_pad",
           "sha256": "f8a4bc360946eddebf2fb6dd91be8d8b7284a9055f4b8a7b25ed3f87895a810a",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x32x16_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 48656,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x32x16_direct_a_fp16_fp16_t64x32x16_w2x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "7b78a5165750d4c49f8e242aeab4820fa4f4e2982b8fd2323d71a543a9addb49",
           "status": "ok"
         },
         "gemm/gfx1250/mxfp8/wmma_scale/bf8e5m2": {
@@ -837,6 +1605,214 @@
           "sha256": "270a205e49a604a75622c619050bbe50d5722b14addae669992c393c4c61d430",
           "status": "ok"
         },
+        "gemm/gfx1201/t128x128x32_compv4": {
+          "arch": "gfx1201",
+          "bytes": 225949,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "32ff6d4cd9cd1e2bd1d26f43691f6342261858115b46d66621d8042a9841d7e7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz": {
+          "arch": "gfx1201",
+          "bytes": 235527,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "c4dc8a8d54b7ae30869466a77ccfcdda41ef99f2defd0fba21e24a96aa497110",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_addr_auto": {
+          "arch": "gfx1201",
+          "bytes": 290087,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_compv4_swz_addr_auto_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_addr_auto",
+          "sha256": "2997798a41c867fc2d50ac4c7e6200474b3c421d011796f34bb4d8b3ccb33a5f",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_addr_global64": {
+          "arch": "gfx1201",
+          "bytes": 158492,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_compv4_swz_addr_global64_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_addr_global64",
+          "sha256": "8346d5de1cb131ad544bfe15ba0f68b3694ef756a937122a400815a14a1b9c6f",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_gm4": {
+          "arch": "gfx1201",
+          "bytes": 122266,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_gm4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_gm4",
+          "sha256": "8d4856854e61c79975bc515943ea15a1198bce421251a3a8e46b347ddd88a182",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_kst8x4": {
+          "arch": "gfx1201",
+          "bytes": 122688,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_kst8x4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_kst8x4",
+          "sha256": "87e2a7a7e622fb92b3f0592d42f2666d617d30f24984f1f6a653c9e816797db3",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_lsam": {
+          "arch": "gfx1201",
+          "bytes": 121886,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_lsam_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam",
+          "sha256": "2557306dcb66f4d774d15e2e314046483cb66f861709f3da70726dbdb295c4ea",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz_lsam_gm4_kst8x4": {
+          "arch": "gfx1201",
+          "bytes": 124031,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_lsam_gm4_kst8x4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4",
+          "sha256": "1d99fca996458f922a8f846696c81f93f0f5996b5acf14b92262f9aaac23acaf",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 197589,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x32_direct_a_kst8x1_fp16_t128x128x32_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "50c6e3b5aebebc1ba6afe9345468546d6c0d67951774f08d8337925fc35cef09",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x64_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 99008,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x128x64_compv4_swz_db1wg_fp16_t128x128x64_w2x4x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "efe7b61ca2ac1cba00a1e8b6f842f7d2ee8057df673e60b3e095606739f59f48",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x256x32_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 119764,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x256x32_compv4_swz_db1wg_fp16_t128x256x32_w2x4x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "ae8333be6fb7628f4c83ff38c07caf2cf41756401bd685859b92a172c4efc606",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x48x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 119293,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x48x64_direct_a_kst8x1_fp16_t128x48x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "0598b3395cf834cc3679bc71f655c76f742ac6cbf572db76fbbaf0b0d5abf4ee",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_bf16": {
+          "arch": "gfx1201",
+          "bytes": 171875,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_bf16_bf16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "0331b57ae668ac0d1d475c012974bbeb66972c037e0c27d2af4a118b5cd70dc6",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_bf16_cfp32": {
+          "arch": "gfx1201",
+          "bytes": 172379,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_bf16_cfp32_bf16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4_cfp32",
+          "sha256": "69f1c5704b9e6e69945143d6aeb4415007d04866c8df9ff6fdb1ada364655311",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 150652,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_fp16_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "4b95ded59adfef0e34a23a0cfe89d4c1ebf9e01fb9980fdfaf282f7f88523f0a",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 150855,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_kst8x1_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "fa959b18f49d36bcb2a7a92a4eaa0cf79495d4561aa6fb9c017c6b69b23c5048",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x64x64_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 151666,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x64x64_direct_a_kst8x1_ld_fp16_t128x64x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "7800085917b0d910fe0638281916a3373cabe0a05cfaca92326dfe3baeadf94e",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x96x64_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 212190,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x96x64_direct_a_fp16_fp16_t128x96x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "b8442adf1a1f15b003f6bcab8b0887326136a88db73775aca1c7aa452ac73e2a",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x96x64_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 213605,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t128x96x64_direct_a_kst8x1_ld_fp16_t128x96x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "c0847ec407e9115b144293c0a009b265b535fb90480c1f29ec987d196bf18cd5",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t16x16x128_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 49313,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t16x16x128_direct_a_kst8x1_ld_fp16_t16x16x128_w1x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1_ld",
+          "sha256": "0c1b79a6ddda0d4cb8adb7e4813e966e1ab5856b2aab0482d1aee5bcba3e9899",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t16x16x128_direct_a_spk4_ld": {
+          "arch": "gfx1201",
+          "bytes": 59999,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t16x16x128_direct_a_spk4_ld_fp16_t16x16x128_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1_ld",
+          "sha256": "5515c2cfbd6a677d3563e36b550c4c52cb6c8500bb97c6cb1e8554863b843fe7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t192x48x64_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 153306,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t192x48x64_direct_a_kst8x1_fp16_t192x48x64_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "0eff30e910eb2ab1ce8d7648bbfc6a8925a00a0fde16d8a716890ff028ee295c",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t256x128x32_compv4_swz_db1wg": {
+          "arch": "gfx1201",
+          "bytes": 120267,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t256x128x32_compv4_swz_db1wg_fp16_t256x128x32_w4x2x1_wt16x16x16_compv4_intrawave_default_lsam_gm4_kst8x4_db1wg",
+          "sha256": "9c9ce0509bdb41e2a9837a0c07291fee8837f8ca47db124a42037fc2b089ccf0",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 114994,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_kst8x1_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x1",
+          "sha256": "dc56d266eec67c5910173efa33d8da967074bb9046acbaa700004a38b55cd81b",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_spk2": {
+          "arch": "gfx1201",
+          "bytes": 129928,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_spk2_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_spk2_gm4_kst8x1",
+          "sha256": "0af02ef8805e97ed30424494c5bee0545d5d80f07f206160dda20bd4000cc3cf",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x128_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 137940,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x128_direct_a_spk4_fp16_t32x32x128_w2x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "c6cbca3c9f2567a6a86e5e31cb94ded232735a924e7f267a7df11099ff391147",
+          "status": "ok"
+        },
         "gemm/gfx1201/t32x32x16": {
           "arch": "gfx1201",
           "bytes": 16784,
@@ -845,12 +1821,60 @@
           "sha256": "3c24c038816801c8681de388e5c5a6e2da9c28416f1d4f73815d5644c885cc9f",
           "status": "ok"
         },
+        "gemm/gfx1201/t32x32x64_direct_a_spk2": {
+          "arch": "gfx1201",
+          "bytes": 91481,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x64_direct_a_spk2_fp16_t32x32x64_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk2_gm4_kst8x1",
+          "sha256": "13d352a31952ec7bab7a2d6d7a84806c735041c6b327f26a6a8fdfb9fd2cca58",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t32x32x64_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 107244,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t32x32x64_direct_a_spk4_fp16_t32x32x64_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "0cf4fcc866fa5b993128a63cff48d7a21b99984f6c3d520f75b69c439962fc43",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t48x48x32_direct_a_spk4": {
+          "arch": "gfx1201",
+          "bytes": 173193,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t48x48x32_direct_a_spk4_fp16_t48x48x32_w1x1x1_wt16x16x16_direct_a_intrawave_default_spk4_gm4_kst8x1",
+          "sha256": "547ed80023ce342745d02a6b80710477b249f7f829fae1e64af6ca55b9f84def",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x16x256_direct_a_kst8x1": {
+          "arch": "gfx1201",
+          "bytes": 117459,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x16x256_direct_a_kst8x1_fp16_t64x16x256_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm8_kst8x1",
+          "sha256": "8dc0938cabdcedebadb8f722cbf4b487efbcc477def93b2b86a4017a6c3171ce",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x32x128_direct_a_kst8x1_ld": {
+          "arch": "gfx1201",
+          "bytes": 104145,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x32x128_direct_a_kst8x1_ld_fp16_t64x32x128_w4x1x1_wt16x16x16_direct_a_intrawave_default_gm16_kst8x1_ld",
+          "sha256": "d7441ad285e9215f6639750f58973a70d61f6b99542c9f383742f4aa3c1259c6",
+          "status": "ok"
+        },
         "gemm/gfx1201/t64x32x16": {
           "arch": "gfx1201",
           "bytes": 48863,
           "family": "gemm",
           "kernel_name": "irhash_gemm_1201_b_fp16_t64x32x16_w2x1x1_wt16x16x16_mem_intrawave_default_pad",
           "sha256": "bff94a66d8f151e7bb5c551ebf2341feeaee84e14a53522be316ee19e2c0726a",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t64x32x16_direct_a_fp16": {
+          "arch": "gfx1201",
+          "bytes": 48656,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_t64x32x16_direct_a_fp16_fp16_t64x32x16_w2x1x1_wt16x16x16_direct_a_intrawave_default_gm4_kst8x4",
+          "sha256": "7b78a5165750d4c49f8e242aeab4820fa4f4e2982b8fd2323d71a543a9addb49",
           "status": "ok"
         },
         "gemm/gfx1250/mxfp8/wmma_scale/bf8e5m2": {

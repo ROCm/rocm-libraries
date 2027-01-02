@@ -333,14 +333,16 @@ class TestGemmTdmTraitsCppEngine(unittest.TestCase):
 
     def test_both_engines_agree_on_target_scope(self):
         """The cshuffle LDS budget (summed on gfx942; aliased on gfx950 unless
-        cshuffle_no_alias or persistent) and the lds_swizzle reject on RDNA
-        WMMA: both engines agree, verdict and reason."""
+        cshuffle_no_alias or persistent), the lds_swizzle reject on the
+        unverified RDNA WMMA targets, and the gfx1201 admission of lds_swizzle
+        and the compv4 double buffer: both engines agree, verdict and reason."""
         import rocke_engine
 
         from test_gemm_validity_gaps import (
             CDNA_CSHUFFLE,
             GFX950_CSHUFFLE,
             RDNA_WMMA,
+            RDNA_WMMA_COMPV4,
             _geometry_spec,
         )
 
@@ -369,6 +371,17 @@ class TestGemmTdmTraitsCppEngine(unittest.TestCase):
                 "gfx1151 lds_swizzle",
                 _geometry_spec(RDNA_WMMA, lds_swizzle=True),
                 "gfx1151",
+            ),
+            (
+                "gfx1201 lds_swizzle",
+                _geometry_spec(RDNA_WMMA, lds_swizzle=True),
+                "gfx1201",
+            ),
+            ("gfx1201 compv4", _geometry_spec(RDNA_WMMA_COMPV4), "gfx1201"),
+            (
+                "gfx1201 compv4 lds_swizzle",
+                _geometry_spec(RDNA_WMMA_COMPV4, lds_swizzle=True),
+                "gfx1201",
             ),
         ):
             with self.subTest(label):

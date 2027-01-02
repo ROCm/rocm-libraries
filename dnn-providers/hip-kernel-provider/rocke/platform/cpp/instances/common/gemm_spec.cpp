@@ -214,6 +214,13 @@ rocke_gemm_universal_spec_t rocke_gemm_universal_spec_default(void)
     s.trait.split_barrier = false;
     s.trait.tdm_alternate_issuers = false;
     s.trait.tdm_early_refill = false;
+    s.trait.lds_store_after_mma = false;
+    s.trait.group_m = 0;
+    s.trait.k_stagger = 0;
+    s.trait.k_stagger_step = 1;
+    s.trait.lds_db_allow_1wg = false;
+    s.trait.global_addressing = "legacy";
+    s.trait.row_strides = false;
 
     /* DataSpec defaults. */
     s.data.dtype_a = "fp16"; /* default "fp16" */
@@ -258,7 +265,13 @@ void rocke_gemm_universal_spec_finalize(rocke_gemm_universal_spec_t* spec)
  *                 f"spk{split_k}": split_k > 1, "noalc": cshuffle_no_alias,
  *                 f"abeb{ab_load_elem_bytes}": set, f"tdm{tdm_depth}": tdm,
  *                 "spb": split_barrier, "alti": tdm_alternate_issuers,
- *                 "erf": tdm_early_refill})
+ *                 "erf": tdm_early_refill, "lsam": lds_store_after_mma,
+ *                 f"gm{group_m}": group_m > 0,
+ *                 f"kst{k_stagger}x{k_stagger_step}": k_stagger > 0,
+ *                 f"c{dtype_c}": dtype_c != dtype_a,
+ *                 "db1wg": lds_db_allow_1wg,
+ *                 f"addr_{global_addressing}": global_addressing != "legacy",
+ *                 "ld": row_strides})
  *
  *  Flag iteration order matters (CPython 3.7+ dict insertion order); we pass the
  *  same fixed order to rocke_kernel_name_join.
@@ -277,8 +290,11 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     char part_abeb[32];
     char part_tdm[32];
     char part_c[32];
-    const char* flag_names[15];
-    int flag_on[15];
+    char part_gm[32];
+    char part_kst[48];
+    char part_addressing[48];
+    const char* flag_names[21];
+    int flag_on[21];
     const rocke_gemm_tile_spec_t* t;
     const rocke_gemm_trait_spec_t* tr;
 
@@ -327,10 +343,22 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     flag_names[11] = "spb";
     flag_names[12] = "alti";
     flag_names[13] = "erf";
+    /* The WMMA K-loop placement / raster / stagger knobs, each named only
+     * when on. */
+    flag_names[14] = "lsam";
+    snprintf(part_gm, sizeof(part_gm), "gm%d", tr->group_m);
+    flag_names[15] = part_gm;
+    snprintf(part_kst, sizeof(part_kst), "kst%dx%d", tr->k_stagger, tr->k_stagger_step);
+    flag_names[16] = part_kst;
     /* Python flag key f"c{dtype_c}": the C dtype, named only when it differs
      * from A's (the fp8/bf8 path), so every other kernel keeps its name. */
     snprintf(part_c, sizeof(part_c), "c%s", spec->data.dtype_c ? spec->data.dtype_c : "");
-    flag_names[14] = part_c;
+    flag_names[17] = part_c;
+    flag_names[18] = "db1wg";
+    const char* addressing = tr->global_addressing ? tr->global_addressing : "legacy";
+    snprintf(part_addressing, sizeof(part_addressing), "addr_%s", addressing);
+    flag_names[19] = part_addressing;
+    flag_names[20] = "ld";
 
     flag_on[0] = (tr->pad_m || tr->pad_n || tr->pad_k) ? 1 : 0;
     flag_on[1] = tr->persistent ? 1 : 0;
@@ -346,13 +374,19 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     flag_on[11] = tr->split_barrier ? 1 : 0;
     flag_on[12] = tr->tdm_alternate_issuers ? 1 : 0;
     flag_on[13] = tr->tdm_early_refill ? 1 : 0;
-    flag_on[14] = (spec->data.dtype_c != NULL && spec->data.dtype_a != NULL
+    flag_on[14] = tr->lds_store_after_mma ? 1 : 0;
+    flag_on[15] = (tr->group_m > 0) ? 1 : 0;
+    flag_on[16] = (tr->k_stagger > 0) ? 1 : 0;
+    flag_on[17] = (spec->data.dtype_c != NULL && spec->data.dtype_a != NULL
                    && strcmp(spec->data.dtype_c, spec->data.dtype_a) != 0)
                       ? 1
                       : 0;
+    flag_on[18] = tr->lds_db_allow_1wg ? 1 : 0;
+    flag_on[19] = strcmp(addressing, "legacy") != 0;
+    flag_on[20] = tr->row_strides ? 1 : 0;
 
     return rocke_kernel_name_join(
-        spec->name, parts, 5, flag_names, flag_on, 15, out, out_cap, NULL);
+        spec->name, parts, 5, flag_names, flag_on, 21, out, out_cap, NULL);
 }
 
 /* ===================================================================== *
@@ -649,7 +683,7 @@ static void ck_gemm_ab_lds_plan(const rocke_gemm_universal_spec_t* spec,
     int ab_single;
     int lds_pad;
     long lds_cap;
-    bool db_fits_2wg;
+    bool db_fits;
     bool db;
 
     /* The LDS row is tile_k + lds_k_pad elements wide, not tile_k: the pad is
@@ -662,10 +696,11 @@ static void ck_gemm_ab_lds_plan(const rocke_gemm_universal_spec_t* spec,
     lds_pad = spec->trait.direct_to_lds ? 0 : spec->trait.lds_k_pad;
     ab_single = (t->tile_m + t->tile_n) * (t->tile_k + lds_pad) * rocke_gemm_elem_bytes(spec);
     lds_cap = (target != NULL) ? (long)target->lds_capacity_bytes : 0;
-    db_fits_2wg = ((long)(2 * ab_single) * 2) <= lds_cap;
+    const int resident_wgs = spec->trait.lds_db_allow_1wg ? 1 : 2;
+    db_fits = ((long)(2 * ab_single) * resident_wgs) <= lds_cap;
     db = (strcmp(spec->trait.pipeline, "compv4") == 0)
          && (strcmp(spec->trait.epilogue, "cshuffle") != 0) && (!spec->trait.direct_to_lds)
-         && db_fits_2wg;
+         && db_fits;
 
     if(out_ab_single != NULL)
     {
@@ -807,7 +842,165 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         return false;
     }
 
+    /* gemm_direct_a.py :: is_valid_direct_a_spec. The direct-A pipeline has its
+     * own emitter and its own gate; same order and reasons as the Python. */
+    if(spec->trait.pipeline != NULL && strcmp(spec->trait.pipeline, "direct_a") == 0)
+    {
+        const rocke_gemm_tile_spec_t* dt = &spec->tile;
+        const rocke_gemm_trait_spec_t* dtr = &spec->trait;
+        const rocke_gemm_data_spec_t* dd = &spec->data;
+        const bool ab_16 = strcmp(dd->dtype_a, "fp16") == 0 || strcmp(dd->dtype_a, "f16") == 0
+                           || strcmp(dd->dtype_a, "bf16") == 0;
+        const bool c_f32 = strcmp(dd->dtype_c, "fp32") == 0 || strcmp(dd->dtype_c, "f32") == 0;
+        if(strcmp(arch, "gfx1201") != 0 || spec->wave_size != 32)
+        {
+            CK_GEMM_REJECT("direct_a is a gfx1201 wave32 pipeline");
+        }
+        if(!ab_16 || strcmp(dd->dtype_b, dd->dtype_a) != 0)
+        {
+            CK_GEMM_REJECT("direct_a requires FP16 or BF16 A and B of the same type");
+        }
+        if(strcmp(dd->dtype_c, dd->dtype_a) != 0 && !c_f32)
+        {
+            CK_GEMM_REJECT("direct_a requires C in the A/B type or FP32");
+        }
+        if((strcmp(dd->dtype_acc, "fp32") != 0 && strcmp(dd->dtype_acc, "f32") != 0)
+           || strcmp(dd->layout, "RCR") != 0)
+        {
+            CK_GEMM_REJECT("direct_a requires an fp32 accumulator and the RCR layout");
+        }
+        if(strcmp(dtr->scheduler, "intrawave") != 0 || strcmp(dtr->epilogue, "default") != 0)
+        {
+            CK_GEMM_REJECT("direct_a requires the intrawave scheduler and default epilogue");
+        }
+        if(dt->warp_tile_m != 16 || dt->warp_tile_n != 16 || dt->warp_tile_k != 16
+           || dt->warp_k != 1)
+        {
+            CK_GEMM_REJECT("direct_a requires the 16x16x16 WMMA atom and warp_k=1");
+        }
+        if(dt->warp_n != 1)
+        {
+            CK_GEMM_REJECT("direct_a requires warp_n=1 (each wave owns its M rows)");
+        }
+        if(dt->tile_m <= 0 || dt->tile_n <= 0 || dt->tile_k <= 0 || dt->warp_m <= 0)
+        {
+            CK_GEMM_REJECT("tile dimensions must be positive");
+        }
+        if(dt->tile_m % (dt->warp_m * 16) != 0 || dt->tile_n % 16 != 0 || dt->tile_k % 16 != 0)
+        {
+            CK_GEMM_REJECT("tile must be whole 16x16x16 atoms per wave");
+        }
+        /* One split-K group: warp_m waves. */
+        const int group_threads = dt->warp_m * spec->wave_size;
+        if(dtr->split_k < 1 || spec->block_size != dtr->split_k * group_threads)
+        {
+            CK_GEMM_REJECT("block_size must be split_k groups of warp_m waves");
+        }
+        if(spec->block_size > rocke_archtarget_max_threads_per_block(target))
+        {
+            CK_GEMM_REJECT("the split-K groups exceed the workgroup size");
+        }
+        const bool direct_b = rocke_gemm_direct_a_direct_b(spec);
+        if(!direct_b && (dt->tile_n * dt->tile_k) % (8 * group_threads) != 0)
+        {
+            CK_GEMM_REJECT("the B tile must be whole 8-element vectors per thread");
+        }
+        if(spec->batched || dtr->persistent)
+        {
+            CK_GEMM_REJECT("direct_a does not support batching or persistence");
+        }
+        if(spec->_fused_epilogue != NULL)
+        {
+            CK_GEMM_REJECT("direct_a does not support a fused epilogue");
+        }
+        if(dtr->pad_m || dtr->pad_n || dtr->pad_k || dtr->chiplet_swizzle || dtr->preshuffle_b
+           || dtr->direct_to_lds || dtr->dtl_prefetch || dtr->tdm || dtr->active_tile_skip
+           || dtr->lds_store_after_mma || dtr->lds_db_allow_1wg || dtr->cshuffle_no_alias
+           || dtr->split_barrier || dtr->lds_k_pad != 0 || dtr->ab_load_elem_bytes_set
+           || (dtr->global_addressing != NULL && strcmp(dtr->global_addressing, "legacy") != 0))
+        {
+            CK_GEMM_REJECT("direct_a takes only group_m, k_stagger, lds_swizzle, row_strides, "
+                           "split_k and waves_per_eu; partial M/N tiles, the K tail and bounded "
+                           "addressing are built in");
+        }
+        if(dtr->group_m < 0 || dtr->k_stagger < 0 || dtr->k_stagger_step < 1)
+        {
+            CK_GEMM_REJECT("group_m and k_stagger must be nonnegative, k_stagger_step positive");
+        }
+        if(dtr->lds_swizzle && ((dt->tile_k / 8) & (dt->tile_k / 8 - 1)) != 0)
+        {
+            CK_GEMM_REJECT("lds_swizzle needs a power-of-two count of 8-element slots per row");
+        }
+        {
+            const rocke_mmaop_t* dop = ck_gemm_resolve_mma_op(spec, target);
+            int fa = 0, fb = 0, fc = 0;
+            if(dop != NULL)
+            {
+                rocke_gemm_atom_frag_lengths(dop, &fa, &fb, &fc);
+            }
+            if(dop == NULL || fa != 8 || fb != 8 || fc != 8)
+            {
+                CK_GEMM_REJECT("direct_a requires the gfx12 eight-element WMMA fragments");
+            }
+        }
+        {
+            /* The B tile of every group, unless B is read straight into
+             * registers, and the accumulators the groups after the first pass
+             * through LDS. */
+            const long exchange = (long)(dtr->split_k - 1) * dt->warp_m
+                                  * rocke_gemm_tile_mfmas_per_warp_m(dt)
+                                  * rocke_gemm_tile_mfmas_per_warp_n(dt) * spec->wave_size * 8 * 4;
+            const long b_tiles = direct_b ? 0 : (long)2 * dtr->split_k * dt->tile_n * dt->tile_k;
+            if(!rocke_archtarget_fits_lds(target, b_tiles + exchange))
+            {
+                CK_GEMM_REJECT("the B tiles and the split-K exchange exceed the LDS capacity");
+            }
+        }
+        if(!direct_b && rocke_gemm_direct_a_held_vgprs(spec, false) > 228)
+        {
+            CK_GEMM_REJECT("the tile's accumulators and fragments exceed the VGPR file");
+        }
+        if(reason != NULL && reason_cap > 0)
+        {
+            snprintf(reason, reason_cap, "ok");
+        }
+        return true;
+    }
+    if(spec->trait.row_strides)
+    {
+        CK_GEMM_REJECT("row_strides needs the direct_a pipeline");
+    }
+
     t = &spec->tile;
+    const char* addressing
+        = spec->trait.global_addressing ? spec->trait.global_addressing : "legacy";
+    if(strcmp(addressing, "legacy") != 0 && strcmp(addressing, "auto") != 0
+       && strcmp(addressing, "global64") != 0)
+    {
+        CK_GEMM_REJECT("global_addressing must be legacy, auto, or global64");
+    }
+    if(strcmp(addressing, "legacy") != 0)
+    {
+        const rocke_gemm_trait_spec_t* tr = &spec->trait;
+        if(!(strcmp(arch, "gfx1201") == 0 && spec->wave_size == 32 && spec->data.dtype_a
+             && (strcmp(spec->data.dtype_a, "fp16") == 0 || strcmp(spec->data.dtype_a, "f16") == 0)
+             && spec->data.dtype_b && strcmp(spec->data.dtype_b, spec->data.dtype_a) == 0
+             && spec->data.dtype_c && strcmp(spec->data.dtype_c, spec->data.dtype_a) == 0
+             && spec->data.dtype_acc
+             && (strcmp(spec->data.dtype_acc, "fp32") == 0
+                 || strcmp(spec->data.dtype_acc, "f32") == 0)
+             && spec->data.layout && strcmp(spec->data.layout, "RCR") == 0 && tr->pipeline
+             && strcmp(tr->pipeline, "compv4") == 0 && tr->epilogue
+             && strcmp(tr->epilogue, "default") == 0 && !spec->batched && !spec->_fused_epilogue
+             && !tr->persistent && tr->split_k == 1
+             && !(tr->pad_m || tr->pad_n || tr->pad_k || tr->preshuffle_b || tr->direct_to_lds
+                  || tr->dtl_prefetch || tr->tdm)))
+        {
+            CK_GEMM_REJECT(
+                "global_addressing needs unpadded nonbatched gfx1201 FP16 RCR "
+                "compv4/default without split-K, persistence, preshuffle, DTL, TDM, or fusion");
+        }
+    }
 
     /* _storage_dtype(spec): validates the storage dtypes / fp32 acc / RCR. */
     if(ck_gemm_storage_dtype(spec, NULL, reason, reason_cap) == NULL)
@@ -922,12 +1115,17 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                            atom_k,
                            arch);
         }
-        /* 'mem' only: the C++ engine does not emit the wmma_v1 schedule
-         * (Python's SchedulePolicy for 'wmma_v1'), so it rejects it rather than
-         * build a different kernel under the same name. */
-        if(strcmp(spec->trait.pipeline, "mem") != 0)
+        /* 'mem', plus 'compv4' on gfx1201 (the double-buffered K loop; its
+         * WMMA phase reads the LDS half the loop filled). The C++ engine does
+         * not emit the wmma_v1 schedule (Python's SchedulePolicy for
+         * 'wmma_v1'), so it rejects it rather than build a different kernel
+         * under the same name. */
+        bool is_gfx1201 = strcmp(arch, "gfx1201") == 0;
+        if(strcmp(spec->trait.pipeline, "mem") != 0
+           && !(is_gfx1201 && strcmp(spec->trait.pipeline, "compv4") == 0))
         {
-            CK_GEMM_REJECT("WMMA path supports only the 'mem' pipeline (got '%s') on %s",
+            CK_GEMM_REJECT("WMMA path supports only the %s pipeline (got '%s') on %s",
+                           is_gfx1201 ? "'mem' or 'compv4'" : "'mem'",
                            spec->trait.pipeline,
                            arch);
         }
@@ -967,15 +1165,13 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         {
             CK_GEMM_REJECT("WMMA path does not support chiplet_swizzle on %s", arch);
         }
-        /* lds_swizzle is rejected for the whole family, not only the load paths
-         * that structurally cannot express it. It XORs the LDS column on the
-         * store side, and the inverse is applied on the MFMA read path but not
-         * the WMMA one, so where it emits at all it writes one address and
-         * reads another: fast, plausible, numerically wrong. Under TDM it emits
-         * nothing instead. It is bit-exact on the CDNA MFMA path, hence family
-         * scope rather than a global gate. Every WMMA target is affected:
-         * gfx1151 returns wrong outputs with it too. */
-        if(spec->trait.lds_swizzle)
+        /* lds_swizzle XORs the LDS column on the store side; the WMMA fragment
+         * read applies the same XOR, keyed on the same parity-free row. That
+         * pairing is verified on silicon on gfx1201 only, so the knob is
+         * admitted there and rejected on the other WMMA targets until they are
+         * verified too. gfx1201 has neither TDM nor fp8 A/B, the two cases
+         * where no element-indexed store-side XOR exists. */
+        if(spec->trait.lds_swizzle && strcmp(arch, "gfx1201") != 0)
         {
             CK_GEMM_REJECT("WMMA path does not support lds_swizzle on %s", arch);
         }
@@ -1083,6 +1279,60 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         if(spec->trait.tdm_depth != 2)
         {
             CK_GEMM_REJECT("tdm_early_refill needs tdm_depth == 2");
+        }
+    }
+
+    /* The store placement and the K stagger reshape the compv4 double-buffered
+     * K loop; without it they would be silently inert. Both are measured on the
+     * WMMA path only, which keeps the MFMA compv4 HotLoop schedule untouched. */
+    {
+        bool knob_db = false;
+        bool is_wmma = strcmp(family, "wmma") == 0;
+
+        ck_gemm_ab_lds_plan(spec, target, NULL, &knob_db, NULL);
+        if(spec->trait.lds_db_allow_1wg && !(strcmp(arch, "gfx1201") == 0 && is_wmma && knob_db))
+        {
+            CK_GEMM_REJECT("lds_db_allow_1wg needs the gfx1201 WMMA compv4 double-buffered K loop");
+        }
+        if(spec->trait.lds_store_after_mma && !(is_wmma && knob_db))
+        {
+            CK_GEMM_REJECT("lds_store_after_mma needs the WMMA compv4 double-buffered K loop");
+        }
+        if(spec->trait.k_stagger < 0 || spec->trait.k_stagger_step < 1)
+        {
+            CK_GEMM_REJECT("k_stagger must be >= 0 and k_stagger_step >= 1 (got %d, %d)",
+                           spec->trait.k_stagger,
+                           spec->trait.k_stagger_step);
+        }
+        if(spec->trait.k_stagger)
+        {
+            if(!(is_wmma && knob_db))
+            {
+                CK_GEMM_REJECT("k_stagger needs the WMMA compv4 double-buffered K loop");
+            }
+            if(spec->trait.split_k != 1)
+            {
+                CK_GEMM_REJECT("k_stagger does not support split_k");
+            }
+            if(spec->trait.pad_k)
+            {
+                CK_GEMM_REJECT("k_stagger does not support pad_k");
+            }
+        }
+        if(spec->trait.group_m < 0)
+        {
+            CK_GEMM_REJECT("group_m must be >= 0 (got %d)", spec->trait.group_m);
+        }
+        if(spec->trait.group_m)
+        {
+            if(!is_wmma)
+            {
+                CK_GEMM_REJECT("group_m is supported on the WMMA path only");
+            }
+            if(spec->trait.chiplet_swizzle)
+            {
+                CK_GEMM_REJECT("group_m and chiplet_swizzle are exclusive");
+            }
         }
     }
 
@@ -1227,6 +1477,18 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     {
         CK_GEMM_REJECT("block too small for one element/thread/phase");
     }
+    if(strcmp(addressing, "legacy") != 0)
+    {
+        int width = rocke_gemm_choose_load_vec(spec);
+        if(width <= 0 || width > 8)
+        {
+            CK_GEMM_REJECT("global_addressing needs FP16 load vectors of at most 8 elements");
+        }
+        if(a_total / width / threads + b_total / width / threads > 128)
+        {
+            CK_GEMM_REJECT("global_addressing needs at most 128 prepared input vectors per thread");
+        }
+    }
 
     /* Split-K (over the production body): only static invariants are checked
      * here -- split_k >= 1, and the atomic-add epilogue is MFMA (CDNA) only.
@@ -1251,6 +1513,65 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     return true;
 
 #undef CK_GEMM_REJECT
+}
+
+/* gemm_direct_a.py :: _fragment_vgprs / direct_a_local_prefetch. */
+int rocke_gemm_direct_a_fragment_vgprs(const rocke_gemm_universal_spec_t* spec, bool local_prefetch)
+{
+    const int mm = rocke_gemm_tile_mfmas_per_warp_m(&spec->tile);
+    const int nn = rocke_gemm_tile_mfmas_per_warp_n(&spec->tile);
+    const int nk = rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile);
+    return 8 * mm * nn + 2 * 4 * mm * nk + 4 * nn * (local_prefetch ? 2 : 1);
+}
+
+/* gemm_direct_a.py :: _held_vgprs: the fragments, the next B tile's vectors a
+ * thread copies to LDS, and one offset per A load, B load and B store. */
+int rocke_gemm_direct_a_held_vgprs(const rocke_gemm_universal_spec_t* spec, bool local_prefetch)
+{
+    const int b_vectors
+        = spec->tile.tile_n * spec->tile.tile_k / (8 * spec->tile.warp_m * spec->wave_size);
+    const int offsets = rocke_gemm_tile_mfmas_per_warp_m(&spec->tile)
+                            * rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile)
+                        + 2 * b_vectors;
+    return rocke_gemm_direct_a_fragment_vgprs(spec, local_prefetch) + 4 * b_vectors + offsets;
+}
+
+/* gemm_direct_a.py :: direct_a_direct_b: a one-wave group reads B straight
+ * into registers when the accumulators, two tiles of both operands' fragments
+ * and one offset per load fit the register file. */
+bool rocke_gemm_direct_a_direct_b(const rocke_gemm_universal_spec_t* spec)
+{
+    const int mm = rocke_gemm_tile_mfmas_per_warp_m(&spec->tile);
+    const int nn = rocke_gemm_tile_mfmas_per_warp_n(&spec->tile);
+    const int nk = rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile);
+    const int held = 8 * mm * nn + (2 * 4 + 1) * nk * (mm + nn);
+    return spec->tile.warp_m == 1 && held <= 228;
+}
+
+bool rocke_gemm_direct_a_local_prefetch(const rocke_gemm_universal_spec_t* spec)
+{
+    return !rocke_gemm_direct_a_direct_b(spec)
+           && rocke_gemm_direct_a_fragment_vgprs(spec, true) <= 176
+           && rocke_gemm_direct_a_held_vgprs(spec, true) <= 228;
+}
+
+/* gemm_universal.py :: wmma_lds_swizzle_row_shift. 16-byte LDS accesses on
+ * gfx1201 are served eight lanes at a time and conflict modulo 128 bytes, so
+ * the XOR swizzle keys on the 128-byte window: row >> log2(128 / row_bytes).
+ * A row of 128 bytes or more, or one that does not divide 128, keys on the
+ * row itself. */
+int rocke_gemm_wmma_lds_swizzle_row_shift(int row_bytes)
+{
+    if(row_bytes <= 0 || row_bytes >= 128 || 128 % row_bytes != 0)
+    {
+        return 0;
+    }
+    int shift = 0;
+    for(int rows = 128 / row_bytes; rows > 1; rows >>= 1)
+    {
+        ++shift;
+    }
+    return shift;
 }
 
 /* ck_gemm_resolve_mma_op / ck_gemm_mfma_atom_widths mirror the Python module's

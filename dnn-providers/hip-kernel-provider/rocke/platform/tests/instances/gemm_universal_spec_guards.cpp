@@ -114,6 +114,71 @@ Spec gfx950_fp16_cshuffle_spec()
     return s;
 }
 
+/* A gfx1201-sized bf16 WMMA tile (64x64x32, 2x2 waves, no TDM): the base
+ * spec's 256x256x256 A/B tile overflows gfx1201's LDS. */
+void gfx1201_tile(Spec& s)
+{
+    bf16_16x16x16(s);
+    no_tdm(s);
+    s.trait.lds_k_pad = 0;
+    s.tile.tile_m = 64;
+    s.tile.tile_n = 64;
+    s.tile.tile_k = 32;
+    s.tile.warp_m = 2;
+    s.tile.warp_n = 2;
+    s.block_size = 128;
+}
+
+/* Exactly 64 KiB for two padded-free A/B buffers; the default two-workgroup
+ * budget cannot double-buffer it. */
+void gfx1201_db1wg_tile(Spec& s)
+{
+    gfx1201_tile(s);
+    s.tile.tile_m = 128;
+    s.tile.tile_n = 128;
+    s.tile.tile_k = 64;
+    s.trait.pipeline = "compv4";
+    s.trait.lds_db_allow_1wg = true;
+    s.trait.lds_store_after_mma = true;
+}
+
+/* The FP16 128x128x32 compv4 tile the prepared-read addressing is admitted on. */
+void gfx1201_prepared_read_tile(Spec& s)
+{
+    gfx1201_tile(s);
+    s.data.dtype_a = "fp16";
+    s.data.dtype_b = "fp16";
+    s.data.dtype_c = "fp16";
+    s.tile.tile_m = 128;
+    s.tile.tile_n = 128;
+    s.trait.pipeline = "compv4";
+    s.trait.global_addressing = "auto";
+}
+
+/* The measured direct-A tile: 128x64x64, four waves each owning 32 M rows. */
+void gfx1201_direct_a_tile(Spec& s)
+{
+    gfx1201_tile(s);
+    s.tile.tile_m = 128;
+    s.tile.tile_n = 64;
+    s.tile.tile_k = 64;
+    s.tile.warp_m = 4;
+    s.tile.warp_n = 1;
+    s.trait.pipeline = "direct_a";
+    s.trait.lds_swizzle = true;
+}
+
+/* The one-wave direct-A tile, 16x16x128: one split-K group is one wave. */
+void gfx1201_direct_a_one_wave_tile(Spec& s)
+{
+    gfx1201_direct_a_tile(s);
+    s.tile.tile_m = 16;
+    s.tile.tile_n = 16;
+    s.tile.tile_k = 128;
+    s.tile.warp_m = 1;
+    s.block_size = 32;
+}
+
 void run(const Case& c)
 {
     Spec s = base_spec();
@@ -195,6 +260,349 @@ int main()
          "gfx1250",
          [](Spec& s) { s.trait.pipeline = "wmma_v1"; },
          "WMMA path supports only the 'mem' pipeline (got 'wmma_v1') on gfx1250"},
+        {"compv4 on gfx1201 (double-buffered WMMA K loop)",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.pipeline = "compv4";
+         },
+         nullptr},
+        {"compv3 on gfx1201",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.pipeline = "compv3";
+         },
+         "WMMA path supports only the 'mem' or 'compv4' pipeline (got 'compv3') on gfx1201"},
+        {"lds_swizzle on gfx1201",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.lds_swizzle = true;
+         },
+         nullptr},
+        {"K-loop traits on gfx1201 compv4",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.pipeline = "compv4";
+             s.trait.lds_store_after_mma = true;
+             s.trait.group_m = 4;
+             s.trait.k_stagger = 8;
+             s.trait.k_stagger_step = 4;
+         },
+         nullptr},
+        {"one-workgroup double buffer at 64 KiB", "gfx1201", gfx1201_db1wg_tile, nullptr},
+        {"64 KiB double buffer still needs opt-in",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_db1wg_tile(s);
+             s.trait.lds_db_allow_1wg = false;
+         },
+         "lds_store_after_mma needs the WMMA compv4 double-buffered K loop"},
+        {"one-workgroup double buffer exceeds 64 KiB",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_db1wg_tile(s);
+             s.tile.tile_n = 192;
+         },
+         "lds_db_allow_1wg needs the gfx1201 WMMA compv4 double-buffered K loop"},
+        {"one-workgroup double buffer charges row padding",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_db1wg_tile(s);
+             s.trait.lds_k_pad = 1;
+         },
+         "lds_db_allow_1wg needs the gfx1201 WMMA compv4 double-buffered K loop"},
+        {"one-workgroup double buffer fits with row padding",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_db1wg_tile(s);
+             s.tile.tile_k = 32;
+             s.trait.lds_k_pad = 16;
+         },
+         nullptr},
+        {"one-workgroup policy on an already-fitting tile",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.pipeline = "compv4";
+             s.trait.lds_db_allow_1wg = true;
+         },
+         nullptr},
+        {"one-workgroup policy on mem",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.lds_db_allow_1wg = true;
+             s.trait.lds_store_after_mma = true;
+         },
+         "lds_db_allow_1wg needs the gfx1201 WMMA compv4 double-buffered K loop"},
+        {"one-workgroup policy off gfx1201",
+         "gfx950",
+         [](Spec& s) {
+             gfx1201_db1wg_tile(s);
+             s.tile.warp_tile_m = 32;
+             s.tile.warp_tile_n = 32;
+             s.wave_size = 64;
+             s.block_size = 256;
+         },
+         "lds_db_allow_1wg needs the gfx1201 WMMA compv4 double-buffered K loop"},
+        /* prepared global reads: gfx1201 FP16 RCR compv4/default only */
+        {"prepared reads, auto", "gfx1201", gfx1201_prepared_read_tile, nullptr},
+        {"prepared reads, global64",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_prepared_read_tile(s);
+             s.trait.global_addressing = "global64";
+         },
+         nullptr},
+        {"prepared reads, unknown mode",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_prepared_read_tile(s);
+             s.trait.global_addressing = "buffer";
+         },
+         "global_addressing must be legacy, auto, or global64"},
+        {"prepared reads on mem",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_prepared_read_tile(s);
+             s.trait.pipeline = "mem";
+         },
+         "global_addressing needs unpadded nonbatched gfx1201 FP16 RCR"},
+        {"prepared reads on BF16",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_prepared_read_tile(s);
+             bf16_16x16x16(s);
+         },
+         "global_addressing needs unpadded nonbatched gfx1201 FP16 RCR"},
+        {"prepared reads with padding",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_prepared_read_tile(s);
+             s.trait.pad_m = true;
+         },
+         "global_addressing needs unpadded nonbatched gfx1201 FP16 RCR"},
+        /* direct_a: its own gate */
+        {"direct_a, BF16", "gfx1201", gfx1201_direct_a_tile, nullptr},
+        {"direct_a, BF16 in and FP32 out",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.data.dtype_c = "fp32";
+         },
+         nullptr},
+        {"direct_a, 128x96x64",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.tile_n = 96;
+         },
+         nullptr},
+        {"direct_a with row strides",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.trait.row_strides = true;
+         },
+         nullptr},
+        {"direct_a, one wave 16x16x128",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.tile_m = 16;
+             s.tile.tile_n = 16;
+             s.tile.tile_k = 128;
+             s.tile.warp_m = 1;
+             s.block_size = 32;
+         },
+         nullptr},
+        {"direct_a, two waves 32x32x128",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.tile_m = 32;
+             s.tile.tile_n = 32;
+             s.tile.tile_k = 128;
+             s.tile.warp_m = 2;
+             s.block_size = 64;
+         },
+         nullptr},
+        {"direct_a one-wave tile whose pending B vectors spill",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.tile_m = 16;
+             s.tile.tile_n = 64;
+             s.tile.tile_k = 128;
+             s.tile.warp_m = 1;
+             s.block_size = 32;
+         },
+         "exceed the VGPR file"},
+        {"direct_a two-wave K-256 tile spills",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.tile_m = 32;
+             s.tile.tile_n = 32;
+             s.tile.tile_k = 256;
+             s.tile.warp_m = 2;
+             s.block_size = 64;
+         },
+         "exceed the VGPR file"},
+        {"row strides off direct_a",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_prepared_read_tile(s);
+             s.trait.row_strides = true;
+         },
+         "row_strides needs the direct_a pipeline"},
+        {"direct_a off gfx1201",
+         "gfx1151",
+         gfx1201_direct_a_tile,
+         "direct_a is a gfx1201 wave32 pipeline"},
+        {"direct_a with waves sharing M rows",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.warp_m = 2;
+             s.tile.warp_n = 2;
+         },
+         "direct_a requires warp_n=1"},
+        {"direct_a with mixed A/B types",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.data.dtype_b = "fp16";
+         },
+         "direct_a requires FP16 or BF16 A and B of the same type"},
+        {"direct_a with a C type it cannot store",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.data.dtype_c = "fp16";
+         },
+         "direct_a requires C in the A/B type or FP32"},
+        {"direct_a with a trait it would ignore",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.trait.lds_store_after_mma = true;
+         },
+         "direct_a takes only group_m, k_stagger, lds_swizzle, row_strides, split_k and"},
+        {"direct_a tile beyond the register file",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.tile_n = 128;
+         },
+         "exceed the VGPR file"},
+        {"direct_a swizzle on a row that is not a power of two of slots",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.tile_k = 48;
+         },
+         "lds_swizzle needs a power-of-two count of 8-element slots per row"},
+        /* direct_a split-K: the block is split_k groups of warp_m waves */
+        {"direct_a, four one-wave split-K groups",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_one_wave_tile(s);
+             s.trait.split_k = 4;
+             s.block_size = 128;
+         },
+         nullptr},
+        {"direct_a split-K with the block of one group",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_one_wave_tile(s);
+             s.trait.split_k = 4;
+         },
+         "block_size must be split_k groups of warp_m waves"},
+        {"direct_a split-K groups beyond the workgroup",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_one_wave_tile(s);
+             s.trait.split_k = 64;
+             s.block_size = 2048;
+         },
+         "the split-K groups exceed the workgroup size"},
+        {"direct_a split-K B tiles and exchange beyond the LDS",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.tile_m = 64;
+             s.tile.tile_n = 16;
+             s.tile.tile_k = 256;
+             s.trait.split_k = 8;
+             s.block_size = 1024;
+         },
+         "the B tiles and the split-K exchange exceed the LDS capacity"},
+        {"one-workgroup policy with direct-to-LDS retains earlier rejection",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_db1wg_tile(s);
+             s.trait.direct_to_lds = true;
+         },
+         "WMMA path does not support direct_to_lds on gfx1201"},
+        {"one-workgroup policy with cshuffle retains earlier rejection",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_db1wg_tile(s);
+             s.trait.epilogue = "cshuffle";
+         },
+         "WMMA path does not support the 'cshuffle' epilogue on gfx1201 (supported on: gfx1250)"},
+        {"lds_store_after_mma on mem",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.lds_store_after_mma = true;
+         },
+         "lds_store_after_mma needs the WMMA compv4 double-buffered K loop"},
+        {"k_stagger on mem",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.k_stagger = 8;
+         },
+         "k_stagger needs the WMMA compv4 double-buffered K loop"},
+        {"k_stagger with split_k",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.pipeline = "compv4";
+             s.trait.k_stagger = 8;
+             s.trait.split_k = 2;
+         },
+         "k_stagger does not support split_k"},
+        {"k_stagger with pad_k",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.pipeline = "compv4";
+             s.trait.k_stagger = 8;
+             s.trait.pad_k = true;
+         },
+         "k_stagger does not support pad_k"},
+        {"k_stagger_step 0",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.pipeline = "compv4";
+             s.trait.k_stagger = 2;
+             s.trait.k_stagger_step = 0;
+         },
+         "k_stagger must be >= 0 and k_stagger_step >= 1 (got 2, 0)"},
+        {"negative group_m",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_tile(s);
+             s.trait.group_m = -1;
+         },
+         "group_m must be >= 0 (got -1)"},
         {"cshuffle off gfx1250",
          "gfx1201",
          [](Spec& s) {
