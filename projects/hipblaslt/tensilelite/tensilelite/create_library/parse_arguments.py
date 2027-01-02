@@ -251,9 +251,34 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
         "By default the WmmaHiPrec FlipNegate and DoubleStep libraries that serve FAST_ACCUM 0 are built too"
     )
 
+    shards = argParser.add_mutually_exclusive_group()
+    shards.add_argument(
+        "--generate-gfx1250-shard",
+        nargs=3,
+        metavar=("INDEX", "COUNT", "BUILD_ID"),
+        help="Build the zero-based shard of regular gfx1250 assembly code objects only. "
+        "Use the same source and toolchain build ID on every runner.",
+    )
+    shards.add_argument(
+        "--merge-gfx1250-shards",
+        nargs=3,
+        metavar=("DIRECTORY", "COUNT", "BUILD_ID"),
+        help="Use the assembly outputs from DIRECTORY/shard-0 through shard-(COUNT-1) "
+        "to finish the regular gfx1250 library.",
+    )
     args = argParser.parse_args(input)
 
     arguments = {}
+    if args.generate_gfx1250_shard or args.merge_gfx1250_shards:
+        source, count, buildId = args.generate_gfx1250_shard or args.merge_gfx1250_shards
+        if not count.isdecimal() or int(count) < 2 or not buildId.strip():
+            argParser.error("sharding requires COUNT >= 2 and a nonempty BUILD_ID")
+        if args.generate_gfx1250_shard:
+            if not source.isdecimal() or int(source) >= int(count):
+                argParser.error("shard INDEX must be in [0, COUNT)")
+            arguments["GenerateGfx1250Shard"] = int(source), int(count), buildId
+        else:
+            arguments["MergeGfx1250Shards"] = source, int(count), buildId
     arguments["RuntimeLanguage"] = args.RuntimeLanguage
     arguments["CodeObjectVersion"] = coVersionMap[args.CodeObjectVersion]
     arguments["Architecture"] = args.Architecture

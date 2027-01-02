@@ -106,6 +106,7 @@ from ..Toolchain.Component import Assembler
 from ..Utilities.Decorators.Profile import profile
 from ..Utilities.Decorators.Timing import timing
 
+from . import assembly_shards
 from .parse_arguments import parseArguments
 
 
@@ -1268,6 +1269,8 @@ def writeSolutionsAndKernelsTCL(
     disableAsmComments: bool=False,
     compress: bool=True,
     removeTemporaries: bool=True,
+    assemblyOnly: bool=False,
+    prebuiltAssembly=None,
 ):
     archNames = archNamesByIsa(cmdlineArchs)
     outputPath = Path(outputPath)
@@ -1347,26 +1350,7 @@ def writeSolutionsAndKernelsTCL(
             return slim
         return composed_function
 
-    # The basename has to stay "Kernels": the emitted code object is named from
-    # it, and the runtime opens Kernels.so-000-<arch>.hsaco by that name.
-    writeHelpers(buildTmpPath, kernelHelperObjs, KERNEL_HELPER_FILENAME_CPP, KERNEL_HELPER_FILENAME_H)
-    srcKernelFile = buildTmpPath / "Kernels.cpp"
-
-    # The helper kernels in Kernels.cpp do not depend on the assembly kernels,
-    # so compile them (one long single-threaded clang job) while the assembly
-    # kernels are being generated instead of afterwards.
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        srcCodeObjects = executor.submit(
-            buildSourceCodeObjectFiles,
-            srcToolchain.compiler,
-            srcToolchain.bundler,
-            destRoot,
-            objectTmpPath,
-            buildTmpPath,
-            srcKernelFile,
-            cmdlineArchs,
-        )
-
+    def generateAssembly():
         # Kernels arrive grouped by logic file, so the largest kernels (those
         # of the GridBased libraries) land on all workers at once and set the
         # build's memory peak. A fixed-seed shuffle spreads them over the run.
@@ -1393,7 +1377,35 @@ def writeSolutionsAndKernelsTCL(
             compress,
             archNames=archNames,
         )
+        return results
 
+    if assemblyOnly:
+        results = generateAssembly()
+        return len(uniqueAsmKernels), uniqueAsmKernels, results
+
+    # The basename has to stay "Kernels": the emitted code object is named from
+    # it, and the runtime opens Kernels.so-000-<arch>.hsaco by that name.
+    writeHelpers(buildTmpPath, kernelHelperObjs, KERNEL_HELPER_FILENAME_CPP, KERNEL_HELPER_FILENAME_H)
+    srcKernelFile = buildTmpPath / "Kernels.cpp"
+
+    # Compile the helpers once, overlapping assembly generation on a normal build.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        srcCodeObjects = executor.submit(
+            buildSourceCodeObjectFiles,
+            srcToolchain.compiler,
+            srcToolchain.bundler,
+            destRoot,
+            objectTmpPath,
+            buildTmpPath,
+            srcKernelFile,
+            cmdlineArchs,
+        )
+        if prebuiltAssembly is None:
+            results = generateAssembly()
+        else:
+            results = [
+                KernelCodeGenResult(**prebuiltAssembly[k["BaseName"]]) for k in uniqueAsmKernels
+            ]
         srcCodeObjects.result()
 
     return len(uniqueAsmKernels), uniqueAsmKernels, results
@@ -1955,6 +1967,8 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     print2("")
 
     arguments = parseArguments() if argv is None else parseArguments(argv)
+    generateShard = arguments.pop("GenerateGfx1250Shard", None)
+    mergeShards = arguments.pop("MergeGfx1250Shards", None)
     setVerbosity(arguments["PrintLevel"])
     outputPath = Path(ensurePath(os.path.abspath(arguments["OutputPath"])))
     cxxCompiler, _, offloadBundler, _ = validateToolchain(
@@ -1968,6 +1982,15 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
         archs = arguments["Architecture"].split(";")
     else:
         archs = arguments["Architecture"].split("_")
+
+    if generateShard and archs != ["gfx1250"]:
+        raise ValueError("Generate assembly shards with --architecture=gfx1250")
+    if mergeShards and archs != ["gfx1250"]:
+        # The strict sibling in a multi-arch build still generates its own kernels.
+        if archs == ["gfx1250-strict"] and os.environ.get(_GROUP_BUILD_ENV):
+            mergeShards = None
+        elif sorted(archs) != ["gfx1250", "gfx1250-strict"]:
+            raise ValueError("Merge assembly shards with gfx1250 and optionally gfx1250-strict")
 
     # More than one group only when a stepping was asked for beside the
     # architecture it steps from, which no single run can name. Everything else
@@ -2087,13 +2110,43 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
 
 
     kernels = generateKernelObjectsFromSolutions(solutions)
-    kernelHelperObjs = generateKernelHelperObjects(kernels, str(asmToolchain.assembler.path), isaInfoMap)
+    kernelHelperObjs = [] if generateShard else generateKernelHelperObjects(
+        kernels, str(asmToolchain.assembler.path), isaInfoMap
+    )
     kernelWriterAssembly = KernelWriterAssembly(asmToolchain.assembler, DebugConfig())
 
     # Resolved before the writer runs: archs is narrowed to the supported subset
     # below, and dropping the stepping there would rename this run's scratch
     # directory, leaving what the writer actually filled behind.
     buildTmpPath = buildTmpDir(outputPath, archs)
+
+    writerOptions = {}
+    if generateShard or mergeShards:
+        source, count, buildId = generateShard or mergeShards
+        kernels = [
+            group for group in groupKernelRecords(kernels, False)
+            if group.representative["KernelLanguage"] == "Assembly"
+        ]
+        jobs = planAssemblyLinks(
+            asmToolchain.linker, kernels, libraryRoot(outputPath), buildTmpPath / "assembly",
+            archNamesByIsa(archs),
+        )
+        links = {job.output.name: [Path(obj).stem for obj in job.objects] for job in jobs}
+        parts = assembly_shards.partition(links, count)
+        if set().union(*(p.kernels for p in parts)) != {g.baseName for g in kernels}:
+            raise ValueError("Assembly link plan does not cover every kernel")
+        signature = assembly_shards.fingerprint(
+            buildId, arguments, logicFiles, asmToolchain, kernels, links
+        )
+        if generateShard:
+            kernels = [g for g in kernels if g.baseName in parts[source].kernels]
+            writerOptions["assemblyOnly"] = True
+            print(f"Generating gfx1250 shard {source}/{count}: {len(kernels)} kernels")
+        else:
+            writerOptions["prebuiltAssembly"] = assembly_shards.readShards(
+                Path(source), libraryDir(outputPath, "gfx1250"), signature, parts
+            )
+            print(f"Loaded {len(kernels)} gfx1250 kernels from {count} shards")
 
     start_wsk = timer()
     numKernels, uniqueKernels, kernelInfo = writeSolutionsAndKernelsTCL(
@@ -2108,7 +2161,15 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
         arguments["DisableAsmComments"],
         compress=arguments["UseCompression"],
         removeTemporaries=not arguments["KeepBuildTmp"],
+        **writerOptions,
     )
+    if generateShard:
+        assembly_shards.writeShard(
+            outputPath, signature, source, count, parts[source], kernelInfo
+        )
+        if not arguments["KeepBuildTmp"]:
+            removeScratch(outputPath, buildTmpPath)
+        return 0
     stop_wsk = timer()
     print(f"Time to generate kernels (s): {(stop_wsk-start_wsk):3.2f}")
 

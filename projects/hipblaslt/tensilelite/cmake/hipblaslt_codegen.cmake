@@ -242,7 +242,7 @@ function(create_device_library)
     file(MAKE_DIRECTORY "${_cdl_OUTPUT_DIR}/library")
 
     list(JOIN _cdl_ARCHES "$<SEMICOLON>" _arches_semi)
-    set(_opts_list "--architecture=${_arches_semi}" "--cxx-compiler=${_cdl_CXX_COMPILER}")
+    set(_opts_list "--cxx-compiler=${_cdl_CXX_COMPILER}")
     if(_cdl_OFFLOAD_BUNDLER)
         list(APPEND _opts_list "--offload-bundler=${_cdl_OFFLOAD_BUNDLER}")
     endif()
@@ -329,6 +329,40 @@ function(create_device_library)
         USES_TERMINAL
     )
 
+    # Workers build individual targets in private directories. Only the ordinary
+    # device library target can install the combined library and its helper.
+    set(_shard_inputs "")
+    if(TENSILELITE_GFX1250_SHARD_COUNT OR TENSILELITE_GFX1250_SHARDS_DIR)
+        set(_count "${TENSILELITE_GFX1250_SHARD_COUNT}")
+        set(_id "${TENSILELITE_GFX1250_BUILD_ID}")
+        if(NOT _count MATCHES "^[0-9]+$" OR _count LESS 2 OR NOT _id OR NOT "gfx1250" IN_LIST _cdl_ARCHES)
+            message(FATAL_ERROR "Assembly sharding requires gfx1250, TENSILELITE_GFX1250_SHARD_COUNT >= 2 and TENSILELITE_GFX1250_BUILD_ID")
+        endif()
+        if(TENSILELITE_GFX1250_SHARDS_DIR)
+            get_filename_component(_root "${TENSILELITE_GFX1250_SHARDS_DIR}" ABSOLUTE)
+            list(APPEND _opts_list --merge-gfx1250-shards "${_root}" "${_count}" "${_id}")
+            file(GLOB_RECURSE _shard_inputs CONFIGURE_DEPENDS "${_root}/*.co" "${_root}/shard.json.gz")
+            set(_list "${CMAKE_CURRENT_BINARY_DIR}/${_cdl_TARGET}-shards.manifest")
+            file(CONFIGURE OUTPUT "${_list}" CONTENT "${_shard_inputs}\n" @ONLY)
+            list(APPEND _shard_inputs "${_list}")
+        else()
+            math(EXPR _last "${_count} - 1")
+            foreach(_index RANGE ${_last})
+                set(_dir "${CMAKE_CURRENT_BINARY_DIR}/gfx1250-shards/shard-${_index}")
+                add_custom_target(${_cdl_TARGET}-shard-${_index}
+                    COMMAND ${CMAKE_COMMAND} -E rm -rf "${_dir}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${_dir}"
+                    COMMAND ${CMAKE_COMMAND} -E chdir "${_dir}"
+                        ${_python_command} -m tensilelite create-library --architecture=gfx1250
+                        ${_opts_list} --generate-gfx1250-shard "${_index}" "${_count}" "${_id}"
+                        "${_cdl_LOGIC_PATH}" "${_dir}" HIP
+                    DEPENDS "${_logic_stamp}"
+                    VERBATIM
+                )
+            endforeach()
+        endif()
+    endif()
+
     # All architectures go to this one command, a stepping included. Covering a
     # stepping and the architecture it steps from takes more than one run, since
     # a run names its target by the ISA and the two spell one ISA -- but that
@@ -337,7 +371,7 @@ function(create_device_library)
     set(_output_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_cdl_TARGET}.stamp")
     set(_tcl_command
         ${_python_command} -m tensilelite create-library
-        ${_opts_list}
+        "--architecture=${_arches_semi}" ${_opts_list}
         "${_cdl_LOGIC_PATH}"
         "${_cdl_OUTPUT_DIR}"
         HIP
@@ -347,7 +381,7 @@ function(create_device_library)
         COMMENT "Building device libraries to ${_cdl_OUTPUT_DIR} ..."
         COMMAND ${_tcl_command}
         COMMAND ${CMAKE_COMMAND} -E touch "${_output_stamp}"
-        DEPENDS ${_logic_stamp}
+        DEPENDS ${_logic_stamp} ${_shard_inputs}
         VERBATIM
         USES_TERMINAL
     )
