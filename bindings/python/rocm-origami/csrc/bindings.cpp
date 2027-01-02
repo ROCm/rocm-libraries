@@ -315,6 +315,14 @@ NB_MODULE(_pyorigami, m) {
       .def("wavefront_size",
            &hardware_t::wavefront_size,
            "Threads per wavefront for this architecture (32 on gfx1250, 64 elsewhere)")
+      .def("simds_per_cu",
+           &hardware_t::simds_per_cu,
+           "SIMDs in each compute unit that N_CU counts on this architecture")
+      .def_static(
+          "get_simds_per_cu",
+          [](hardware_t::architecture_t arch) { return hardware_t::get_simds_per_cu(arch); },
+          nanobind::arg("arch"),
+          "SIMDs in each compute unit that N_CU counts on the given architecture")
       .def_rw("N_CU", &hardware_t::N_CU)
       .def_rw("lds_capacity", &hardware_t::lds_capacity)
       .def_rw("rf_capacity", &hardware_t::rf_capacity)
@@ -331,6 +339,9 @@ NB_MODULE(_pyorigami, m) {
       .def("xcd_per_l2_domain", &hardware_t::xcd_per_l2_domain)
       .def("num_l2_domains", &hardware_t::num_l2_domains)
       .def("l2_domain_capacity", &hardware_t::l2_domain_capacity);
+  // SIMDs whose workgroups CUOccupancy counts.  A plain attribute, because nanobind 2
+  // dereferences a null pointer when a static property is deleted.
+  m.attr("hardware_t").attr("OCCUPANCY_SIMDS") = hardware_t::OCCUPANCY_SIMDS;
 
   m.def("get_hardware_for_device",
         static_cast<hardware_t (*)(int)>(&hardware_t::get_hardware_for_device),
