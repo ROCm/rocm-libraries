@@ -2335,7 +2335,8 @@ static rocfft_field_t MakeFieldDimContiguous(const rocfft_field_t&      field,
             dist *= (brick_upper[s] - brick_lower[s]);
         }
 
-        out_bricks[i].layout = data_set_t{brick_lower, brick_upper, brick_strides};
+        out_bricks[i].layout = data_set_t{
+            brick_lower, brick_upper, brick_strides, field.get_array_type(), field.get_precision()};
     }
     return rocfft_field_t{std::move(out_bricks), field.get_array_type(), field.get_precision()};
 }

@@ -49,14 +49,14 @@ std::vector<rocfft_brick_t> rocfft_field_t::type_bricks(std::vector<rocfft_brick
     for(auto& brick : field_bricks)
     {
         auto&      layout         = brick.layout;
-        const bool has_array_type = layout.has_array_type();
-        const bool has_precision  = layout.has_precision();
-        if((has_array_type && layout.get_array_type() != array_type)
-           || (has_precision && layout.get_precision() != precision))
+        const bool has_array_type = layout.array_type != rocfft_array_type_unset;
+        const bool has_precision  = layout.precision != data_set_t::precision_unset;
+        if((has_array_type && layout.array_type != array_type)
+           || (has_precision && static_cast<rocfft_precision>(layout.precision) != precision))
         {
             throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
-                                        + " requires brick array types and precisions to match "
-                                          "the requested array type and precision");
+                                        + " detected a brick whose array type or precision"
+                                          " conflicts with the field's.");
         }
         if(!has_array_type)
             layout.set_array_type(array_type);
@@ -82,7 +82,8 @@ rocfft_field_t::rocfft_field_t(std::vector<rocfft_brick_t> field_bricks)
     }
     const auto& ref = bricks[0].layout;
     if(std::any_of(bricks.begin(), bricks.end(), [&ref](const rocfft_brick_t& b) {
-           return !b.layout.has_array_type() || !b.layout.has_precision()
+           return b.layout.array_type == rocfft_array_type_unset
+                  || b.layout.precision == data_set_t::precision_unset
                   || b.layout.array_type != ref.array_type || b.layout.precision != ref.precision;
        }))
     {

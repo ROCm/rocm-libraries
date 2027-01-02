@@ -466,12 +466,10 @@ struct NodeMetaData
             throw std::invalid_argument("Unknown io data label given to "
                                         + ROCFFT_CURRENT_FUNCTION);
 
-        auto ret = io == io_data_label::INPUT
-                       ? data_set_t::full_range(length, inStride, batch, iDist)
-                       : data_set_t::full_range(outputLength, outStride, batch, oDist);
-        ret.set_array_type(io == io_data_label::INPUT ? inArrayType : outArrayType);
-        ret.set_precision(precision);
-        return ret;
+        return io == io_data_label::INPUT
+                   ? data_set_t::full_range(length, inStride, batch, iDist, inArrayType, precision)
+                   : data_set_t::full_range(
+                       outputLength, outStride, batch, oDist, outArrayType, precision);
     };
 
     inline bool is_using_default_contiguous_layout_for(io_data_label io) const

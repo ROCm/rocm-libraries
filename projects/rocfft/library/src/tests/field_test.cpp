@@ -300,7 +300,8 @@ protected:
                 if(strided)
                     next += uniform(0, 3);
             }
-            auto data_set = data_set_t(bounds.lower, bounds.upper, strides, batch_rank);
+            auto data_set
+                = data_set_test_access::untyped(bounds.lower, bounds.upper, strides, batch_rank);
             if(embed)
                 data_set = data_set.get_data_set_for_len_axes(selected_axes);
             bricks.emplace_back(data_set, rocfft_location_t(0, static_cast<int>(bricks.size())));
@@ -650,10 +651,12 @@ TEST_F(field_test, constructor_rejects_inconsistent_embeddings)
         for(size_t b = 1; b < mixed_embedded.size(); b++)
         {
             const auto& lay          = mixed_embedded[b].layout;
-            mixed_embedded[b].layout = with_type(
-                data_set_t(lay.lower(), lay.upper(), lay.strides_and_distances(), emb_batch_rank),
-                rocfft_array_type_complex_interleaved,
-                precision);
+            mixed_embedded[b].layout = data_set_t(lay.lower(),
+                                                  lay.upper(),
+                                                  lay.strides_and_distances(),
+                                                  rocfft_array_type_complex_interleaved,
+                                                  precision,
+                                                  emb_batch_rank);
         }
         EXPECT_THROW(rocfft_field_t{mixed_embedded}, std::invalid_argument);
         // Same length rank but different embedded axis subsets
@@ -772,10 +775,12 @@ TEST_F(field_test, field_for_undistributed_len_axes_is_undistributed)
             upper_lo[split_axis]  = cut;
             const auto batch_rank = brick.layout.get_batch_rank();
             const auto strides    = brick.layout.strides_and_distances();
-            split_bricks.emplace_back(data_set_t(lower_lo, lower_hi, strides, batch_rank),
-                                      brick.location);
-            split_bricks.emplace_back(data_set_t(upper_lo, upper_hi, strides, batch_rank),
-                                      rocfft_location_t(0, static_cast<int>(split_bricks.size())));
+            split_bricks.emplace_back(
+                data_set_test_access::untyped(lower_lo, lower_hi, strides, batch_rank),
+                brick.location);
+            split_bricks.emplace_back(
+                data_set_test_access::untyped(upper_lo, upper_hi, strides, batch_rank),
+                rocfft_location_t(0, static_cast<int>(split_bricks.size())));
         }
 
         for(size_t a = 1; a < std::size(all_array_types); a++)

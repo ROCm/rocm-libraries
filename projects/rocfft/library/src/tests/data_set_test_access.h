@@ -47,21 +47,41 @@ struct data_set_test_access
 
     static data_set_t default_full_range(const std::vector<size_t>& lengths,
                                          const std::vector<size_t>& batches,
-                                         bool                       real_case_with_padding = false)
+                                         rocfft_array_type          array_type
+                                         = rocfft_array_type_complex_interleaved,
+                                         rocfft_precision      precision = rocfft_precision_single,
+                                         bool                  real_case_with_padding = false,
+                                         std::array<size_t, 2> offsets                = {0, 0})
     {
         data_set_t ret;
-        ret.full_range_reset(lengths, {}, batches, {}, real_case_with_padding);
+        ret.set_array_type(array_type);
+        ret.set_precision(precision);
+        ret.full_range_reset(lengths, {}, batches, {}, real_case_with_padding, offsets);
         return ret;
     }
     static data_set_t default_full_range(const std::vector<size_t>& lengths,
                                          size_t                     batch,
-                                         bool                       real_case_with_padding = false)
+                                         rocfft_array_type          array_type
+                                         = rocfft_array_type_complex_interleaved,
+                                         rocfft_precision      precision = rocfft_precision_single,
+                                         bool                  real_case_with_padding = false,
+                                         std::array<size_t, 2> offsets                = {0, 0})
     {
-        return default_full_range(lengths, std::vector<size_t>{batch}, real_case_with_padding);
+        return default_full_range(lengths,
+                                  std::vector<size_t>{batch},
+                                  array_type,
+                                  precision,
+                                  real_case_with_padding,
+                                  offsets);
     }
 
-    // Copy of a data set (embedding included) given an array type, a precision (left
-    // unset if std::nullopt) and offsets the way friends set them, e.g., upon finalization.
+    static data_set_t untyped(const std::vector<size_t>& lower,
+                              const std::vector<size_t>& upper,
+                              const std::vector<size_t>& strides,
+                              size_t                     batch_rank = 1)
+    {
+        return data_set_t(lower, upper, strides, batch_rank);
+    }
     static data_set_t with_type(data_set_t                      data_set,
                                 rocfft_array_type               array_type,
                                 std::optional<rocfft_precision> precision,
