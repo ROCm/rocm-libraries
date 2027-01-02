@@ -515,6 +515,49 @@ TEST(rocfft_UnitTest, planar_with_field_on_other_side)
     ROCFFT_CATCH_TEST_EXCEPTIONS;
 }
 
+TEST(rocfft_UnitTest, reject_invalid_brick_coordinates)
+{
+    PROB_SKIP_UNITTEST();
+
+    try
+    {
+        const size_t length   = 64;
+        const size_t stride[] = {1, length, length};
+        const int    device   = rocfft_scoped_device::current_device();
+
+        const std::vector<std::pair<std::vector<size_t>, std::vector<size_t>>> cases = {
+            // empty along each axis in turn, including the batch axis
+            {{0, 0}, {0, 1}},
+            {{0, 0}, {length, 0}},
+            {{3, 0}, {3, 1}},
+            {{0, 2}, {length, 2}},
+            {{0, 0, 0}, {length, 0, 1}},
+            // upper below lower along each axis in turn, including the batch axis
+            {{length, 0}, {0, 1}},
+            {{0, 1}, {length, 0}},
+            {{4, 0}, {3, 1}},
+            {{0, 3}, {length, 2}},
+            {{0, 1, 0}, {length, 0, 1}},
+        };
+        for(const auto& [lower, upper] : cases)
+        {
+            rocfft_brick_wrapper_t brick;
+            EXPECT_EQ(
+                brick.alloc_with_err(lower.data(), upper.data(), stride, lower.size(), device),
+                rocfft_status_invalid_arg_value);
+            EXPECT_FALSE(brick);
+        }
+
+        // valid brick is still accepted
+        const size_t           lower[] = {0, 0};
+        const size_t           upper[] = {length, 1};
+        rocfft_brick_wrapper_t brick;
+        EXPECT_EQ(brick.alloc_with_err(lower, upper, stride, 2, device), rocfft_status_success);
+        EXPECT_TRUE(brick);
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
 TEST(rocfft_UnitTest, reuse_brick_across_plans)
 {
     PROB_SKIP_UNITTEST();
