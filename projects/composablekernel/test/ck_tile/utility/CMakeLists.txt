@@ -8,6 +8,10 @@ add_gtest_executable(test_ck_tile_sequence test_sequence.cpp)
 add_gtest_executable(test_ck_tile_static_ford test_static_ford.cpp)
 add_gtest_executable(test_ck_tile_xcd_remap test_xcd_remap.cpp)
 add_gtest_executable(test_ck_tile_philox test_philox.cpp)
+add_gtest_executable(test_ck_tile_generic_2d_block_shape test_generic_2d_block_shape.cpp)
+if(GPU_TARGETS MATCHES "gfx9|gfx11|gfx12|amdgcnspirv")
+    add_gtest_executable(test_ck_tile_generic_2d_block_shape_norm test_generic_2d_block_shape_norm.cpp)
+endif()
 
 # Add print tests
 add_subdirectory(print)
