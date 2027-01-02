@@ -103,7 +103,8 @@ void gecon_initData(const rocblas_handle handle,
                     Ih& hipiv,
                     Sh& hanorm,
                     Sh& hrcond,
-                    std::vector<rocblas_int>& hinfo)
+                    std::vector<rocblas_int>& hinfo,
+                    const int singular)
 {
     if(CPU)
     {
@@ -116,6 +117,43 @@ void gecon_initData(const rocblas_handle handle,
         // factor matrix with CPU GETRF (in place)
         hinfo.resize(1);
         cpu_getrf(n, n, hA[0], lda, hipiv[0], hinfo.data());
+
+        // singular = 1: U with an exactly zero diagonal entry (rcond must be zero, as in LAPACK)
+        if(singular == 1 && n > 0)
+            hA[0][n / 2 + size_t(n / 2) * lda] = T(0);
+
+        // singular = 2: the factors of diag(1/8, 1, ..., 1), whose inverse has norm 8, with
+        // anorm = max / 4, so that rcond = (1/8) / anorm = 2 / max is representable (subnormal)
+        // although the product of the estimate and anorm overflows
+        if(singular == 2 && n > 0)
+        {
+            for(I j = 0; j < n; j++)
+            {
+                for(I i = 0; i < n; i++)
+                    hA[0][i + size_t(j) * lda] = (i == j) ? T(1) : T(0);
+                hipiv[0][j] = j + 1;
+            }
+            hA[0][0] = T(0.125);
+            hanorm[0][0] = std::numeric_limits<S>::max() / 4;
+        }
+
+        // singular = 3: the factors L = I and U = I with the leading block [1 0 1; 0 t 1; 0 0 t],
+        // t = 2^-30 / sqrt(max), whose unscaled solves overflow (to Inf, and NaN = 0 * Inf): A is
+        // numerically singular, with an rcond (about 2^-60 / (max anorm)) that rounds to zero
+        if(singular == 3 && n >= 3)
+        {
+            const S t = S(1) / (std::sqrt(std::numeric_limits<S>::max()) * S(1u << 30));
+            for(I j = 0; j < n; j++)
+            {
+                for(I i = 0; i < n; i++)
+                    hA[0][i + size_t(j) * lda] = (i == j) ? T(1) : T(0);
+                hipiv[0][j] = j + 1;
+            }
+            hA[0][1 + size_t(1) * lda] = T(t);
+            hA[0][2 + size_t(2) * lda] = T(t);
+            hA[0][0 + size_t(2) * lda] = T(1);
+            hA[0][1 + size_t(2) * lda] = T(1);
+        }
     }
 
     if(GPU)
@@ -139,13 +177,14 @@ void gecon_getError(const rocblas_handle handle,
                     Sh& hanorm,
                     Sh& hrcond,
                     Sh& hrcond_res,
-                    double* max_err)
+                    double* max_err,
+                    const int singular)
 {
     std::vector<rocblas_int> hinfo;
 
     // initialize data
     gecon_initData<true, true, T, I, S>(handle, norm_type, n, dA, lda, danorm, drcond, hA, hipiv,
-                                        hanorm, hrcond, hinfo);
+                                        hanorm, hrcond, hinfo, singular);
 
     CHECK_ROCBLAS_ERROR(
         rocsolver_gecon(handle, norm_type, n, dA.data(), lda, danorm.data(), drcond.data()));
@@ -162,6 +201,50 @@ void gecon_getError(const rocblas_handle handle,
     if(hrcond[0][0] != 0)
     {
         *max_err /= hrcond[0][0];
+    }
+    if(std::isnan(*max_err))
+        *max_err = 1; // (a NaN rcond is a failure)
+
+    // an exactly singular U gives exactly zero (not a small rcond)
+    if(singular == 1)
+        EXPECT_EQ(hrcond_res[0][0], S(0));
+
+    // anorm = 0 or infinite gives rcond = 0, and a NaN anorm gives rcond = NaN (with success)
+    if(n > 0)
+    {
+        const S anorm0 = hanorm[0][0];
+        for(const S a :
+            {S(0), std::numeric_limits<S>::infinity(), std::numeric_limits<S>::quiet_NaN()})
+        {
+            hanorm[0][0] = a;
+            CHECK_HIP_ERROR(danorm.transfer_from(hanorm));
+            EXPECT_ROCBLAS_STATUS(
+                rocsolver_gecon(handle, norm_type, n, dA.data(), lda, danorm.data(), drcond.data()),
+                rocblas_status_success);
+            CHECK_HIP_ERROR(hrcond_res.transfer_from(drcond));
+            if(std::isnan(a))
+                EXPECT_TRUE(std::isnan(hrcond_res[0][0]));
+            else
+                EXPECT_EQ(hrcond_res[0][0], S(0));
+        }
+        hanorm[0][0] = anorm0;
+        CHECK_HIP_ERROR(danorm.transfer_from(hanorm));
+        CHECK_ROCBLAS_ERROR(
+            rocsolver_gecon(handle, norm_type, n, dA.data(), lda, danorm.data(), drcond.data()));
+        CHECK_HIP_ERROR(hrcond_res.transfer_from(drcond));
+    }
+
+    // a negative anorm is invalid (as in LAPACK), and rcond is not changed
+    if(n > 0)
+    {
+        const S rcond_res = hrcond_res[0][0];
+        hanorm[0][0] = -1;
+        CHECK_HIP_ERROR(danorm.transfer_from(hanorm));
+        EXPECT_ROCBLAS_STATUS(
+            rocsolver_gecon(handle, norm_type, n, dA.data(), lda, danorm.data(), drcond.data()),
+            rocblas_status_invalid_value);
+        CHECK_HIP_ERROR(hrcond_res.transfer_from(drcond));
+        EXPECT_EQ(hrcond_res[0][0], rcond_res);
     }
 }
 
@@ -182,12 +265,13 @@ void gecon_getPerfData(const rocblas_handle handle,
                        const rocblas_int hot_calls,
                        const int profile,
                        const bool profile_kernels,
-                       const bool perf)
+                       const bool perf,
+                       const int singular)
 {
     std::vector<rocblas_int> hinfo;
 
     gecon_initData<true, false, T, I, S>(handle, norm_type, n, dA, lda, danorm, drcond, hA, hipiv,
-                                         hanorm, hrcond, hinfo);
+                                         hanorm, hrcond, hinfo, singular);
 
     if(!perf)
     {
@@ -206,7 +290,7 @@ void gecon_getPerfData(const rocblas_handle handle,
     for(int iter = 0; iter < 2; iter++)
     {
         gecon_initData<false, true, T, I, S>(handle, norm_type, n, dA, lda, danorm, drcond, hA,
-                                             hipiv, hanorm, hrcond, hinfo);
+                                             hipiv, hanorm, hrcond, hinfo, singular);
 
         CHECK_ROCBLAS_ERROR(
             rocsolver_gecon(handle, norm_type, n, dA.data(), lda, danorm.data(), drcond.data()));
@@ -230,7 +314,7 @@ void gecon_getPerfData(const rocblas_handle handle,
     for(int iter = 0; iter < hot_calls; iter++)
     {
         gecon_initData<false, true, T, I, S>(handle, norm_type, n, dA, lda, danorm, drcond, hA,
-                                             hipiv, hanorm, hrcond, hinfo);
+                                             hipiv, hanorm, hrcond, hinfo, singular);
 
         timer.start(stream);
         rocsolver_gecon(handle, norm_type, n, dA.data(), lda, danorm.data(), drcond.data());
@@ -252,6 +336,9 @@ void testing_gecon(Arguments& argus)
 
     // run with the handle in device pointer mode (the API scalars are on the device in both modes)
     CHECK_ROCBLAS_ERROR(rocblas_set_pointer_mode(handle, rocblas_pointer_mode_device));
+    // the factor U can be made exactly singular, or the product of the estimate and anorm, or
+    // the unscaled solves, can overflow (a test argument; see gecon_initData)
+    const int singular = argus.get<rocblas_int>("singular", 0);
 
     rocsolver_norm_type norm_type = char2rocsolver_norm_type(norm_typeC);
     rocblas_int hot_calls = argus.iters;
@@ -336,13 +423,13 @@ void testing_gecon(Arguments& argus)
     // check computations
     if(argus.unit_check || argus.norm_check)
         gecon_getError<T, I, S>(handle, norm_type, n, dA, lda, danorm, drcond, hA, hipiv, hanorm,
-                                hrcond, hrcond_res, &max_error);
+                                hrcond, hrcond_res, &max_error, singular);
 
     // collect performance data
     if(argus.timing)
         gecon_getPerfData<T, I, S>(handle, norm_type, n, dA, lda, danorm, drcond, hA, hipiv, hanorm,
                                    hrcond, &gpu_time_used, &cpu_time_used, hot_calls, argus.profile,
-                                   argus.profile_kernels, argus.perf);
+                                   argus.profile_kernels, argus.perf, singular);
 
     // validate results for rocsolver-test
     // using n * machine_precision as tolerance

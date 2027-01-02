@@ -342,8 +342,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zlange_64(rocblas_handle handle,
     where A is the matrix in its factorized form as returned by \ref rocsolver_sgetrf "GETRF", and the
     norm can be the 1-norm or the infinity-norm.
 
-    The computed rcond will be a lower bound on the actual rcond. When rcond is close to zero, the matrix
-    A is poorly conditioned (nearly singular). When rcond is close to 1, the matrix A is well conditioned.
+    The norm of \f$A^{-1}\f$ is estimated from below, so the computed rcond is not smaller than the
+    actual rcond (up to rounding errors). When rcond is close to zero, the matrix A is poorly
+    conditioned (nearly singular). When rcond is close to 1, the matrix A is well conditioned.
+    If U has an exactly zero diagonal entry, or if the solves of the estimation (which are not scaled)
+    give an element that is not finite (A is numerically singular, or has NaN entries), rcond is zero.
 
     @param[in]
     handle      rocblas_handle.
@@ -361,8 +364,12 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zlange_64(rocblas_handle handle,
     lda         rocblas_int. lda >= n.
                 The leading dimension of A.
     @param[in]
-    anorm       pointer to real type. Scalar on the GPU.
+    anorm       pointer to real type. Scalar on the GPU. anorm >= 0 if n > 0 (otherwise
+                rocblas_status_invalid_value is returned and rcond is not changed).
                 The norm of the original matrix A (before factorization) as returned by \ref rocsolver_slange "LANGE".
+                If anorm is zero or infinite, rcond is set to zero; if anorm is NaN, rcond is NaN
+                (in these two last cases, LAPACK's xGECON also returns INFO = -5; here the status is
+                rocblas_status_success).
     @param[out]
     rcond       pointer to real type. Scalar on the GPU.
                 The reciprocal condition number estimate.

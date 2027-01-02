@@ -3483,7 +3483,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(LACN2_BLOCKSIZE)
         for(I i = tid; i < n; i += LACN2_BLOCKSIZE)
         {
             // we write over old x
-            T sign = (i % 2 == 0) ? T(1) : T(-1);
+            const S sign = (i % 2 == 0) ? S(1) : S(-1);
             x[i] = T(sign * (S(1) + S(i) / S(n - 1)));
         }
         if(tid == 0)
@@ -3586,7 +3586,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(LACN2_BLOCKSIZE) lacn2_jump4(const I n,
     {
         for(rocblas_int i = tid; i < n; i += LACN2_BLOCKSIZE)
         {
-            T sign = (i % 2 == 0) ? T(1) : T(-1);
+            const S sign = (i % 2 == 0) ? S(1) : S(-1);
             x[i] = T(sign * (S(1) + S(i) / S(n - 1)));
         }
         if(tid == 0)
