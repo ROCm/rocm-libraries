@@ -301,25 +301,15 @@ size_t grid_analytical(const problem_t& problem,
   // compute how many 32×32 tiles are needed in each dim,
   // then multiply to get total grid size:
   size_t grid = ((M + MT_M - 1) / MT_M) * ((N + MT_N - 1) / MT_N) * batch;
+  if (grid == 0) return 0;
 
   // Honor the caller's CU budget (problem.num_cus); 0 means use all CUs.
   const size_t cu_count = resolve_num_cus(problem.num_cus, hardware.N_CU);
   size_t max_hw_split = std::floor(cu_count / grid);
   size_t MAX_SPLIT    = std::min(biggest_allowable_split, max_hw_split);
 
-  size_t best_split   = 1;
-  double best_latency = std::numeric_limits<double>::infinity();
-
-  for (size_t split = 1; split <= MAX_SPLIT; ++split) {
-    double latency = gemm::compute_total_latency(problem, hardware, config);
-
-    if (latency < best_latency) {
-      best_latency = latency;
-      best_split   = split;
-    }
-    best_latency = latency;
-    best_split   = split;
-  }
+  // Calling compute_total_latency here would re-enter grid selection.
+  const size_t best_split = std::max<size_t>(MAX_SPLIT, 1);
 
   size_t best_grid = best_split * grid;
 
@@ -451,6 +441,7 @@ size_t grid_k_split_aware(const problem_t& problem,
 
   size_t tiles = compute_number_of_output_tiles(
       config.mt.m, config.mt.n, problem.size.m, problem.size.n, problem.batch);
+  if (tiles == 0) return 0;
 
   size_t sk_grid = tiles;  // Fallback if no good fractional tile is found
   if (cu_budget > 0) sk_grid = std::min(sk_grid, cu_budget);

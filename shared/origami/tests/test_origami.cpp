@@ -214,12 +214,8 @@ TEST_CASE("Origami: gfx1250 complex matrix instructions", "[origami]") {
     const char* string_dtype;
   };
 
-  const ComplexMiCase cases[] = {{origami::data_type_t::ComplexFloat,
-                                  origami::data_type_t::Float,
-                                  "c32"},
-                                 {origami::data_type_t::ComplexDouble,
-                                  origami::data_type_t::Double,
-                                  "c64"}};
+  const ComplexMiCase cases[] = {
+      {origami::data_type_t::ComplexFloat, origami::data_type_t::Float, "c32"}};
 
   for (const auto& tc : cases) {
     DYNAMIC_SECTION(tc.string_dtype) {
@@ -239,6 +235,13 @@ TEST_CASE("Origami: gfx1250 complex matrix instructions", "[origami]") {
       REQUIRE(from_string.size() == 1);
       REQUIRE(from_string[0] == instructions[0]);
     }
+  }
+
+  // gfx1250 has no f64 matrix instruction: DGEMM and ZGEMM run v_fma_f64.
+  SECTION("f64 and c64") {
+    REQUIRE(hardware.get_valid_matrix_instructions(origami::data_type_t::Double).empty());
+    REQUIRE(hardware.get_valid_matrix_instructions(origami::data_type_t::ComplexDouble).empty());
+    REQUIRE(hardware.get_valid_matrix_instructions(origami::string_to_datatype("c64")).empty());
   }
 }
 

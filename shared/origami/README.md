@@ -97,6 +97,9 @@ int main() {
 }
 ```
 
+For f32 and f64 GEMMs on RDNA and f64 GEMMs on gfx1250, set `config.mi = {1, 1, 64}`.
+Origami estimates compute time using the single-issue vector FMA rate.
+
 ## Supported GPUs
 
 | LLVM Target | GPUs | Functional | Optimized |

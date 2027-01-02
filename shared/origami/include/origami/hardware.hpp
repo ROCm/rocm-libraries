@@ -769,9 +769,7 @@ class ORIGAMI_EXPORT hardware_t {
          }},
         {architecture_t::gfx1250,
          {
-             // F64
-             // DGEMM: V_WMMA_F64_16x16x4_F64, 16x4 F64 x 4x16 F64 = 16x16 F64
-             {matrix_instruction(16, 16, 4, data_type_t::Double), 16},
+             // F64: no matrix instruction. DGEMM and ZGEMM run v_fma_f64.
 
              // F32
              // SGEMM: V_WMMA_F32_16X16X4_F32, 16x4 F32 x 4x16 F32 = 16x16 F32
@@ -779,9 +777,6 @@ class ORIGAMI_EXPORT hardware_t {
 
              // CGEMM: same tile shape as SGEMM, 4x real latency
              {matrix_instruction(16, 16, 4, data_type_t::ComplexFloat), 64},
-
-             // ZGEMM: same tile shape as DGEMM, 4x real latency
-             {matrix_instruction(16, 16, 4, data_type_t::ComplexDouble), 64},
 
              // F16
              // HHS: V_WMMA_F16_16X16X32_F16, 16x32 F16 x 32x16 F16 = 16x16 F16
@@ -1182,6 +1177,41 @@ class ORIGAMI_EXPORT hardware_t {
       case architecture_t::gfx950:
       case architecture_t::gfx1250: return 256;
       default: return 128;
+    }
+  }
+
+  /**
+   * @brief Single-issue vector FMAs per CU per clock, or 0 if unknown.
+   *
+   * Excludes VOPD dual issue. RDNA f64 is assumed to run at 1/16 of the f32 rate.
+   * gfx1250 f64 runs at 1/32: a v_fma_f64 holds its SIMD for 32 clocks (LLVM
+   * GFX1250BlockingCycles).
+   */
+  static constexpr size_t get_vector_fma_per_clk_per_cu(architecture_t arch,
+                                                        data_type_t dtype) noexcept {
+    size_t f64_divisor = 0;
+    switch (arch) {
+      case architecture_t::gfx90a:
+      case architecture_t::gfx942:
+      case architecture_t::gfx950: f64_divisor = 1; break;
+      case architecture_t::gfx1200:
+      case architecture_t::gfx1201:
+      case architecture_t::gfx1170:
+      case architecture_t::gfx1171:
+      case architecture_t::gfx1100:
+      case architecture_t::gfx1101:
+      case architecture_t::gfx1150:
+      case architecture_t::gfx1151:
+      case architecture_t::gfx1152:
+      case architecture_t::gfx1153: f64_divisor = 16; break;
+      case architecture_t::gfx1250: f64_divisor = 32; break;
+      default: return 0;
+    }
+    const size_t f32 = get_simds_per_cu(arch) * get_simd_lanes(arch);
+    switch (dtype) {
+      case data_type_t::Float: return f32;
+      case data_type_t::Double: return f32 / f64_divisor;
+      default: return 0;
     }
   }
 
