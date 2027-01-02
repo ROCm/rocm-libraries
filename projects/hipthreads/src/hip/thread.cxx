@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
+#include <type_traits>
 #include <hip/atomic>
 // For cuda::std::__cccl_thread_sleep_for / cuda::std::__libcpp_thread_sleep_for(__ns)
 #include <hip/std/atomic>
@@ -481,6 +483,13 @@ static __host__ void notifyDeviceThereMightNotBeAnyMoreWork [[maybe_unused]] (bo
     }
 }
 
+namespace {
+// noexcept: may run during unwinding from a HIP_CHECK.
+struct EventDeleter {
+    void operator()(hipEvent_t event) const noexcept { (void)hipEventDestroy(event); }
+};
+} // namespace
+
 // TODO: Should we return a thrust::unique_ptr instead?
 __host__ ::std::unique_ptr<WorkNode_Header, WorkNodeDeleter> WorkNode_Header::sendToGPU(WorkNode_Header **new_location) {
     prepDeviceForWork();
@@ -489,9 +498,11 @@ __host__ ::std::unique_ptr<WorkNode_Header, WorkNodeDeleter> WorkNode_Header::se
 
     ::std::unique_ptr<WorkNode_Header, WorkNodeDeleter> worknode_d(static_cast<WorkNode_Header *>(hip::malloc(this->worknodeSize)));
     __LIBHIPTHREADS_HIP_CHECK__(hipMemcpyAsync(worknode_d.get(), this, this->worknodeSize, hipMemcpyHostToDevice, getEnqueingStream()));
-    hipEvent_t copyFinished;
-    __LIBHIPTHREADS_HIP_CHECK__(hipEventCreate(&copyFinished));
-    __LIBHIPTHREADS_HIP_CHECK__(hipEventRecord(copyFinished, getEnqueingStream()));
+    // Owned so it's destroyed even if a HIP call below throws (ROCM-32182).
+    hipEvent_t rawCopyFinished;
+    __LIBHIPTHREADS_HIP_CHECK__(hipEventCreateWithFlags(&rawCopyFinished, hipEventDisableTiming));
+    ::std::unique_ptr<::std::remove_pointer_t<hipEvent_t>, EventDeleter> copyFinished(rawCopyFinished);
+    __LIBHIPTHREADS_HIP_CHECK__(hipEventRecord(copyFinished.get(), getEnqueingStream()));
 
     // *new_location = worknode_d.get();
     __LIBHIPTHREADS_HIP_CHECK__(hipStreamWriteValue64(getEnqueingStream(), new_location, reinterpret_cast<uintptr_t>(worknode_d.get()), 0));
@@ -509,7 +520,7 @@ __host__ ::std::unique_ptr<WorkNode_Header, WorkNodeDeleter> WorkNode_Header::se
 
     // __LIBHIPTHREADS_HIP_CHECK__(hipMemsetAsync(new_location, (reinterpret_cast<uintptr_t>(worknode_d.get()) & 0xFF) | 0x1, 1, getEnqueingStream()));
 
-    __LIBHIPTHREADS_HIP_CHECK__(hipEventSynchronize(copyFinished));
+    __LIBHIPTHREADS_HIP_CHECK__(hipEventSynchronize(copyFinished.get()));
     return worknode_d;
 }
 __host__ ::std::unique_ptr<WorkNode_Header, WorkNodeDeleter> WorkNode_Header::sendToGPU() {
