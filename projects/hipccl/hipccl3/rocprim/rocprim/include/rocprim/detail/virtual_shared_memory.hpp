@@ -22,6 +22,7 @@
 #define ROCPRIM_VSMEM_HPP_
 
 #include "../config.hpp"
+#include "../device/config_types.hpp"
 #include "../types.hpp"
 
 BEGIN_ROCPRIM_NAMESPACE
@@ -38,8 +39,10 @@ struct vsmem_t
     void* gmem_ptr;
 };
 
-// The maximum amount of static shared memory available
-// per thread block (64K)
+// The maximum amount of static shared memory available per thread block on every
+// supported GPU (64K). The host sizes virtual shared memory with this limit, so the
+// buffer is large enough whatever code object runs on the device.
+// Some architectures provide more; see `max_lds_per_block`.
 static constexpr std::size_t max_smem_per_block = 1 << 16;
 
 // Per-block virtual shared memory may be padded to make sure
@@ -60,8 +63,21 @@ private:
     // required by the algorithm
     static constexpr std::size_t required_smem = sizeof(typename AgentT::storage_type);
 
-    // Whether we need to allocate global memory-backed virtual shared memory
+    // Host side: whether the host must allocate global memory-backed virtual shared memory.
+    // Uses the 64K limit every GPU provides, because the host cannot know at compile time
+    // which code object will run (for example a generic target, or an overridden gfx version).
     static constexpr bool needs_vsmem = required_smem > max_smem_per_block;
+
+    // Device side: whether this code object has to use virtual shared memory.
+    // Uses the architecture the code is being compiled for. In the host pass, and for
+    // generic or SPIR-V targets, `device_target_arch()` returns `unknown`, which gives 64K.
+    // Because every architecture's limit is >= 64K, `device_needs_vsmem` implies
+    // `needs_vsmem`, so the host has always allocated the buffer the device reads.
+    static constexpr bool device_needs_vsmem
+        = required_smem > max_lds_per_block(device_target_arch());
+
+    static_assert(!device_needs_vsmem || needs_vsmem,
+                  "Device-side vsmem requires a host-side vsmem allocation.");
 
     // Padding bytes to an integer multiple of `cache_line_size`.
     // Only applies to virtual shared memory
@@ -74,10 +90,12 @@ public:
     // Type alias to be used for static temporary storage
     // declaration within the algorithm's kernel
     using static_temp_storage_t =
-        typename std::conditional<needs_vsmem, empty_type, typename AgentT::storage_type>::type;
+        typename std::conditional<device_needs_vsmem, empty_type, typename AgentT::storage_type>::
+            type;
 
-    // The amount of global memory-backed virtual shared memory needed,
-    // padded to an integer multiple of 128 bytes
+    // The amount of global memory-backed virtual shared memory the host allocates per block,
+    // padded to an integer multiple of 128 bytes. On GPUs with more LDS the kernel may keep
+    // its storage in LDS instead, and this buffer is then unused.
     static constexpr std::size_t vsmem_per_block
         = needs_vsmem ? (required_smem + padding_bytes) : 0;
 
