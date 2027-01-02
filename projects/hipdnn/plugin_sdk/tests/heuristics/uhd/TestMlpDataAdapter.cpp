@@ -340,6 +340,26 @@ TEST(TestMlpDataAdapter, HiddenLayersAreFollowedBySilu)
         const double z = std::copysign(std::log1p(std::fabs(x)), x);
         EXPECT_NEAR(adapter->score({x}), z * std::tanh(z / 2.0), TOLERANCE) << "x " << x;
     }
+
+    // A large negative finite hidden activation (< -88) saturates silu to 0 instead of leaking
+    // v / exp(88), matching Python's exp(-z) overflow to +inf.
+    const auto veryNegative = loadTiny([](fb::MlpModelT& model) {
+        model.inputs[0]->scale = 1e-30;
+        auto& network = *model.networks[0];
+        auto& first = *network.layers[0];
+        first.weights = {-1e8F};
+        first.biases = {0.0F};
+        auto second = std::make_unique<fb::MlpLayerT>();
+        second->inputs = 1;
+        second->outputs = 1;
+        second->weights = {1.0F};
+        second->biases = {0.0F};
+        network.layers.push_back(std::move(second));
+        model.target_mean = 0.0;
+        model.target_scale = 1.0;
+    });
+    ASSERT_NE(veryNegative, nullptr);
+    EXPECT_EQ(veryNegative->score({1.0}), 0.0);
 }
 
 TEST(TestMlpDataAdapter, LayersWiderThanOneBlockScoreAsAReferenceDoes)
@@ -391,6 +411,57 @@ TEST(TestMlpDataAdapter, ARowTheModelCannotEncodeIsDeclined)
     // ...but one in a slot no input reads does not matter, and a NaN is only missing.
     EXPECT_TRUE(std::isfinite(adapter->score({1.0, 2.0, INF, 4.0})));
     EXPECT_TRUE(std::isfinite(adapter->score({NAN_VALUE, NAN_VALUE, NAN_VALUE, NAN_VALUE})));
+}
+
+TEST(TestMlpDataAdapter, AnInputBeyondFloatRangeIsDeclined)
+{
+    const auto adapter = loadTiny([](fb::MlpModelT& model) { model.inputs[0]->scale = 1e-300; });
+    ASSERT_NE(adapter, nullptr);
+    EXPECT_TRUE(std::isnan(adapter->score({1.0})));
+    EXPECT_TRUE(std::isnan(adapter->score({-1.0})));
+    EXPECT_TRUE(std::isfinite(adapter->score({0.0})));
+}
+
+TEST(TestMlpDataAdapter, AnOverflowingNetworkOutputIsDeclined)
+{
+    const auto single = loadTiny([](fb::MlpModelT& model) {
+        model.inputs[0]->scale = 1e-30;
+        model.networks[0]->layers[0]->weights = {1e30F};
+    });
+    ASSERT_NE(single, nullptr);
+    EXPECT_TRUE(std::isnan(single->score({1.0})));
+
+    // Multi-layer overflow through silu: layer 0 produces {+inf, +inf} (silu(+inf) == +inf), and
+    // layer 1 subtracts them to NaN before silu so the NaN-safe clamp is exercised (for UBSan
+    // float-cast-overflow) without depending on silu(-inf).
+    const auto multi = loadTiny([](fb::MlpModelT& model) {
+        model.inputs[0]->scale = 1e-30;
+        model.networks[0]->layers.clear();
+
+        auto layer0 = std::make_unique<fb::MlpLayerT>();
+        layer0->inputs = 1;
+        layer0->outputs = 2;
+        layer0->weights = {1e30F, 1e30F};
+        layer0->biases = {0.0F, 0.0F};
+
+        auto layer1 = std::make_unique<fb::MlpLayerT>();
+        layer1->inputs = 2;
+        layer1->outputs = 1;
+        layer1->weights = {1.0F, -1.0F};
+        layer1->biases = {0.0F};
+
+        auto layer2 = std::make_unique<fb::MlpLayerT>();
+        layer2->inputs = 1;
+        layer2->outputs = 1;
+        layer2->weights = {1.0F};
+        layer2->biases = {0.0F};
+
+        model.networks[0]->layers.push_back(std::move(layer0));
+        model.networks[0]->layers.push_back(std::move(layer1));
+        model.networks[0]->layers.push_back(std::move(layer2));
+    });
+    ASSERT_NE(multi, nullptr);
+    EXPECT_TRUE(std::isnan(multi->score({1.0})));
 }
 
 TEST(TestMlpDataAdapter, AnEmptyBatchScoresNothing)
