@@ -1258,3 +1258,94 @@ TEST(HipcubDeviceSegmentedReduceLargeIndicesTests, LargeIndices)
         }
     }
 }
+
+TEST(HipcubDeviceSegmentedReduceSegmentCountTests, BatchesCoverAllSegments)
+{
+#ifdef HIPCUB_ROCPRIM_API
+    const std::int64_t                                 segments = (std::int64_t{1} << 32) + 5;
+    std::vector<std::pair<std::int64_t, unsigned int>> batches;
+
+    HIP_CHECK(hipcub::detail::for_each_segment_batch(segments,
+                                                     std::int64_t{1} << 31,
+                                                     [&](std::int64_t offset, unsigned int size)
+                                                     {
+                                                         batches.emplace_back(offset, size);
+                                                         return hipSuccess;
+                                                     }));
+
+    const std::vector<std::pair<std::int64_t, unsigned int>> expected{
+        {                    0, 1u << 31},
+        {std::int64_t{1} << 31, 1u << 31},
+        {std::int64_t{1} << 32,        5}
+    };
+    ASSERT_EQ(batches, expected);
+
+    batches.clear();
+    HIP_CHECK(hipcub::detail::for_each_segment_batch(0,
+                                                     std::int64_t{1} << 31,
+                                                     [&](std::int64_t offset, unsigned int size)
+                                                     {
+                                                         batches.emplace_back(offset, size);
+                                                         return hipSuccess;
+                                                     }));
+    ASSERT_EQ(batches.size(), 1u);
+    ASSERT_EQ(batches[0], std::make_pair(std::int64_t{0}, 0u));
+#else
+    GTEST_SKIP() << "rocPRIM backend only";
+#endif
+}
+
+// More segments than a single launch can hold, so ArgMin has to split them
+TEST(HipcubDeviceSegmentedReduceSegmentCountTests, ArgMinMultipleBatches)
+{
+#ifdef HIPCUB_ROCPRIM_API
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id= " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using output_type = hipcub::KeyValuePair<int, int>;
+
+    const std::int64_t num_segments = std::int64_t{1} << 26;
+
+    const rocprim::constant_iterator<int>          d_input(1);
+    const rocprim::counting_iterator<std::int64_t> d_offsets(0);
+
+    output_type* d_output = nullptr;
+    HIP_CHECK(test_common_utils::hipMallocHelper(&d_output, sizeof(output_type) * num_segments));
+
+    size_t temp_storage_size_bytes = 0;
+    HIP_CHECK(hipcub::DeviceSegmentedReduce::ArgMin(nullptr,
+                                                    temp_storage_size_bytes,
+                                                    d_input,
+                                                    d_output,
+                                                    num_segments,
+                                                    d_offsets,
+                                                    d_offsets + 1));
+
+    void* d_temp_storage = nullptr;
+    HIP_CHECK(test_common_utils::hipMallocHelper(&d_temp_storage, temp_storage_size_bytes));
+    HIP_CHECK(hipcub::DeviceSegmentedReduce::ArgMin(d_temp_storage,
+                                                    temp_storage_size_bytes,
+                                                    d_input,
+                                                    d_output,
+                                                    num_segments,
+                                                    d_offsets,
+                                                    d_offsets + 1));
+
+    std::vector<output_type> output(num_segments);
+    HIP_CHECK(hipMemcpy(output.data(),
+                        d_output,
+                        sizeof(output_type) * num_segments,
+                        hipMemcpyDeviceToHost));
+    HIP_CHECK(hipFree(d_temp_storage));
+    HIP_CHECK(hipFree(d_output));
+
+    for(std::int64_t i = 0; i < num_segments; i++)
+    {
+        ASSERT_EQ(output[i].key, 0) << "segment " << i;
+        ASSERT_EQ(output[i].value, 1) << "segment " << i;
+    }
+#else
+    GTEST_SKIP() << "rocPRIM backend only";
+#endif
+}

@@ -42,7 +42,9 @@
 #include <rocprim/device/device_segmented_reduce.hpp> // IWYU pragma: export
 #include <rocprim/type_traits.hpp> // IWYU pragma: export
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <iterator>
 #include <limits>
 
@@ -50,6 +52,27 @@ BEGIN_HIPCUB_NAMESPACE
 
 namespace detail
 {
+
+/// Calls \p launch with the offset and size of consecutive batches of at most
+/// \p max_batch_size segments, until \p segments are covered or a call fails.
+/// \p launch is always called at least once, with size 0 if \p segments is 0.
+template<class Launch>
+inline hipError_t
+    for_each_segment_batch(std::int64_t segments, std::int64_t max_batch_size, Launch launch)
+{
+    std::int64_t offset = 0;
+    do
+    {
+        const auto batch_size
+            = static_cast<unsigned int>(std::min(segments - offset, max_batch_size));
+        const hipError_t error = launch(offset, batch_size);
+        if(error != hipSuccess)
+            return error;
+        offset += batch_size;
+    }
+    while(offset < segments);
+    return hipSuccess;
+}
 
 template<class Config,
          class Selector,
@@ -125,7 +148,7 @@ inline hipError_t segmented_arg_minmax(void*          temporary_storage,
                                        size_t&        storage_size,
                                        InputIterator  input,
                                        OutputIterator output,
-                                       unsigned int   segments,
+                                       std::int64_t   segments,
                                        OffsetIterator begin_offsets,
                                        OffsetIterator end_offsets,
                                        BinaryFunction reduce_op,
@@ -143,6 +166,9 @@ inline hipError_t segmented_arg_minmax(void*          temporary_storage,
     const auto         params = ::rocprim::detail::get_config<selector>(Config{}, current_target);
     const unsigned int block_size = params.kernel_config.block_size;
 
+    if(segments < 0)
+        return hipErrorInvalidValue;
+
     if(temporary_storage == nullptr)
     {
         // Make sure user won't try to allocate 0 bytes memory, because
@@ -151,7 +177,7 @@ inline hipError_t segmented_arg_minmax(void*          temporary_storage,
         return hipSuccess;
     }
 
-    if(segments == 0u)
+    if(segments == 0)
         return hipSuccess;
 
     std::chrono::high_resolution_clock::time_point start;
@@ -160,22 +186,28 @@ inline hipError_t segmented_arg_minmax(void*          temporary_storage,
     {
         start = std::chrono::high_resolution_clock::now();
     }
-    ROCPRIM_RETURN_ON_ERROR(
-        launch_segmented_arg_minmax<Config, selector>(current_target,
-                                                      input,
-                                                      output,
-                                                      begin_offsets,
-                                                      end_offsets,
-                                                      reduce_op,
-                                                      static_cast<result_type>(initial_value),
-                                                      static_cast<result_type>(empty_value),
-                                                      dim3(segments),
-                                                      dim3(block_size),
-                                                      0,
-                                                      stream));
-    HIPCUB_DETAIL_HIP_SYNC_AND_RETURN_ON_ERROR("segmented_arg_minmax", segments, start);
-
-    return hipSuccess;
+    // HIP supports at most (2^32 - 1) threads per launch
+    return for_each_segment_batch(
+        segments,
+        0xffffffff / block_size,
+        [&](std::int64_t offset, unsigned int batch_size) -> hipError_t
+        {
+            ROCPRIM_RETURN_ON_ERROR(launch_segmented_arg_minmax<Config, selector>(
+                current_target,
+                input,
+                output + offset,
+                begin_offsets + offset,
+                end_offsets + offset,
+                reduce_op,
+                static_cast<result_type>(initial_value),
+                static_cast<result_type>(empty_value),
+                dim3(batch_size),
+                dim3(block_size),
+                0,
+                stream));
+            HIPCUB_DETAIL_HIP_SYNC_AND_RETURN_ON_ERROR("segmented_arg_minmax", batch_size, start);
+            return hipSuccess;
+        });
 }
 
 } // namespace detail
@@ -192,24 +224,35 @@ struct DeviceSegmentedReduce
                              size_t&         temp_storage_bytes,
                              InputIteratorT  d_in,
                              OutputIteratorT d_out,
-                             int             num_segments,
+                             std::int64_t    num_segments,
                              OffsetIteratorT d_begin_offsets,
                              OffsetIteratorT d_end_offsets,
                              ReductionOp     reduction_op,
                              T               initial_value,
                              hipStream_t     stream = 0)
     {
-        return ::rocprim::segmented_reduce(
-            d_temp_storage,
-            temp_storage_bytes,
-            d_in,
-            d_out,
+        if(num_segments < 0)
+            return hipErrorInvalidValue;
+
+        // rocPRIM takes the segment count as unsigned int
+        return detail::for_each_segment_batch(
             num_segments,
-            d_begin_offsets,
-            d_end_offsets,
-            ::hipcub::detail::convert_result_type<InputIteratorT, OutputIteratorT>(reduction_op),
-            initial_value,
-            stream);
+            std::numeric_limits<unsigned int>::max(),
+            [&](std::int64_t offset, unsigned int segments)
+            {
+                return ::rocprim::segmented_reduce(
+                    d_temp_storage,
+                    temp_storage_bytes,
+                    d_in,
+                    d_out + offset,
+                    segments,
+                    d_begin_offsets + offset,
+                    d_end_offsets + offset,
+                    ::hipcub::detail::convert_result_type<InputIteratorT, OutputIteratorT>(
+                        reduction_op),
+                    initial_value,
+                    stream);
+            });
     }
 
     template<typename InputIteratorT,
@@ -222,7 +265,7 @@ struct DeviceSegmentedReduce
                              size_t&         temp_storage_bytes,
                              InputIteratorT  d_in,
                              OutputIteratorT d_out,
-                             int             num_segments,
+                             std::int64_t    num_segments,
                              OffsetIteratorT d_begin_offsets,
                              OffsetIteratorT d_end_offsets,
                              ReductionOp     reduction_op,
@@ -249,7 +292,7 @@ struct DeviceSegmentedReduce
                           size_t&         temp_storage_bytes,
                           InputIteratorT  d_in,
                           OutputIteratorT d_out,
-                          int             num_segments,
+                          std::int64_t    num_segments,
                           OffsetIteratorT d_begin_offsets,
                           OffsetIteratorT d_end_offsets,
                           hipStream_t     stream = 0)
@@ -274,7 +317,7 @@ struct DeviceSegmentedReduce
                           size_t&         temp_storage_bytes,
                           InputIteratorT  d_in,
                           OutputIteratorT d_out,
-                          int             num_segments,
+                          std::int64_t    num_segments,
                           OffsetIteratorT d_begin_offsets,
                           OffsetIteratorT d_end_offsets,
                           hipStream_t     stream,
@@ -297,7 +340,7 @@ struct DeviceSegmentedReduce
                           size_t&         temp_storage_bytes,
                           InputIteratorT  d_in,
                           OutputIteratorT d_out,
-                          int             num_segments,
+                          std::int64_t    num_segments,
                           OffsetIteratorT d_begin_offsets,
                           OffsetIteratorT d_end_offsets,
                           hipStream_t     stream = 0)
@@ -322,7 +365,7 @@ struct DeviceSegmentedReduce
                           size_t&         temp_storage_bytes,
                           InputIteratorT  d_in,
                           OutputIteratorT d_out,
-                          int             num_segments,
+                          std::int64_t    num_segments,
                           OffsetIteratorT d_begin_offsets,
                           OffsetIteratorT d_end_offsets,
                           hipStream_t     stream,
@@ -345,7 +388,7 @@ struct DeviceSegmentedReduce
                              size_t&         temp_storage_bytes,
                              InputIteratorT  d_in,
                              OutputIteratorT d_out,
-                             int             num_segments,
+                             std::int64_t    num_segments,
                              OffsetIteratorT d_begin_offsets,
                              OffsetIteratorT d_end_offsets,
                              hipStream_t     stream = 0)
@@ -386,7 +429,7 @@ struct DeviceSegmentedReduce
                              size_t&         temp_storage_bytes,
                              InputIteratorT  d_in,
                              OutputIteratorT d_out,
-                             int             num_segments,
+                             std::int64_t    num_segments,
                              OffsetIteratorT d_begin_offsets,
                              OffsetIteratorT d_end_offsets,
                              hipStream_t     stream,
@@ -409,7 +452,7 @@ struct DeviceSegmentedReduce
                           size_t&         temp_storage_bytes,
                           InputIteratorT  d_in,
                           OutputIteratorT d_out,
-                          int             num_segments,
+                          std::int64_t    num_segments,
                           OffsetIteratorT d_begin_offsets,
                           OffsetIteratorT d_end_offsets,
                           hipStream_t     stream = 0)
@@ -434,7 +477,7 @@ struct DeviceSegmentedReduce
                           size_t&         temp_storage_bytes,
                           InputIteratorT  d_in,
                           OutputIteratorT d_out,
-                          int             num_segments,
+                          std::int64_t    num_segments,
                           OffsetIteratorT d_begin_offsets,
                           OffsetIteratorT d_end_offsets,
                           hipStream_t     stream,
@@ -457,7 +500,7 @@ struct DeviceSegmentedReduce
                              size_t&         temp_storage_bytes,
                              InputIteratorT  d_in,
                              OutputIteratorT d_out,
-                             int             num_segments,
+                             std::int64_t    num_segments,
                              OffsetIteratorT d_begin_offsets,
                              OffsetIteratorT d_end_offsets,
                              hipStream_t     stream = 0)
@@ -498,7 +541,7 @@ struct DeviceSegmentedReduce
                              size_t&         temp_storage_bytes,
                              InputIteratorT  d_in,
                              OutputIteratorT d_out,
-                             int             num_segments,
+                             std::int64_t    num_segments,
                              OffsetIteratorT d_begin_offsets,
                              OffsetIteratorT d_end_offsets,
                              hipStream_t     stream,
