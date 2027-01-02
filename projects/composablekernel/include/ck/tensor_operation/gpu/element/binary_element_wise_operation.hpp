@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck/utility/data_type.hpp"
+#include "ck/utility/dtype_complex.hpp"
 #include "ck/tensor_operation/gpu/element/element_wise_operation.hpp"
 
 namespace ck {
@@ -89,6 +90,21 @@ struct Add
     template <>
     __host__ __device__ constexpr void
     operator()<int8_t>(int8_t& y, const int8_t& x0, const int8_t& x1) const
+    {
+        y = x0 + x1;
+    };
+
+    template <>
+    __host__ __device__ constexpr void operator()<complex_float_t>(complex_float_t& y,
+                                                                   const complex_float_t& x0,
+                                                                   const complex_float_t& x1) const
+    {
+        y = x0 + x1;
+    };
+
+    template <>
+    __host__ __device__ constexpr void operator()<complex_double_t>(
+        complex_double_t& y, const complex_double_t& x0, const complex_double_t& x1) const
     {
         y = x0 + x1;
     };
@@ -209,6 +225,25 @@ struct Multiply
     template <>
     __host__ __device__ constexpr void
     operator()<int8_t>(int8_t& y, const int8_t& x0, const int8_t& x1) const
+    {
+        y = x0 * x1;
+    };
+
+    // The product of complex_t: each part has a relative error of at most 2 u (u is the unit
+    // roundoff, 2^-24 for float and 2^-53 for double), and infinities follow C (Annex G).
+    // Not constexpr, because the product uses fma.
+    template <>
+    __host__ __device__ void operator()<complex_float_t>(complex_float_t& y,
+                                                         const complex_float_t& x0,
+                                                         const complex_float_t& x1) const
+    {
+        y = x0 * x1;
+    };
+
+    template <>
+    __host__ __device__ void operator()<complex_double_t>(complex_double_t& y,
+                                                          const complex_double_t& x0,
+                                                          const complex_double_t& x1) const
     {
         y = x0 * x1;
     };
