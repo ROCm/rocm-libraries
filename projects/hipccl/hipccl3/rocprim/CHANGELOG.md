@@ -34,6 +34,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 * Fixed device code for architectures that rocPRIM does not recognize (for example gfx902) compiling the tuned configs of every architecture, which made builds slow and could exceed the 64 KiB shared memory limit with configs tuned for gfx950. Only the fallback config is now compiled for them. Generic targets (for example `gfx10-3-generic`) still compile every config.
 * Fixed `gfx12-5-generic` builds being treated as RDNA4 instead of CDNA5, and `gfx11-7-generic`, `gfx12-5-generic` and `gfx13-generic` not being recognized as generic targets.
 * Fixed `rocprim::block_load_direct_blocked_cast` and `rocprim::block_store_direct_blocked_cast` violating strict aliasing when copying items through the vector type. With some compilers, this could make `rocprim::transform` and algorithms built on it, such as `hipcub::DeviceFor::ForEach`, merge sort and radix sort, write zeros instead of results for some items.
+* `rocprim::merge_inplace` asked for about 2 PiB of temporary storage when both input ranges were empty, so the allocation that follows the size query failed. It now asks for the same storage as any other small merge.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 

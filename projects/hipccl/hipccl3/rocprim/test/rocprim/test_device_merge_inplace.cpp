@@ -105,6 +105,40 @@ TEST(RocprimDeviceMergeInplaceTests, Basic)
     ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(h_data, h_expected));
 }
 
+TEST(RocprimDeviceMergeInplaceTests, EmptyInput)
+{
+    using value_type = int;
+
+    // An empty merge must not ask for more temporary storage than the smallest merge that has
+    // work to do.
+    size_t empty_storage_size = 0;
+    HIP_CHECK(rocprim::merge_inplace(nullptr,
+                                     empty_storage_size,
+                                     static_cast<value_type*>(nullptr),
+                                     0,
+                                     0));
+
+    size_t one_storage_size = 0;
+    HIP_CHECK(rocprim::merge_inplace(nullptr,
+                                     one_storage_size,
+                                     static_cast<value_type*>(nullptr),
+                                     1,
+                                     1));
+
+    ASSERT_LE(empty_storage_size, one_storage_size);
+
+    common::device_ptr<void> d_temp_storage(empty_storage_size);
+
+    HIP_CHECK(rocprim::merge_inplace(d_temp_storage.get(),
+                                     empty_storage_size,
+                                     static_cast<value_type*>(nullptr),
+                                     0,
+                                     0));
+    HIP_CHECK(hipDeviceSynchronize());
+
+    d_temp_storage.free_manually();
+}
+
 struct small_sizes
 {
     std::vector<std::tuple<size_t, size_t>> operator()()
