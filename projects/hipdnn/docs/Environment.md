@@ -460,7 +460,8 @@ knobs, engine filters, or the workspace budget -- and every later run of that gr
 it however that run is configured. A ranking is written only when the sweep covered every
 engine a later run could see: one candidate per engine with no knob variants, no
 `engineIdFilter` or deselect filter, and a workspace at least as large as
-`get_autotune_workspace_size()` reports. A sweep that does not meet this still runs and still
+`get_estimated_max_workspace_size()` reports after the plan specs are added. A sweep that
+does not meet this still runs and still
 returns its results, but declines the write and reports `NOT_ATTEMPTED_PARTIAL_SWEEP`.
 
 **A re-tune refreshes the record.** Writing a ranking identical to what a shard already holds
