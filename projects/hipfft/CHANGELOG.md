@@ -16,6 +16,7 @@ Documentation for hipFFT is available at
 * `hipfftPlan1d`, `hipfftPlan2d`, `hipfftPlan3d` and `hipfftPlanMany` now destroy the plan
   and return an invalid handle when they fail, instead of returning a plan that callers
   had to destroy (aligning behavior across backends).
+* hipFFTW preserves data of output buffers at indexes in between the strides that the transform writes to.
 
 ## hipFFT 1.0.28 for ROCm 10.3
 

@@ -23,6 +23,7 @@
 #include "../../shared/environment.h"
 #include "../../shared/gpubuf.h"
 #include "../../shared/hostbuf.h"
+#include "../../shared/increment.h"
 #include "../../shared/params_gen.h"
 #include "../../shared/reference_fft_data.h"
 #include "../../shared/test_params.h"
@@ -2752,6 +2753,94 @@ namespace
         // possible nonhost buffers (may be current/other device or runtime-managed)
         std::map<std::pair<hipfftw_step, fft_io>, gpubuf> gpu_io_buffer;
 
+        // byte pattern used to initialize out-of-place output buffers, so that any modification
+        // of the data located in the holes of the output data layout (i.e., in-between output
+        // elements) can be detected
+        static constexpr int output_init_pattern = 0xcd;
+
+        void initialize_output_buffer(void* output, hipfftw_data_memory_type mem_type) const
+        {
+            const size_t output_size
+                = this->GetParam().plan_helper.get_data_byte_size(fft_io::fft_io_out);
+            if(mem_type == hipfftw_data_memory_type::pageable_host
+               || mem_type == hipfftw_data_memory_type::pinned_host)
+            {
+                std::memset(output, output_init_pattern, output_size);
+            }
+            else
+            {
+                const auto hip_status = hipMemset(output, output_init_pattern, output_size);
+                if(hip_status != hipSuccess)
+                    throw hip_runtime_error("hipMemset failed (initializing output buffer).",
+                                            hip_status);
+                const auto sync_status = hipDeviceSynchronize();
+                if(sync_status != hipSuccess)
+                    throw hip_runtime_error("hipDeviceSynchronize failed.", sync_status);
+            }
+        }
+
+        // checks that the elements of the output buffer that are not part of the output data
+        // layout still hold the initial pattern
+        void check_output_holes_are_preserved(const hostbuf& output) const
+        {
+            const hipfftw_functional_validation_params<prec>& params = this->GetParam();
+
+            const size_t elem_size
+                = params.get_array_type(fft_io::fft_io_out) == fft_array_type_real
+                      ? sizeof(hipfftw_real_t<prec>)
+                      : sizeof(hipfftw_complex_t<prec>);
+            const size_t output_size = params.plan_helper.get_data_byte_size(fft_io::fft_io_out);
+            if(output.size() < output_size || output_size % elem_size != 0)
+                throw std::runtime_error("unexpected output buffer size in "
+                                         "check_output_holes_are_preserved");
+
+            // flag the elements that are part of the output data layout
+            std::vector<bool> is_output_elem(output_size / elem_size, false);
+            const auto        olengths = params.get_olengths();
+            const auto        ostrides = params.get_ostride();
+            const auto        odist    = params.get_odist();
+            for(size_t b = 0; b < params.get_nbatch(); b++)
+            {
+                std::vector<size_t> index(olengths.size(), 0);
+                do
+                {
+                    const size_t elem_idx
+                        = b * odist
+                          + std::inner_product(
+                              index.begin(), index.end(), ostrides.begin(), size_t(0));
+                    if(elem_idx >= is_output_elem.size())
+                        throw std::runtime_error("output element index out of bounds in "
+                                                 "check_output_holes_are_preserved");
+                    is_output_elem[elem_idx] = true;
+                } while(increment_rowmajor(index, olengths));
+            }
+
+            std::vector<char> init_elem(elem_size);
+            std::memset(init_elem.data(), output_init_pattern, elem_size);
+            const auto* output_bytes          = static_cast<const char*>(output.data());
+            size_t      num_holes             = 0;
+            size_t      num_overwritten       = 0;
+            size_t      first_overwritten_idx = 0;
+            for(size_t elem_idx = 0; elem_idx < is_output_elem.size(); elem_idx++)
+            {
+                if(is_output_elem[elem_idx])
+                    continue;
+                num_holes++;
+                if(std::memcmp(output_bytes + elem_idx * elem_size, init_elem.data(), elem_size)
+                   != 0)
+                {
+                    if(num_overwritten == 0)
+                        first_overwritten_idx = elem_idx;
+                    num_overwritten++;
+                }
+            }
+            EXPECT_EQ(num_overwritten, 0)
+                << num_overwritten << " out of " << num_holes
+                << " elements located in holes of the output data layout were modified (first "
+                   "modified element index: "
+                << first_overwritten_idx << ")";
+        }
+
         void functional_test()
         {
             const hipfftw_functional_validation_params<prec>& params = this->GetParam();
@@ -2884,6 +2973,15 @@ namespace
                     }
                     GTEST_FAIL() << gtest_info.str();
                 }
+                // initialize the output buffer (after plan creation, which may use it as
+                // scratch space) to verify that data in the holes of its layout are preserved
+                if(params.get_placement() == fft_placement_notinplace)
+                {
+                    const std::pair<hipfftw_step, fft_io> exec_out_key
+                        = {hipfftw_step::plan_execution, fft_io::fft_io_out};
+                    initialize_output_buffer(test_io_ptr.at(exec_out_key),
+                                             test_io_type.at(exec_out_key));
+                }
                 params.plan_helper.execute(
                     test_io_ptr.at({hipfftw_step::plan_execution, fft_io::fft_io_in}),
                     test_io_ptr.at({hipfftw_step::plan_execution, fft_io::fft_io_out}));
@@ -2936,6 +3034,8 @@ namespace
                     throw std::runtime_error("Unexpected output memory type");
                     break;
                 }
+                if(params.get_placement() == fft_placement_notinplace)
+                    check_output_holes_are_preserved(execution_results_on_host[0]);
                 // compare results
                 const auto test_lengths = params.get_lengths();
                 const auto total_length = product(test_lengths.begin(), test_lengths.end());
@@ -3446,6 +3546,75 @@ namespace
         return ret;
     }
 
+    // out-of-place functional tests using output data layouts with holes (between elements,
+    // between dimensions, and/or between batches), for all types of output memory: the content
+    // of those holes must be preserved by hipfftw
+    template <fft_precision prec>
+    std::vector<hipfftw_functional_validation_params<prec>> params_for_output_holes_tests()
+    {
+        std::vector<hipfftw_functional_validation_params<prec>> ret;
+        if(test_prob == 0)
+            return ret;
+
+        // tuples of lengths, strides, nbatch, distance (used for both input and output)
+        const std::vector<std::tuple<std::vector<ptrdiff_t>, std::vector<ptrdiff_t>, int, int>>
+            layouts = {
+                // 1D non-unit stride, unbatched
+                {{16}, {3}, 1, 48},
+                // 1D non-unit stride
+                {{64}, {2}, 2, 140},
+                // 1D unit stride but non-contiguous batches
+                {{64}, {1}, 2, 80},
+                // 1D odd length (to test odd-length R2C/C2R)
+                {{15}, {2}, 2, 40},
+                // 2D, holes between elements and between dimensions
+                {{20, 30}, {80, 2}, 2, 1700},
+                // 2D unit stride along fastest dimension, holes between dimensions
+                {{20, 30}, {40, 1}, 2, 1000},
+                // 3D, holes between elements and between dimensions
+                {{2, 3, 4}, {40, 10, 2}, 2, 100},
+            };
+
+        hipfftw_functional_validation_params<prec> to_add;
+        to_add.execution_io = hipfftw_execution_io_args::use_creation_io;
+        for(const auto dft_kind : trans_type_range_full)
+        {
+            for(const auto& [lengths, strides, nbatch, dist] : layouts)
+            {
+                to_add.plan_helper.set_creation_args(dft_kind,
+                                                     static_cast<int>(lengths.size()),
+                                                     lengths,
+                                                     fft_placement_notinplace,
+                                                     is_fwd(dft_kind) ? FFTW_FORWARD
+                                                                      : FFTW_BACKWARD,
+                                                     FFTW_ESTIMATE,
+                                                     strides,
+                                                     strides,
+                                                     1,
+                                                     {nbatch},
+                                                     {dist},
+                                                     {dist});
+                for(const auto out_mem_type : get_possible_data_mem_types())
+                {
+                    for(auto step : {hipfftw_step::plan_creation, hipfftw_step::plan_execution})
+                    {
+                        to_add.mem_type[{step, fft_io::fft_io_in}]
+                            = hipfftw_data_memory_type::pageable_host;
+                        to_add.mem_type[{step, fft_io::fft_io_out}] = out_mem_type;
+                    }
+                    if(!to_add.can_be_tested())
+                    {
+                        throw std::runtime_error(
+                            "params_for_output_holes_tests: untestable parameters generated ("
+                            + to_add.to_string() + ")");
+                    }
+                    insert_into_unique_sorted_params(ret, to_add);
+                }
+            }
+        }
+        return ret;
+    }
+
 } // hipfftw test details' anonymous namespace
 
 //
@@ -3544,6 +3713,15 @@ INSTANTIATE_TEST_SUITE_P(hipfftw_test,
                          hipfftw_functional_validation_dp,
                          ::testing::ValuesIn(params_for_functional_tests<fft_precision_double>(
                              full_suite_size, hipfftw_token_for_functional_test)),
+                         hipfftw_functional_validation_dp::TestName);
+
+INSTANTIATE_TEST_SUITE_P(hipfftw_test_output_holes,
+                         hipfftw_functional_validation_sp,
+                         ::testing::ValuesIn(params_for_output_holes_tests<fft_precision_single>()),
+                         hipfftw_functional_validation_sp::TestName);
+INSTANTIATE_TEST_SUITE_P(hipfftw_test_output_holes,
+                         hipfftw_functional_validation_dp,
+                         ::testing::ValuesIn(params_for_output_holes_tests<fft_precision_double>()),
                          hipfftw_functional_validation_dp::TestName);
 
 // params_for_functional_tests may return empty vectors for low test probabilities.
