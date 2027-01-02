@@ -156,7 +156,9 @@ def check_device_numel(**want: tuple) -> None:
     """Raise if a device array ``name=(array, numel[, dtype])`` has the wrong
     element dtype, fewer than ``numel`` elements, or fewer bytes than the kernel
     addresses from the spec and launch extents (``array=None``: not passed,
-    skipped). See :func:`check_host_inputs`."""
+    skipped). An array that is not dense (strided, expanded or transposed) is
+    refused too: sizes derived from the shape cannot see the memory it spans.
+    See :func:`check_host_inputs`."""
     for name, spec_entry in want.items():
         if len(spec_entry) == 3:
             arr, numel, want_dtype = spec_entry
@@ -190,12 +192,17 @@ def check_device_numel(**want: tuple) -> None:
                     f"addresses {need_bytes} bytes; the kernel would read or "
                     "write past its end"
                 )
+        is_contiguous = getattr(arr, "is_contiguous", None)
+        if is_contiguous is not None and not is_contiguous():
+            raise ValueError(
+                f"{name} must be contiguous; the kernel addresses it densely"
+            )
 
 
 def check_tiles(ws, num_tiles: int, chunk: int, head_k: int) -> None:
     """Raise if a ``ChunkTiles`` workspace ``ws`` is missing, lacks any of the
-    six required tile buffers, has a wrong dtype, or holds fewer than
-    ``num_tiles`` tiles for ``(chunk, head_k)``."""
+    six required tile buffers, has a wrong dtype, is not dense, or holds fewer
+    than ``num_tiles`` tiles for ``(chunk, head_k)``."""
     if ws is None:
         raise ValueError("ws (ChunkTiles workspace) must not be None")
     cc = num_tiles * chunk * chunk

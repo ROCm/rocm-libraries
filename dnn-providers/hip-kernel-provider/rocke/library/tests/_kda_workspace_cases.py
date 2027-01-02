@@ -11,14 +11,20 @@ from types import SimpleNamespace
 
 TILES = ("a", "gk", "gq", "aqk", "kt", "dec")
 #: Each way a tile can be refused: absent, ``None``, too few elements, a dtype
-#: other than the kernel's, and a right shape and dtype with too few bytes.
-KINDS = ("missing", "none", "short", "dtype", "bytes")
+#: other than the kernel's, a right shape and dtype with too few bytes, and a
+#: right shape, dtype and byte count that is not dense in memory.
+KINDS = ("missing", "none", "short", "dtype", "bytes", "strided")
 
 _END = "the kernel would read or write past its end"
 
 
-def _stub(shape, dtype, nbytes):
-    return SimpleNamespace(shape=tuple(shape), dtype=dtype, nbytes=int(nbytes))
+def _stub(shape, dtype, nbytes, dense=True):
+    return SimpleNamespace(
+        shape=tuple(shape),
+        dtype=dtype,
+        nbytes=int(nbytes),
+        is_contiguous=lambda: dense,
+    )
 
 
 def _numel(tile, num_tiles, chunk, head_k):
@@ -73,6 +79,9 @@ def broken_workspace(tile, kind, num_tiles, chunk, head_k):
             f"{tile} holds {numel * itemsize - 1} bytes but the launch addresses "
             f"{numel * itemsize} bytes; {_END}"
         )
+    if kind == "strided":
+        ws[tile] = _stub((numel,), dtype, numel * itemsize, dense=False)
+        return ws, f"{tile} must be contiguous; the kernel addresses it densely"
     raise ValueError(kind)
 
 
