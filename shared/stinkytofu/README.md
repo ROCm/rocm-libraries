@@ -146,6 +146,11 @@ cd build && ctest
 cd build && ctest -R FileCheck
 ```
 
+For LLVM coverage, run `invoke coverage` or configure with
+`-DSTINKYTOFU_ENABLE_COVERAGE=ON`. The deprecated
+`STINKYTOFU_CODE_COVERAGE` sets the default on a fresh configure; when both
+are set, `STINKYTOFU_ENABLE_COVERAGE` wins.
+
 ## Architecture
 
 ```

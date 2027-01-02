@@ -27,7 +27,7 @@ target_include_directories(intrinsic-compiler PRIVATE
 # Custom command to compile intrinsics to .st.bc
 # This runs AFTER the main library is built
 set(INTRINSIC_DEF_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../src/ir/logical/Intrinsics.intrinsic")
-set(INTRINSIC_BC_FILE "${CMAKE_BINARY_DIR}/intrinsics.st.bc")
+set(INTRINSIC_BC_FILE "${PROJECT_BINARY_DIR}/intrinsics.st.bc")
 
 add_custom_command(
     OUTPUT "${INTRINSIC_BC_FILE}"
