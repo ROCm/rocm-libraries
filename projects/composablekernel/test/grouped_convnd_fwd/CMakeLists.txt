@@ -4,6 +4,12 @@ include(TestUtilities)
 
 # Helper function defined in cmake/TestUtilities.cmake to conditionally link device_conv libraries
 
+if(DL_KERNELS AND CK_ENABLE_FP32 AND SUPPORTED_GPU_TARGETS MATCHES "gfx1035|gfx10-3-generic"
+   AND TARGET device_grouped_conv2d_fwd_gnhwc_instance AND TARGET device_conv_operations)
+    add_test_executable(test_grouped_conv2d_fwd_dl_fp32 test_grouped_conv2d_fwd_dl_fp32.cpp)
+    target_link_libraries(test_grouped_conv2d_fwd_dl_fp32 PRIVATE utility device_conv_operations)
+endif()
+
 if(GPU_TARGETS MATCHES "gfx9|gfx11|gfx12")
     add_gtest_executable(test_grouped_convnd_fwd test_grouped_convnd_fwd.cpp)
     target_link_device_conv_libraries_if_exist(test_grouped_convnd_fwd PRIVATE utility device_conv_operations)
