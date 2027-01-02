@@ -30,7 +30,6 @@
 int main(int argc, char* argv[])
 {
     primbench::settings settings;
-    settings.size = 128 * primbench::MiB;
     primbench::executor executor(argc, argv, settings, primbench::flags::sync);
 
     CREATE_BENCHMARK(int8_t)

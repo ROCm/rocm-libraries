@@ -51,7 +51,7 @@ The ``general`` sub-object records information about the GPU, backend, monitorin
 ``settings``
 ~~~~~~~~~~~~
 
-The ``settings`` sub-object is a verbatim serialization of the ``primbench::settings`` struct. It includes every configurable field in ``primbench::settings``, including ``size``, ``hot``, ``seed``, ``json_out``, ``csv_out``, ``filter``, ``dry``, ``min_gpu_ms_per_batch``, ``min_secs``, ``noise_timeout_secs``, ``batch_window_size``, ``noise_tolerance_percent``, ``min_gpu_temp``, ``max_gpu_temp``, ``max_warming_secs``, ``max_cooling_secs``, ``output_batches``, ``spaces_per_indent``, and ``stream_blocking_timeout_secs``. When a setting is provided both programmatically and on the command line, the command-line value takes precedence.
+The ``settings`` sub-object is a verbatim serialization of the ``primbench::settings`` struct. It includes every configurable field in ``primbench::settings``, including ``size``, ``hot``, ``seed``, ``json_out``, ``csv_out``, ``filter``, ``dry``, ``entropy_window_size``, ``entropy_window_secs``, ``entropy_window_min_iters``, ``entropy_window_max_iters``, ``min_gpu_temp``, ``max_gpu_temp``, ``max_warming_secs``, ``max_cooling_secs``, ``output_iterations``, ``spaces_per_indent``, and ``stream_blocking_timeout_secs``. When a setting is provided both programmatically and on the command line, the command-line value takes precedence.
 
 Field descriptions for each setting appear in :doc:`Configure benchmark settings </how-to/configure-settings>` and :doc:`Command-line options </reference/cli-options>`.
 

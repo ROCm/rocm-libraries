@@ -85,8 +85,6 @@ void add_benchmarks(primbench::executor& executor)
 int main(int argc, char* argv[])
 {
     primbench::settings settings;
-    settings.size                    = 512 * primbench::MiB;
-    settings.noise_tolerance_percent = 2;
     primbench::executor executor(argc, argv, settings);
 
     add_benchmarks<inclusive_scan_uws_t>(executor);
