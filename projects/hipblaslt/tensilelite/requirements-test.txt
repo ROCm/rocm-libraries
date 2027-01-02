@@ -17,7 +17,7 @@ iniconfig==2.3.0
     # via pytest
 joblib==1.5.3
     # via tensilelite
-msgpack==1.1.2
+msgpack==1.2.3
     # via tensilelite
 numpy==2.2.6 ; python_full_version < '3.11'
     # via
