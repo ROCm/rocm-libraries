@@ -75,6 +75,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionPaged.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestIngestorDispatchAliases.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestIngestorScalarBindings.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestMegakernelMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPackLaunchValues.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanCodec.cpp
@@ -177,6 +178,11 @@ foreach(_tests hip_kernel_provider_tests hip_kernel_provider_census_tests)
     add_dependencies(${_tests} hkp_rocke_test_tables)
     target_include_directories(${_tests} PRIVATE "${_rocke_table_generated}")
 endforeach()
+
+# The megakernel pack builds only with its family on; its matcher cases compile with it.
+if(ENABLE_MEGAKERNEL_ENGINE)
+    target_compile_definitions(hip_kernel_provider_tests PRIVATE ENABLE_MEGAKERNEL_ENGINE=1)
+endif()
 
 # Which dense bodies read their strides, as rocKE answers it for every kernel the pack ships and
 # for one flip of each body class, for the census to hold the engine's rule to (the census suites
