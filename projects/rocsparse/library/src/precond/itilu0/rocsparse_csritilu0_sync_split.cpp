@@ -418,6 +418,15 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_sync_split>
             void*    p_buffer      = layout.get_pointer(layout_t::buffer);
             size_t   p_buffer_size = layout.get_size(layout_t::buffer);
 
+            //
+            // The capacity saved by the analysis cannot exceed what this call provides.
+            //
+            const size_t p_buffer_offset
+                = static_cast<char*>(p_buffer) - static_cast<char*>(buffer_);
+            p_buffer_size = std::min(
+                p_buffer_size,
+                (buffer_size_ > p_buffer_offset) ? buffer_size_ - p_buffer_offset : size_t(0));
+
             I host_lnnz = -1;
             I host_unnz = -1;
             RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
