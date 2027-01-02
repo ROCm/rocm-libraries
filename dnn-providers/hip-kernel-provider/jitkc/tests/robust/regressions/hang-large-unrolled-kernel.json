@@ -1,0 +1,25 @@
+{
+ "id": 18780,
+ "seed": "unrolled",
+ "what": [
+  "desc:knob-domain"
+ ],
+ "desc": "{\n  \"schema\": \"jitkc.descriptor/v0\",\n  \"name\": \"unrolled\",\n  \"kernel\": \"unrolled.jitkc\",\n  \"doc\": \"Test kernel with a compile time that grows with `steps` (straight-line code): long compiles for the worker tests.\",\n  \"params\": [\n    {\n      \"name\": \"a\",\n      \"type\": \"ptr<f32,global>\",\n      \"noalias\": true,\n      \"readonly\": true\n    },\n    {\n      \"name\": \"b\",\n      \"type\": \"ptr<f32,global>\",\n      \"noalias\": true,\n      \"readonly\": true\n    },\n    {\n      \"name\": \"c\",\n      \"type\": \"ptr<f32,global>\",\n      \"noalias\": true,\n      \"writeonly\": true\n    },\n    {\n      \"name\": \"n\",\n      \"type\": \"i32\",\n      \"facts\": [\n        \"n >= 1\"\n      ]\n    }\n  ],\n  \"knobs\": [\n    {\n      \"name\": \"steps\",\n      \"type\": \"int\",\n      \"default\": 16384,\n      \"doc\": \"unrolled FMA steps per thread\",\n      \"range\": [\n        1,\n        4611686018427387904\n      ],\n      \"pow2\": true\n    }\n  ],\n  \"launch\": {\n    \"workgroup\": [\n      \"256\"\n    ],\n    \"grid\": [\n      \"ceil_div(n, 256)\"\n    ]\n  }\n}\n",
+ "kernel": "# Copyright \u00a9 Advanced Micro Devices, Inc., or its affiliates.\n# SPDX-License-Identifier: MIT\n\n# c[i] = a chain of `steps` dependent FMAs over a[i] and b[i + k], unrolled at compile time: straight-line\n# code whose size (and compile time) grows with the knob.\nkernel: unrolled\nlanguage: jkl\ncode:\n  local i = jitkc.global_id(0)\n  jitkc.if_(i:lt(n), function()\n    local v = a[i]\n    local acc = v\n    for k = 1, knob.steps do\n      acc = jitkc.fma(acc, v, b[i + k])\n    end\n    c[i] = acc\n  end)\n",
+ "target": "gfx1151",
+ "knobs": null,
+ "fusion": null,
+ "md_seed": 0,
+ "md_mutate": false,
+ "found": {
+  "class": "hang",
+  "how": "no result within 10.0s",
+  "stderr": []
+ },
+ "expect": [
+  "ok",
+  "diagnosed"
+ ],
+ "note": "an out-of-domain knob value unrolls about 82k BIR ops: under the 262,144-op cap it compiles (about 12 s on one core) with a large-kernel warning; a compile past the worker deadline is diagnosed, never a hang",
+ "timeout": 240
+}

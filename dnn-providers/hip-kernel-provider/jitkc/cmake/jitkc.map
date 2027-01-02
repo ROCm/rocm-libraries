@@ -1,0 +1,6 @@
+/* libjitkc exports the C API only (jitkc[A-Z]*: jitkcCompile, ...); template instances of the C++ standard
+   library stay local. */
+{
+  global: jitkc[A-Z]*;
+  local: *;
+};

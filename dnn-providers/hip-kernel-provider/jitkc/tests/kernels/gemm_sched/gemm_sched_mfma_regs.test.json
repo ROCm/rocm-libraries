@@ -1,0 +1,21 @@
+{
+ "schema": "jitkc.kernel-test/v0",
+ "isa": [
+  {"target": "gfx9*", "where": "each_loop", "mnemonic": "ds_read_u16.*|ds_read_b64_tr_b16", "max": 0,
+   "why": "B comes from registers (kmajor = \"regs\"): no LDS gathers or transposing reads in the loop"},
+  {"target": "gfx9*", "where": "each_loop", "count": "lds.store.b128", "max": 4,
+   "why": "only A's tile goes through LDS (4 16-byte stores a K tile on 2 waves); B has no LDS tile"},
+  {"target": "gfx9*", "where": "each_loop", "count": "global.load.b128", "min": 20,
+   "why": "B's K runs are 16-byte loads of 8 permuted columns (16 a lane a K tile) plus A's copy (4)"},
+  {"target": "gfx9*", "where": "each_loop", "mnemonic": "v_perm_b32", "max": 64,
+   "why": "packing B's operands: one v_perm per MFMA operand dword pair, 64 a K tile (8 fragments x 2 K steps x 4 dwords on gfx950, 8 x 4 x 2 elsewhere); more means the loads were split or repacked"},
+  {"target": "gfx9[!0]*", "where": "each_loop", "count": "accvgpr_*", "max": 0,
+   "why": "AGPR accumulators stay put through the loop"},
+  {"target": "gfx9*", "where": "kernel", "count": "hazard.valu_to_mfma", "max": 0,
+   "why": "the packed B operands are VALU writes: each inline-assembly MFMA keeps its 2 waits (isa_stats hazard.valu_to_mfma)"},
+  {"target": "gfx9*", "where": "kernel", "count": "hazard.mfma_to_valu", "max": 0,
+   "why": "no MFMA result read before its pipeline waits (isa_stats hazard.mfma_to_valu)"},
+  {"target": "*", "where": "kernel", "count": "scratch_ops", "max": 0,
+   "why": "no scratch traffic: B's registers and the AGPR accumulators fit"}
+ ]
+}

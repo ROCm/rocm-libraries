@@ -1,0 +1,111 @@
+{
+ "kernel": "letarg",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 18,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 5,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 1,
+    "global.load.b32": 1,
+    "global.store.b32": 1,
+    "instructions": 71,
+    "s_waitcnt": 2,
+    "salu": 45,
+    "scalar_load": 1,
+    "valu": 12
+   }
+  },
+  "gfx1151": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 14,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 4,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 1,
+    "global.load.b32": 1,
+    "global.store.b32": 1,
+    "instructions": 70,
+    "s_waitcnt": 2,
+    "salu": 47,
+    "scalar_load": 1,
+    "valu": 10
+   }
+  },
+  "gfx942": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 18,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 5,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 1,
+    "global.load.b32": 1,
+    "global.store.b32": 1,
+    "instructions": 61,
+    "s_waitcnt": 2,
+    "salu": 45,
+    "scalar_load": 1,
+    "valu": 10
+   }
+  },
+  "gfx950": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 18,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 5,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 1,
+    "global.load.b32": 1,
+    "global.store.b32": 1,
+    "instructions": 61,
+    "s_waitcnt": 2,
+    "salu": 45,
+    "scalar_load": 1,
+    "valu": 10
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

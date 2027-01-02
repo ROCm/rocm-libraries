@@ -1,0 +1,43 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "gemm",
+ "doc": "c[M, N] = a[M, K] @ b[K, N], f32 accumulation. A kernel that reads b as [N, K] row-major gives b strides [1, K].",
+ "scalars": {
+  "M": "int",
+  "N": "int",
+  "K": "int"
+ },
+ "tensors": {
+  "a": {
+   "dims": [
+    "M",
+    "K"
+   ],
+   "io": "in"
+  },
+  "b": {
+   "dims": [
+    "K",
+    "N"
+   ],
+   "io": "in"
+  },
+  "c": {
+   "dims": [
+    "M",
+    "N"
+   ],
+   "io": "out",
+   "class": "dot",
+   "reduction": "K"
+  }
+ },
+ "flops": "2 * M * N * K",
+ "smoke": {
+  "M": 512,
+  "N": 512,
+  "K": 512
+ },
+ "reference": "refs.gemm",
+ "torch_reference": "refs.gemm_torch"
+}

@@ -1130,6 +1130,44 @@ TEST(TestIngestorGenericEngine, UnslottedGoldenSelectorRevisionPinsAKernelIdenti
         "generic-untuned-v1/d513df6a84222623789788921c89c37f9f8e70d0069ff8f97a91818090fa9a20");
 }
 
+/// A `jitkc` source enters the selector revision under its own fixed source-kind code, with
+/// its descriptor path: a kernel moved from a prebuilt object to the descriptor it was
+/// compiled from, or onto another descriptor, is a different selector. Its knob vector is the
+/// kernel's metadata, which the revision already carries.
+TEST(TestIngestorGenericEngine, AJitkcSourceEntersTheSelectorRevisionUnderItsOwnCode)
+{
+    const std::set<int> codes{detail::selectorCode(KernelSourceKind::EMBEDDED_SOURCE),
+                              detail::selectorCode(KernelSourceKind::KPACK),
+                              detail::selectorCode(KernelSourceKind::HSACO_FILE),
+                              detail::selectorCode(KernelSourceKind::ROCKE_BUILDER),
+                              detail::selectorCode(KernelSourceKind::JITKC)};
+    EXPECT_EQ(codes.size(), 5U);
+    EXPECT_EQ(detail::selectorCode(KernelSourceKind::JITKC), 4);
+
+    const auto withSource = [](KernelSourceKind kind, const std::string& file) {
+        auto set = makeUnslottedGoldenSet(/*withRanker=*/true);
+        auto& source = set.packs.front().kernels.front().source;
+        source = {};
+        source.kind = kind;
+        source.sourceFile = file;
+        return set;
+    };
+    const auto jitkc = withSource(KernelSourceKind::JITKC, "rmsnorm/rmsnorm.jitkcd.json");
+    EXPECT_NE(engineSelectorRevision(jitkc),
+              engineSelectorRevision(
+                  withSource(KernelSourceKind::EMBEDDED_SOURCE, "rmsnorm/rmsnorm.jitkcd.json")));
+    EXPECT_NE(engineSelectorRevision(jitkc),
+              engineSelectorRevision(
+                  withSource(KernelSourceKind::JITKC, "rmsnorm/rmsnorm_v2.jitkcd.json")));
+    EXPECT_EQ(
+        engineSelectorRevision(jitkc),
+        engineSelectorRevision(withSource(KernelSourceKind::JITKC, "rmsnorm/rmsnorm.jitkcd.json")));
+
+    auto otherKnobs = jitkc;
+    otherKnobs.packs.front().kernels.front().metadata[BLOCK_SIZE] = MetadataValue{int64_t{256}};
+    EXPECT_NE(engineSelectorRevision(otherKnobs), engineSelectorRevision(jitkc));
+}
+
 /// Expected digest computed independently of the C++, over the compact, key-sorted JSON
 /// `{"packs":{"<pack id>/[]":{"<kernel id>":{"sha256":"","sources":{"decode":"1…1",
 /// "merge":"2…2"}}}}}` (the kernel keeps an empty default source). A change to what it hashes

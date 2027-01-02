@@ -1,0 +1,66 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# One low-precision matrix atom on one wave (tests/test_mma_lp.cpp): std.mma's 8-bit / 4-bit atoms (std.mfma fp8,
+# bf8, i8; std.wmma fp8, bf8, iu8, iu4) or a scaled f8f6f4 atom (std.mfma.scaled_atom, std.wmma.scaled_atom).
+# A and B are dense K-contiguous packed rows (B stored N x K; values packed from the low bit); each lane loads its
+# operand with the atom's load_row, runs one atom from a zero accumulator and stores every slot's bits at its
+# c_coord. Scales: E8M0 bytes, row-major (rows x K / block). MFMA modifiers (blgp, cbsz, abid): emu = 0 passes them
+# to the instruction; emu = 1 passes none and loads what they describe instead (A from block a_src_block, B from
+# lane blgp_src): the two must give the same bits.
+kernel: mma_lp
+language: jkl
+code:
+  local mma, mfma, wmma = jitkc.import("std.mma"), jitkc.import("std.mfma"), jitkc.import("std.wmma")
+  local is_wmma = knob.family == "wmma"
+  local lane = jitkc.thread_id(0)
+  if knob.scaled == 1 then
+    local S
+    if is_wmma then S = wmma.scaled_atom{a = knob.fa, b = knob.fb, block = knob.block}
+    else S = mfma.scaled_atom{a = knob.fa, b = knob.fb, shape = knob.shape ~= "default" and knob.shape or nil} end
+    local ln = S:lanes(lane)
+    local av = S:load_row(a, ln.idx * (S.k * S.a_bits // 8), ln, "a")
+    local bv = S:load_row(b, ln.idx * (S.k * S.b_bits // 8), ln, "b")
+    local nb = S.k // S.scale_block
+    local fa, fb
+    if is_wmma then
+      local vt = "vec<i8," .. nb .. ">"
+      fa = sa:load(ln.idx * nb, vt, nb):bitcast(S.scale_type)
+      fb = sb:load(ln.idx * nb, vt, nb):bitcast(S.scale_type)
+    else
+      local r, blk = S:scale_coord(ln)
+      fa, fb = sa[r * nb + blk]:cast("i32") & 255, sb[r * nb + blk]:cast("i32") & 255
+    end
+    local acc = S:mma(av, bv, S:zero_acc(), fa, fb)
+    for i = 0, S.acc_slots - 1 do
+      local row, col = S:c_coord(ln, i)
+      c[row * S.n + col] = acc:extract(i):bitcast("i32")
+    end
+  else
+    local mods
+    if not is_wmma and knob.emu == 0 then mods = {cbsz = knob.cbsz, abid = knob.abid, blgp = knob.blgp} end
+    local A = mma.atom{ab = knob.fa, b = knob.fb ~= knob.fa and knob.fb or nil, k = knob.k > 0 and knob.k or nil,
+                       shape = (not is_wmma and knob.shape ~= "default") and knob.shape or nil, mods = mods}
+    local me = is_wmma and lane or lane % 64
+    local ln = A:lanes(me)
+    local blocks = A.blocks or 1
+    local function block(l) if blocks > 1 then return A:block(l) end return 0 end
+    local la, lb = ln, ln
+    local ablk = block(ln)
+    if not is_wmma and knob.emu == 1 then
+      local W = mfma.atom{ab = knob.fa, b = knob.fb ~= knob.fa and knob.fb or nil, shape = A.shape,
+                          mods = {cbsz = knob.cbsz, abid = knob.abid, blgp = knob.blgp}}
+      lb = A:lanes(mfma.blgp_src(knob.blgp, me))
+      ablk = W:a_src_block(block(ln))
+    end
+    local rowbytes = A.k * A.bits // 8
+    local av = A:load_row(a, (ablk * A.m + la.idx) * rowbytes, la)
+    local bv = A:load_row(b, (block(lb) * A.n + lb.idx) * rowbytes, lb)
+    local acc = A:mma(av, bv, A:zero_acc())
+    for i = 0, A.acc_slots - 1 do
+      local row, col = A:c_coord(ln, i)
+      local v = A.acc_slots == 1 and acc or acc:extract(i)
+      if A.acc ~= "i32" then v = v:bitcast("i32") end
+      c[(block(ln) * A.m + row) * A.n + col] = v
+    end
+  end

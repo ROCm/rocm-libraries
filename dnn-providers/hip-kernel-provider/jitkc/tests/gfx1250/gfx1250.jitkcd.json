@@ -1,0 +1,20 @@
+{
+ "schema": "jitkc.descriptor/v0",
+ "name": "gfx1250",
+ "std": "1",
+ "kernel": "gfx1250.jitkc",
+ "doc": "gfx1250 codegen checks (tests/gfx1250/check_gfx1250.py): one construct per `case`",
+ "params": [
+  {"name": "x", "type": "ptr<f32,global>", "readonly": true},
+  {"name": "h", "type": "ptr<f16,global>", "readonly": true},
+  {"name": "bh", "type": "ptr<bf16,global>", "readonly": true},
+  {"name": "y", "type": "ptr<f32,global>"},
+  {"name": "n", "type": "i32", "facts": ["n >= 1", "n <= 1048576"]}
+ ],
+ "knobs": [
+  {"name": "case", "type": "enum", "role": "semantic", "default": "wmma_f16",
+   "values": ["wmma_f16", "wmma_bf16", "wmma_f32", "buffer"]}
+ ],
+ "constraints": [],
+ "launch": {"workgroup": [256], "grid": ["1"]}
+}

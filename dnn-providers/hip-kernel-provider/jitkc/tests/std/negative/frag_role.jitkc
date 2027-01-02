@@ -1,0 +1,10 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Negative test: a c -> a conversion is not described for gfx11. Expected: "no c -> a conversion"
+kernel: neg_frag_role
+language: jkl
+code:
+  local A = jitkc.import("std.wmma").atom("f16")
+  local F = jitkc.import("std.frag").zero(A, "c", {tm = 1, tn = 1})
+  jitkc.import("std.frag").convert(F, "a", {via = "perm"})

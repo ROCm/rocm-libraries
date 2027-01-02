@@ -1,0 +1,52 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# L1 self-test (one wave): std.index.divisor64 against jitkc.udiv / urem on i64.
+#   per divisor i (slots 4i .. 4i+3): quotient low / high 32 bits, remainder low / high 32 bits.
+#   Divisors (wave-uniform): 1, 2, 3, 7, 2^16 + 1, 2^31 - 1, 2^31, 2^31 + 1, 2^32 - 1, 2^32 - 5, an i32 divisor,
+#   and two runtime divisors read from x (one below 2^16, one in [2^31, 2^32)).
+#   Dividends per thread: the edges 0, 1, d - 1, d, d + 1, 2^31 - 1, 2^31, 2^32 - 1, 2^32, 2^63 - 1, 2^63 - 2,
+#   2^62, (2^63 - 1) - (2^63 - 1) % d - 1 (just below a multiple of d), then random 63-bit values from x.
+kernel: std_test_index64
+language: jkl
+code:
+  local index = jitkc.import("std.index")
+  local WS = target.wave_size
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, WS, tid, tol)
+  local I64 = "i64"
+  local function c64(v) return jitkc.const(I64, v) end
+  local function u64(v) return v:ucast(I64) end
+  local MAX = c64(math.maxinteger)                  -- 2^63 - 1
+
+  -- a 63-bit value from two inputs
+  local function rand63(i, j)
+    return ((u64(x[i]) << 32) | u64(x[j])) & MAX
+  end
+
+  local divisors = {
+    c64(1), c64(2), c64(3), c64(7), c64(65537), c64(2147483647), c64(2147483648), c64(2147483649),
+    c64(4294967295), c64(4294967291),
+    jitkc.const("i32", 1000003),                     -- an i32 divisor (widened inside)
+    (u64(x[0]) & c64(0xFFFF)) + 1,                    -- runtime, [1, 2^16]
+    (u64(x[1]) & c64(0x7FFFFFFF)) + c64(2147483648),  -- runtime, [2^31, 2^32)
+  }
+  for i, d in ipairs(divisors) do
+    local D = index.divisor64(d)
+    local d64 = (d:type() == I64) and d or u64(d)
+    local edges = {
+      c64(0), c64(1), d64 - 1, d64, d64 + 1, c64(2147483647), c64(2147483648), c64(4294967295),
+      c64(4294967296), MAX, MAX - 1, c64(1) << 62, MAX - jitkc.urem(MAX, d64) - 1,
+    }
+    local v = rand63(tid + 64 * i, tid + 64 * i + 1024)
+    for e = #edges, 1, -1 do
+      v = jitkc.select(tid:eq(e - 1), edges[e], v)
+    end
+    local q, r = D:divrem(v)
+    local wq, wr = jitkc.udiv(v, d64), jitkc.urem(v, d64)
+    local s = 4 * (i - 1)
+    U:put(s, q, wq)
+    U:put(s + 1, jitkc.ushr(q, c64(32)), jitkc.ushr(wq, c64(32)))
+    U:put(s + 2, r, wr)
+    U:put(s + 3, jitkc.ushr(r, c64(32)), jitkc.ushr(wr, c64(32)))
+  end

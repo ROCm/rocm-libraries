@@ -1,0 +1,47 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "layernorm",
+ "doc": "y = (x - mean) * rsqrt(var + eps) * gamma + beta, per row (biased variance).",
+ "scalars": {
+  "rows": "int",
+  "cols": "int",
+  "eps": "float"
+ },
+ "tensors": {
+  "x": {
+   "dims": [
+    "rows",
+    "cols"
+   ],
+   "io": "in"
+  },
+  "gamma": {
+   "dims": [
+    "cols"
+   ],
+   "io": "in"
+  },
+  "beta": {
+   "dims": [
+    "cols"
+   ],
+   "io": "in"
+  },
+  "y": {
+   "dims": [
+    "rows",
+    "cols"
+   ],
+   "io": "out",
+   "class": "norm",
+   "reduction": "cols"
+  }
+ },
+ "smoke": {
+  "rows": 64,
+  "cols": 4096,
+  "eps": 1e-05
+ },
+ "reference": "refs.layernorm",
+ "torch_reference": "refs.layernorm_torch"
+}

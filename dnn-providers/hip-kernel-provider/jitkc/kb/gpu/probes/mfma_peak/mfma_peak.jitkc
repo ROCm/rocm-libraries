@@ -1,0 +1,27 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Register-only MFMA loop: the power-capped matrix ceiling (kb/gpu/cdna-profiling.md, "Power and clock").
+# Each lane reads its operands once from random data, then every wave issues `chains` independent
+# MFMAs per trip with no global or LDS traffic in the loop. FLOPs = 2 m n k x chains x iters x waves.
+kernel: mfma_peak
+language: jkl
+code:
+  local A = jitkc.import("std.mfma").atom{ab = knob.dtype, shape = knob.shape}
+  local acc_slots = A.m == 32 and 16 or 4
+  local gid = jitkc.global_id(0)
+  local VT = "vec<" .. knob.dtype .. ",8>"
+  local oa, ob = A:split(x:load(gid * 16, VT)), A:split(x:load(gid * 16 + 8, VT))
+  local a, b = oa[1], ob[1]
+  local Z = jitkc.splat(jitkc.const("f32", 0.0), acc_slots)
+  local init = {}
+  for i = 1, knob.chains do init[i] = Z end
+  local res = {jitkc.for_(0, iters, 1, init, function(_, ...)
+    local cs = {...}
+    local out = {}
+    for i = 1, knob.chains do out[i] = A:mma(a, b, cs[i]) end
+    return table.unpack(out)
+  end)}
+  local s = jitkc.const("f32", 0.0)
+  for i = 1, knob.chains do for e = 0, acc_slots - 1 do s = s + res[i]:extract(e) end end
+  y[gid] = s

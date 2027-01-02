@@ -1,0 +1,43 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "transpose",
+ "doc": "Batched 2-D transpose: y[b, c, r] = x[b, r, c] for x [B, R, C]. NCHW -> NHWC is B = N, R = C, C = H W; KCRS -> KRSC is B = K, R = C, C = R S.",
+ "scalars": {
+  "B": "int",
+  "R": "int",
+  "C": "int"
+ },
+ "tensors": {
+  "x": {
+   "dims": [
+    "B",
+    "R",
+    "C"
+   ],
+   "io": "in"
+  },
+  "y": {
+   "dims": [
+    "B",
+    "C",
+    "R"
+   ],
+   "io": "out",
+   "class": "elementwise"
+  }
+ },
+ "smoke": [
+  {
+   "B": 3,
+   "R": 96,
+   "C": 136
+  },
+  {
+   "B": 2,
+   "R": 37,
+   "C": 51
+  }
+ ],
+ "reference": "refs.transpose",
+ "torch_reference": "refs.transpose_torch"
+}

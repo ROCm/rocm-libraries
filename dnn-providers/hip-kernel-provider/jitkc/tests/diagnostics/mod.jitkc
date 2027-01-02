@@ -1,0 +1,31 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# Module-system regression kernel; check_diagnostics.py asserts lines here and in modules/diagmod/*.lua.
+kernel: mod
+language: jkl
+code:
+  local i = jitkc.thread_id(0)
+  local c = knob.case
+  if c == "ok" then
+    local good = jitkc.import("diagmod.good")
+    x[i] = good.twice(x[i])
+  elseif c == "err" then
+    local good = jitkc.import("diagmod.good")
+    good.bad_compare(i, n)                       -- line 14: raises inside the module
+  elseif c == "escape" then
+    local good = jitkc.import("diagmod.good")
+    local v = good.loop_value(n)                 -- line 17: value made inside a module's for_
+    x[0] = v                                     -- line 18: used after it
+  elseif c == "missing" then
+    jitkc.import("diagmod.nothere")
+  elseif c == "dynamic" then
+    local name = "diagmod" .. ".other"
+    jitkc.import(name)
+  elseif c == "cycle" then
+    jitkc.import("diagmod.cyc_a")
+  elseif c == "shadow" then
+    jitkc.import("std.shadowtest")                 -- exists under modules/std/, which std never searches
+  elseif c == "wmma" then
+    local W = jitkc.import("std.wmma").atom("f16")
+    x[i] = 1.0
+  end

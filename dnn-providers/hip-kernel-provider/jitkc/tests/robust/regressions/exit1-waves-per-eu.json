@@ -1,0 +1,17 @@
+{
+ "id": 0,
+ "seed": "vector_add",
+ "what": [
+  "jitkc.fn_attr('amdgpu-waves-per-eu', '-1')"
+ ],
+ "desc": "{\n  \"schema\": \"jitkc.descriptor/v0\",\n  \"name\": \"vector_add\",\n  \"kernel\": \"vector_add.jitkc\",\n  \"params\": [\n    {\"name\": \"a\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true},\n    {\"name\": \"b\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true},\n    {\"name\": \"c\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"writeonly\": true},\n    {\"name\": \"n\", \"type\": \"i32\", \"facts\": [\"n >= 1\"]}\n  ],\n  \"knobs\": [\n    {\"name\": \"dtype\", \"type\": \"enum\", \"values\": [\"f16\", \"bf16\", \"f32\"], \"default\": \"f32\", \"role\": \"semantic\"},\n    {\"name\": \"block\", \"type\": \"int\", \"values\": [64, 128, 256, 512], \"default\": 256}\n  ],\n  \"constraints\": [\"block % target.wave_size == 0\"],\n  \"launch\": {\"workgroup\": [\"block\"], \"grid\": [\"ceil_div(n, block)\"]},\n  \"fusion\": {\"epilogues\": [{\"name\": \"c\", \"param\": \"c\", \"coords\": [\"i\"], \"compute\": \"f32\"}]}\n}\n",
+ "kernel": "# c[i] = a[i] + b[i], with an epilogue fusion hook on c.\nkernel: vector_add\nlanguage: jkl\ncode:\n  jitkc.fn_attr('amdgpu-waves-per-eu', '-1')\n  local i = jitkc.global_id(0)\n  jitkc.if_(i:lt(n), function()\n    local s = a[i] + b[i]\n    c[i] = jitkc.epilogue(\"c\", s, {i = i}, i:lt(n))\n  end)\n",
+ "target": "gfx1151",
+ "knobs": null,
+ "fusion": null,
+ "md_seed": 0,
+ "md_mutate": false,
+ "expect": [
+  "diagnosed"
+ ]
+}

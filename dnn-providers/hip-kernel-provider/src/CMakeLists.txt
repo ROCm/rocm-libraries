@@ -951,6 +951,14 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         endif()
     endif()
 
+    # Lanes of engines an optional component registers from outside this directory: each command named in the
+    # global property HKP_LANE_REGISTRARS is called here, in this directory's scope (its test environment, the
+    # integration-test helpers, the census shards), before the census is finalized below.
+    get_property(_hkp_lane_registrars GLOBAL PROPERTY HKP_LANE_REGISTRARS)
+    foreach(_hkp_lane_registrar IN LISTS _hkp_lane_registrars)
+        cmake_language(CALL ${_hkp_lane_registrar})
+    endforeach()
+
     # The FlyDSL SDPA backward engines, hipkernel:flydsl_sdpa_bwd_split and
     # hipkernel:flydsl_sdpa_bwd_merged. Split ships concrete gfx950, gfx942, gfx90a and gfx1250
     # content, plus gfx11-generic and gfx12-generic content that expands to each member this build

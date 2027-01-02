@@ -1,0 +1,40 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "stencil2d",
+  "std": "1",
+  "kernel": "stencil2d.jitkc",
+  "params": [
+    {"name": "x", "type": "ptr<${dtype},global>", "tensor": {"dims": ["N", "C", "H", "W"], "strides": ["H * W * C", "1", "W * C", "C"]}, "noalias": true, "readonly": true, "doc": "N,H,W,C packed"},
+    {"name": "w", "type": "ptr<${dtype},global>", "tensor": {"dims": ["K", "C", "R", "S"], "strides": ["R * S * C", "1", "S * C", "C"]}, "noalias": true, "readonly": true, "doc": "K,R,S,C packed"},
+    {"name": "y", "type": "ptr<${dtype},global>", "tensor": {"dims": ["N", "K", "P", "Q"], "strides": ["P * Q * K", "1", "Q * K", "K"]}, "noalias": true, "writeonly": true, "doc": "N,P,Q,K packed"},
+    {"name": "N", "type": "i32", "facts": ["N >= 1"]},
+    {"name": "H", "type": "i32", "facts": ["H >= 1"]},
+    {"name": "W", "type": "i32", "facts": ["W >= 1"]},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]},
+    {"name": "P", "type": "i32", "facts": ["P == (H + 2 * pad - dil * (R - 1) - 1) / stride + 1"]},
+    {"name": "Q", "type": "i32", "facts": ["Q == (W + 2 * pad - dil * (S - 1) - 1) / stride + 1"]}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f16", "bf16", "f32"], "default": "f16", "role": "semantic"},
+    {"name": "R", "type": "int", "range": [1, 7], "default": 3, "role": "bucket"},
+    {"name": "S", "type": "int", "range": [1, 7], "default": 3, "role": "bucket"},
+    {"name": "stride", "type": "int", "values": [1, 2], "default": 1, "role": "bucket"},
+    {"name": "pad", "type": "int", "range": [0, 3], "default": 1, "role": "bucket"},
+    {"name": "dil", "type": "int", "values": [1, 2], "default": 1, "role": "bucket"},
+    {"name": "block", "type": "int", "values": [64, 128, 256], "default": 256},
+    {"name": "vec", "type": "int", "values": [1, 2, 4, 8], "default": 4, "doc": "channels per load"}
+  ],
+  "constraints": ["block % target.wave_size == 0", "dtype != \"f32\" || vec <= 4"],
+  "applicability": ["C % vec == 0", "N * P * Q * K < 2147483647", "N * H * W * C < 2147483647"],
+  "launch": {"workgroup": ["block"], "grid": ["ceil_div(N * P * Q * K, block)"]},
+  "fusion": {
+    "prologues": [{"name": "x", "param": "x", "coords": ["n", "h", "w", "c"], "vector_axis": "c", "compute": "f32"}],
+    "epilogues": [{"name": "y", "param": "y", "coords": ["n", "p", "q", "k"], "compute": "f32"}]
+  },
+  "op": {
+    "name": "conv2d_fwd",
+    "bind": {"R": "R", "S": "S", "stride": "stride_h", "pad": "pad_h", "dil": "dil_h"},
+    "require": ["G == 1", "stride_w == stride_h", "pad_w == pad_h", "dil_w == dil_h"]
+  }
+}

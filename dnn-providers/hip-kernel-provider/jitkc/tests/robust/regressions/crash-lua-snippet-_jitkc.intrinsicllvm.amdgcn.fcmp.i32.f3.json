@@ -1,0 +1,29 @@
+{
+ "id": 569,
+ "seed": "regress_conv2d_fwd_nhwc",
+ "what": [
+  "lua:snippet: jitkc.intrinsic('llvm.amdgcn.fcmp.i32.f32', 'i32', jitkc.const('f32', 1), jitkc.const(",
+  "target:gfx1151:xnack+"
+ ],
+ "desc": "{\n  \"schema\": \"jitkc.descriptor/v0\",\n  \"name\": \"regress_conv2d_fwd_nhwc\",\n  \"kernel\": \"regress_conv2d_fwd_nhwc.jitkc\",\n  \"params\": [\n    {\"name\": \"x\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true, \"doc\": \"N,H,W,C packed\"},\n    {\"name\": \"w\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true, \"doc\": \"K,R,S,C packed\"},\n    {\"name\": \"y\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"writeonly\": true, \"doc\": \"N,P,Q,K packed\"},\n    {\"name\": \"N\", \"type\": \"i32\", \"facts\": [\"N >= 1\"]},\n    {\"name\": \"H\", \"type\": \"i32\", \"facts\": [\"H >= 1\"]},\n    {\"name\": \"W\", \"type\": \"i32\", \"facts\": [\"W >= 1\"]},\n    {\"name\": \"C\", \"type\": \"i32\", \"facts\": [\"C >= 1\"]},\n    {\"name\": \"K\", \"type\": \"i32\", \"facts\": [\"K >= 1\"]},\n    {\"name\": \"P\", \"type\": \"i32\", \"facts\": [\"P == (H + 2 * pad - dil * (R - 1) - 1) / stride + 1\"]},\n    {\"name\": \"Q\", \"type\": \"i32\", \"facts\": [\"Q == (W + 2 * pad - dil * (S - 1) - 1) / stride + 1\"]}\n  ],\n  \"knobs\": [\n    {\"name\": \"dtype\", \"type\": \"enum\", \"values\": [\"f16\", \"bf16\", \"f32\"], \"default\": \"f16\", \"role\": \"semantic\"},\n    {\"name\": \"R\", \"type\": \"int\", \"range\": [1, 7], \"default\": 3, \"role\": \"bucket\"},\n    {\"name\": \"S\", \"type\": \"int\", \"range\": [1, 7], \"default\": 3, \"role\": \"bucket\"},\n    {\"name\": \"stride\", \"type\": \"int\", \"values\": [1, 2], \"default\": 1, \"role\": \"bucket\"},\n    {\"name\": \"pad\", \"type\": \"int\", \"range\": [0, 3], \"default\": 1, \"role\": \"bucket\"},\n    {\"name\": \"dil\", \"type\": \"int\", \"values\": [1, 2], \"default\": 1, \"role\": \"bucket\"},\n    {\"name\": \"block\", \"type\": \"int\", \"values\": [64, 128, 256], \"default\": 256},\n    {\"name\": \"vec\", \"type\": \"int\", \"values\": [1, 2, 4, 8], \"default\": 4, \"doc\": \"channels per load\"}\n  ],\n  \"constraints\": [\"block % target.wave_size == 0\", \"dtype != \\\"f32\\\" || vec <= 4\"],\n  \"applicability\": [\"C % vec == 0\", \"N * P * Q * K < 2147483647\", \"N * H * W * C < 2147483647\"],\n  \"launch\": {\"workgroup\": [\"block\"], \"grid\": [\"ceil_div(N * P * Q * K, block)\"]},\n  \"fusion\": {\n    \"prologues\": [{\"name\": \"x\", \"param\": \"x\", \"coords\": [\"n\", \"h\", \"w\", \"c\"], \"vector_axis\": \"c\", \"compute\": \"f32\"}],\n    \"epilogues\": [{\"name\": \"y\", \"param\": \"y\", \"coords\": [\"n\", \"p\", \"q\", \"k\"], \"compute\": \"f32\"}]\n  }\n}\n",
+ "kernel": "# Direct NHWC 2-D convolution forward: one thread per output element (n, p, q, k).\n# Filter geometry (R, S, stride, pad, dilation) is baked; N/H/W/C/K/P/Q are runtime.\n# Prologue hook \"x\" runs on each in-bounds input value before it meets the filter; padded\n# positions stay zero (the hook gets the in-bounds predicate). Epilogue hook \"y\" runs on the\n# f32 accumulator before conversion to the output type.\nkernel: regress_conv2d_fwd_nhwc\nlanguage: jkl\ncode:\n  local T, V = knob.dtype, knob.vec\n  local VT = V > 1 and (\"vec<\" .. T .. \",\" .. V .. \">\") or T\n  local VF = V > 1 and (\"vec<f32,\" .. V .. \">\") or \"f32\"\n\n  local id = jitkc.global_id(0)\n  jitkc.if_(id:lt(N * P * Q * K), function()\n    local k = id % K\n    local t = id / K\n    local q = t % Q\n    t = t / Q\n    local p = t % P\n    local n = t / P\n\n    local acc = jitkc.var(\"f32\", 0.0)\n  jitkc.intrinsic('llvm.amdgcn.fcmp.i32.f32', 'i32', jitkc.const('f32', 1), jitkc.const('f32', 2), 999)\n    for r = 0, knob.R - 1 do\n      local h = p * knob.stride - knob.pad + r * knob.dil\n      local hin = jitkc.and_(h:ge(0), h:lt(H))\n      for s = 0, knob.S - 1 do\n        local wq = q * knob.stride - knob.pad + s * knob.dil\n        local ok = jitkc.and_(hin, jitkc.and_(wq:ge(0), wq:lt(W)))\n        -- Out-of-bounds taps read element 0 and are zeroed; the hook keeps them zero.\n        local xrow = jitkc.select(ok, ((n * H + h) * W + wq) * C, 0)\n        local wrow = ((k * knob.R + r) * knob.S + s) * C\n        jitkc.for_(0, C, V, function(c)\n          local xv = x:load(xrow + c, VT):cast(VF)\n          xv = jitkc.select(ok, xv, V > 1 and jitkc.splat(jitkc.const(\"f32\", 0.0), V) or 0.0)\n          xv = jitkc.prologue(\"x\", xv, {n = n, h = h, w = wq, c = c}, ok)\n          local wv = w:load(wrow + c, VT):cast(VF)\n          if V > 1 then\n            for l = 0, V - 1 do\n              acc:set(jitkc.fma(xv:extract(l), wv:extract(l), acc:get()))\n            end\n          else\n            acc:set(jitkc.fma(xv, wv, acc:get()))\n          end\n        end)\n      end\n    end\n    local o = jitkc.epilogue(\"y\", acc:get(), {n = n, p = p, q = q, k = k})\n    y[id] = o:cast(T)\n  end)\n",
+ "target": "gfx1151:xnack+",
+ "knobs": "{\"stride\": 2, \"dil\": 1, \"block\": 64, \"pad\": 1}",
+ "fusion": null,
+ "md_seed": 173311827,
+ "md_mutate": false,
+ "found": {
+  "class": "crash",
+  "how": "signal SIGABRT",
+  "stderr": [
+   "'gfx1151:xnack+' is not a recognized processor for this target (ignoring processor)",
+   "'gfx1151:xnack+' is not a recognized processor for this target (ignoring processor)",
+   "LLVM ERROR: Cannot select: intrinsic %llvm.amdgcn.workgroup.id.x"
+  ],
+  "from": "crash-569.json"
+ },
+ "expect": [
+  "diagnosed",
+  "ok"
+ ]
+}

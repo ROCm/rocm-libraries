@@ -1,0 +1,42 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "softmax",
+ "doc": "y = softmax(x) along each row; causal: column c of row r is masked when c > r % q_len.",
+ "scalars": {
+  "rows": "int",
+  "cols": "int",
+  "causal": "bool",
+  "q_len": "int"
+ },
+ "tensors": {
+  "x": {
+   "dims": [
+    "rows",
+    "cols"
+   ],
+   "io": "in",
+   "init": [
+    "uniform",
+    -8.0,
+    8.0
+   ]
+  },
+  "y": {
+   "dims": [
+    "rows",
+    "cols"
+   ],
+   "io": "out",
+   "class": "softmax",
+   "reduction": "cols"
+  }
+ },
+ "smoke": {
+  "rows": 64,
+  "cols": 4096,
+  "causal": false,
+  "q_len": 64
+ },
+ "reference": "refs.softmax",
+ "torch_reference": "refs.softmax_torch"
+}

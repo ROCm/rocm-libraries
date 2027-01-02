@@ -1,0 +1,66 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Cross-workgroup, tile, schedule, pipeline and MoE std features: two waves, one workgroup.
+#   slot 0   xwg.last_block (acq_rel counter; the only workgroup is the last) reads the partial back
+#   slot 1   xwg.atomic_max on a global i32
+#   slot 2   tiles.groups(0) (jitkc.num_groups) of a one-workgroup launch
+#   slot 3   tiles.persistent_carry (iter_args) over 4 tiles
+#   slot 4-5 (CDNA) copy.plan mode "async": global -> LDS without a resource (global_load_lds_dword)
+#   slot 6   sched.region result; sched.wait_* on every generation (jitkc.wait)
+#   slot 7   pipeline.pingpong: two wave groups, 3 steps (barriers balance, setprio + schedule regions)
+#   slot 8-9 block.moe.entry (uniform table entry with a range fact), block.moe.count (atomic counters)
+#   slot 10  a named std.lds layout; mma.publish writes the atom's lane maps as a note
+kernel: std_test_xwg
+language: jkl
+code:
+  local xwg, tiles, sched = jitkc.import("std.xwg"), jitkc.import("std.tiles"), jitkc.import("std.sched")
+  local F = jitkc.import("std.target").facts()
+  local WS = target.wave_size
+  local NT = 2 * WS
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, NT, tid)
+  local r = jitkc.var("i32", -1)
+  xwg.last_block{ws = scratch:at(100), counter = scratch:at(3000), slot = jitkc.block_id(0), value = jitkc.const("i32", 5),
+                 groups = tiles.groups(0), tid = tid, body = function() r:set(scratch[100]) end}
+  U:put(0, r:get(), jitkc.const("i32", 5))
+  xwg.atomic_max(scratch:at(3001), jitkc.const("i32", 77), tid)
+  jitkc.barrier()
+  U:put(1, scratch:load(3001, "i32", {order = "relaxed", scope = "agent"}), jitkc.const("i32", 77))
+  U:put(2, tiles.groups(0), jitkc.const("i32", 1))
+  local s = tiles.persistent_carry(4, {jitkc.const("i32", 0)}, function(t, c) return c + t + 1 end, 1)
+  U:put(3, s, jitkc.const("i32", 10))
+  if #F.global_load_lds_sizes > 0 then
+    local lds = jitkc.import("std.lds")
+    local L = lds.layout{rows = 4, cols = WS}
+    local As = L:alloc("i32")
+    local cp = jitkc.import("std.copy").plan{rows = 4, cols = WS, vec = 1, esize = 4, threads = NT, tid = tid, mode = "async",
+                                           src = x, ld = WS, lds = As, layout = L}
+    cp:issue(0, 0, 0)
+    sched.wait_vm(0)
+    jitkc.barrier()
+    U:put(4, As[tid], x[tid])
+    U:put(5, As[tid + NT], x[tid + NT])
+  end
+  local v = sched.region({{"valu", 1}}, function() return tid * 3 end)
+  sched.wait_all()
+  sched.wait_lgkm(0)
+  U:put(6, v, tid * 3)
+  local acc = jitkc.var("i32", 0)
+  jitkc.import("std.pipeline").pingpong{group = tid / WS, steps = 3, mem = function(t) end,
+    math = function(t) acc:set(acc:get() + t + 1) end, pattern = {{"valu", 1}}}
+  U:put(7, acc:get(), jitkc.const("i32", 6))
+  local moe = jitkc.import("std.block.moe")
+  jitkc.if_(tid:eq(0), function() scratch[3002] = 7 end)
+  jitkc.barrier()
+  U:put(8, moe.entry(scratch, 3002, {range = {0, 15}}), jitkc.const("i32", 7))
+  moe.count(scratch, 3003)
+  jitkc.barrier()
+  U:put(9, scratch:load(3003, "i32", {order = "relaxed", scope = "agent"}), jitkc.const("i32", NT))
+  local L2 = jitkc.import("std.lds").layout{rows = 1, cols = NT}
+  local T = L2:alloc("i32", 0, "named_tile")
+  T[tid] = tid + 1
+  jitkc.barrier()
+  U:put(10, T[(tid + 1) % NT], (tid + 1) % NT + 1)
+  local mma = jitkc.import("std.mma")
+  mma.publish(mma.atom{ab = "f16", acc = "f32"})

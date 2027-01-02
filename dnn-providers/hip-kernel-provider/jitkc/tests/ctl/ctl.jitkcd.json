@@ -1,0 +1,23 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "ctl",
+  "kernel": "ctl.jitkc",
+  "params": [
+    {"name": "iin", "type": "ptr<i32,global>"},
+    {"name": "x", "type": "ptr<f32,global>"},
+    {"name": "out", "type": "ptr<i32,global>"},
+    {"name": "ctr", "type": "ptr<i32,global>"},
+    {"name": "n", "type": "i32"},
+    {"name": "m", "type": "i32"}
+  ],
+  "knobs": [
+    {"name": "case", "type": "enum", "role": "semantic", "default": "while_uniform",
+     "values": ["while_uniform", "while_divergent", "while_plain", "while_zero", "for_break", "for_continue", "nested",
+                "if_exit", "persistent", "search", "func_loop", "order_default", "order_program", "barrier_uniform",
+                "bad_break_outside", "bad_continue_outside", "bad_break_func", "bad_break_repeat", "bad_break_cond",
+                "bad_break_count", "bad_continue_type", "bad_while_count", "bad_while_type", "bad_cond_type",
+                "bad_cond_count", "bad_after_break", "bad_exit_returns", "bad_if_exit_returns", "bad_while_args",
+                "bad_break_value", "bad_if_exit_number"]}
+  ],
+  "launch": {"workgroup": [256], "grid": ["1"]}
+}

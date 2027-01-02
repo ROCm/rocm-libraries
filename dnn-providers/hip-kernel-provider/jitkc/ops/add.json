@@ -1,0 +1,35 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "add",
+ "doc": "c = a + b, elementwise over n elements.",
+ "scalars": {
+  "n": "int"
+ },
+ "tensors": {
+  "a": {
+   "dims": [
+    "n"
+   ],
+   "io": "in"
+  },
+  "b": {
+   "dims": [
+    "n"
+   ],
+   "io": "in"
+  },
+  "c": {
+   "dims": [
+    "n"
+   ],
+   "io": "out",
+   "class": "elementwise"
+  }
+ },
+ "flops": "n",
+ "smoke": {
+  "n": 1048576
+ },
+ "reference": "refs.add",
+ "torch_reference": "refs.add_torch"
+}

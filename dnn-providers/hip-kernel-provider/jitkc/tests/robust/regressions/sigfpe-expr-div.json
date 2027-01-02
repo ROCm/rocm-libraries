@@ -1,0 +1,17 @@
+{
+ "id": 0,
+ "seed": "vector_add",
+ "what": [
+  "sigfpe-expr-div"
+ ],
+ "desc": "{\"schema\": \"jitkc.descriptor/v0\", \"name\": \"vector_add\", \"kernel\": \"vector_add.jitkc\", \"params\": [{\"name\": \"a\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true}, {\"name\": \"b\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true}, {\"name\": \"c\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"writeonly\": true}, {\"name\": \"n\", \"type\": \"i32\", \"facts\": [\"(-9223372036854775807 - 1) / -1\"]}], \"knobs\": [{\"name\": \"dtype\", \"type\": \"enum\", \"values\": [\"f16\", \"bf16\", \"f32\"], \"default\": \"f32\", \"role\": \"semantic\"}, {\"name\": \"block\", \"type\": \"int\", \"values\": [64, 128, 256, 512], \"default\": 256}], \"constraints\": [\"(-9223372036854775807 - 1) / -1 > 0\"], \"launch\": {\"workgroup\": [\"block\"], \"grid\": [\"ceil_div(n, block)\"]}, \"fusion\": {\"epilogues\": [{\"name\": \"c\", \"param\": \"c\", \"coords\": [\"i\"], \"compute\": \"f32\"}]}}",
+ "kernel": "# c[i] = a[i] + b[i], with an epilogue fusion hook on c.\nkernel: vector_add\nlanguage: jkl\ncode:\n  local i = jitkc.global_id(0)\n  jitkc.if_(i:lt(n), function()\n    local s = a[i] + b[i]\n    c[i] = jitkc.epilogue(\"c\", s, {i = i}, i:lt(n))\n  end)\n",
+ "target": "gfx1151",
+ "knobs": null,
+ "fusion": null,
+ "md_seed": 0,
+ "md_mutate": false,
+ "expect": [
+  "diagnosed"
+ ]
+}

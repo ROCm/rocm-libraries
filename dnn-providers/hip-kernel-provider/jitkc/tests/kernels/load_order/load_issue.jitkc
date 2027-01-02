@@ -1,0 +1,32 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+kernel: load_issue
+language: jkl
+code:
+  -- Each trip loads a row of x, then four rows of y; the x row is consumed only under the branch. Left alone, LLVM's
+  -- code generation sinks the x load into the branch, behind the y loads, and the branch waits vmcnt(0).
+  local sched = jitkc.import("std.sched")
+  local buffer = jitkc.import("std.buffer")
+  local tid = jitkc.thread_id(0)
+  local bytes = n * 1024
+  local rx, ry = buffer.resource(x, bytes), buffer.resource(y, bytes)
+  local function ld(r, p, e)
+    if knob.buf == 1 then return r:load(e * 4, "f32") end
+    return p[e]
+  end
+  local acc = jitkc.for_(0, n, 1, {jitkc.const("f32", 0.0)}, function(i, acc)
+    local base = i * 256 + tid
+    local a = ld(rx, x, base)
+    -- pin 2: an ordering point for memory through the load's base (the statement may write there), so the load
+    -- stays ahead of it. pin 1, a memory clobber alone, does not hold: x is noalias, so LLVM knows the statement
+    -- cannot touch x's memory and still sinks the load into the branch.
+    if knob.pin == 1 then jitkc.asm("", "~{memory}", "void", {side_effects = true}) end
+    if knob.pin == 2 then jitkc.asm("", "s,~{memory}", "void", knob.buf == 1 and rx.rsrc or x, {side_effects = true}) end
+    if knob.fence == 1 then sched.fence() end
+    local b = {}
+    for j = 0, 3 do b[j] = ld(ry, y, base + j * 64) end
+    jitkc.if_((i + 1):lt(n), function() z[base] = a * 2.0 end)
+    return acc + b[0] * b[1] + b[2] * b[3]
+  end, {unroll = 1})
+  out[tid] = acc

@@ -1,0 +1,11 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Negative test: converting an MFMA 32x32x16 accumulator to a B operand has no mechanism; the compile
+# must fail at compile time naming both layouts. Target: gfx950. Expected: "std.frag.convert: no c -> b conversion for atom mfma"
+kernel: neg_frag_mismatch
+language: jkl
+code:
+  local A = jitkc.import("std.mfma").atom{ab = "f16", shape = "32x32x16"}
+  local F = jitkc.import("std.frag").zero(A, "c", {tm = 1, tn = 1})
+  jitkc.import("std.frag").convert(F, "b", {})

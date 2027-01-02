@@ -1,0 +1,17 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# std.target self-test: the derived facts agree with the compiler's target table, and std.version's pin.
+kernel: std_test_target
+language: jkl
+code:
+  local F = jitkc.import("std.target").facts()
+  local V = jitkc.import("std.version")
+  V.pin(1)
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, target.wave_size, tid)
+  U:put(0, jitkc.const("i32", F.wave), jitkc.const("i32", target.wave_size))
+  U:put(1, jitkc.const("i32", (F.mma == "mfma") and 1 or 0), jitkc.const("i32", target.has_mfma and 1 or 0))
+  U:put(2, jitkc.const("i32", V.at_least(1, 0) and 1 or 0), jitkc.const("i32", 1))
+  -- the wave size the hardware runs (wavefrontsize intrinsic) is the one the facts claim
+  U:put(3, jitkc.intrinsic("llvm.amdgcn.wavefrontsize", "i32"), jitkc.const("i32", F.wave))

@@ -1,0 +1,10 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Negative test: a cache policy name std.buffer does not define.
+# Target: gfx942. Expected: "unknown cache policy 'nontemporal'"
+kernel: neg_buffer_policy_unknown
+language: jkl
+code:
+  local r = jitkc.import("std.buffer").resource(x, 1024)
+  r:load(0, "i32", nil, {policy = "nontemporal"})

@@ -1,0 +1,97 @@
+{
+ "declines": {
+  "tests/kernels/gemm_blocks/gemm_blocks.jitkcd.json": [
+   "gfx906",
+   "gfx1030"
+  ],
+  "tests/kernels/gemm_sched/gemm_sched_mfma.jitkcd.json": [
+   "gfx906",
+   "gfx1030",
+   "gfx1100",
+   "gfx1101",
+   "gfx1102",
+   "gfx1103",
+   "gfx1150",
+   "gfx1151",
+   "gfx1152",
+   "gfx1153",
+   "gfx1200",
+   "gfx1201",
+   "gfx1250",
+   "gfx11-generic",
+   "gfx12-generic"
+  ],
+  "tests/kernels/gemm_sched/gemm_sched_mfma_agpr.jitkcd.json": [
+   "gfx906",
+   "gfx1030",
+   "gfx1100",
+   "gfx1101",
+   "gfx1102",
+   "gfx1103",
+   "gfx1150",
+   "gfx1151",
+   "gfx1152",
+   "gfx1153",
+   "gfx1200",
+   "gfx1201",
+   "gfx1250",
+   "gfx11-generic",
+   "gfx12-generic"
+  ],
+  "tests/kernels/gemm_sched/gemm_sched_mfma_kn.jitkcd.json": [
+   "gfx906",
+   "gfx1030",
+   "gfx1100",
+   "gfx1101",
+   "gfx1102",
+   "gfx1103",
+   "gfx1150",
+   "gfx1151",
+   "gfx1152",
+   "gfx1153",
+   "gfx1200",
+   "gfx1201",
+   "gfx1250",
+   "gfx11-generic",
+   "gfx12-generic"
+  ],
+  "tests/kernels/gemm_sched/gemm_sched_mfma_regs.jitkcd.json": [
+   "gfx906",
+   "gfx1030",
+   "gfx1100",
+   "gfx1101",
+   "gfx1102",
+   "gfx1103",
+   "gfx1150",
+   "gfx1151",
+   "gfx1152",
+   "gfx1153",
+   "gfx1200",
+   "gfx1201",
+   "gfx1250",
+   "gfx11-generic",
+   "gfx12-generic"
+  ],
+  "tests/kernels/gemm_sched/gemm_sched_wmma.jitkcd.json": [
+   "gfx906",
+   "gfx90a",
+   "gfx942",
+   "gfx950",
+   "gfx908",
+   "gfx1030"
+  ],
+  "tests/kernels/gemm_sched/gemm_sched_wmma_xchg.jitkcd.json": [
+   "gfx906",
+   "gfx90a",
+   "gfx942",
+   "gfx950",
+   "gfx908",
+   "gfx1030",
+   "gfx1200",
+   "gfx1201",
+   "gfx1250",
+   "gfx12-generic"
+  ]
+ },
+ "doc": "check_std.py's compile matrix: the targets each descriptor declines (status unsupported). Every other table target must compile. Rewrite with check_std.py <jitkc> --write-support for an intended change only."
+}

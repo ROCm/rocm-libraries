@@ -1,0 +1,26 @@
+{
+ "id": 445,
+ "seed": "regress_gemm_wmma",
+ "what": [
+  "lua:snippet: jitkc.intrinsic('llvm.amdgcn.s.wait.tensorcnt', 'void', jitkc.const('i16', 0))"
+ ],
+ "desc": "{\n  \"schema\": \"jitkc.descriptor/v0\",\n  \"name\": \"regress_gemm_wmma\",\n  \"kernel\": \"regress_gemm_wmma.jitkc\",\n  \"params\": [\n    {\"name\": \"a\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true, \"align\": 16, \"doc\": \"M x K, row-major\"},\n    {\"name\": \"b\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true, \"align\": 16, \"doc\": \"N x K, row-major (B transposed)\"},\n    {\"name\": \"c\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"writeonly\": true, \"doc\": \"M x N, row-major\"},\n    {\"name\": \"M\", \"type\": \"i32\", \"facts\": [\"M >= 1\"]},\n    {\"name\": \"N\", \"type\": \"i32\", \"facts\": [\"N >= 1\"]},\n    {\"name\": \"K\", \"type\": \"i32\", \"facts\": [\"K >= 16\"]}\n  ],\n  \"knobs\": [\n    {\"name\": \"dtype\", \"type\": \"enum\", \"values\": [\"f16\", \"bf16\"], \"default\": \"f16\", \"role\": \"semantic\"},\n    {\"name\": \"wm\", \"type\": \"int\", \"values\": [1, 2, 4], \"default\": 2, \"doc\": \"16x16 tiles per wave along M\"},\n    {\"name\": \"wn\", \"type\": \"int\", \"values\": [1, 2, 4], \"default\": 2, \"doc\": \"16x16 tiles per wave along N\"},\n    {\"name\": \"waves_m\", \"type\": \"int\", \"values\": [1, 2, 4], \"default\": 2},\n    {\"name\": \"waves_n\", \"type\": \"int\", \"values\": [1, 2, 4], \"default\": 2}\n  ],\n  \"constraints\": [\"target.has_wmma\", \"target.wave_size == 32\", \"waves_m * waves_n <= 16\"],\n  \"applicability\": [\n    \"M % (16 * wm * waves_m) == 0\",\n    \"N % (16 * wn * waves_n) == 0\",\n    \"K % 16 == 0\"\n  ],\n  \"launch\": {\n    \"workgroup\": [\"32 * waves_m * waves_n\"],\n    \"grid\": [\"N / (16 * wn * waves_n)\", \"M / (16 * wm * waves_m)\"]\n  },\n  \"fusion\": {\"epilogues\": [{\"name\": \"c\", \"param\": \"c\", \"coords\": [\"m\", \"n\"], \"compute\": \"f32\"}]}\n}\n",
+ "kernel": "# C = A * B^T on RDNA3/3.5 WMMA (wave32, 16x16x16, f32 accumulate).\n# Each wave owns a (16*wm) x (16*wn) tile held in wm*wn accumulator fragments; a workgroup is\n# waves_m x waves_n waves. Fragment layout (gfx11 wave32): A lane l holds row l%16, 16 K values;\n# B lane l holds column l%16; the accumulator's element r sits at row 2r + l/16, column l%16.\nkernel: regress_gemm_wmma\nlanguage: jkl\ncode:\n  local T = knob.dtype\n  local WM, WN = knob.wm, knob.wn\n  local VT = \"vec<\" .. T .. \",16>\"\n  local WMMA = T == \"f16\" and \"llvm.amdgcn.wmma.f32.16x16x16.f16.v8f32.v16f16\"\n                          or  \"llvm.amdgcn.wmma.f32.16x16x16.bf16.v8f32.v16i16\"\n\n  local tid  = jitkc.thread_id(0)\n  local wave = tid / 32\n  local lane = tid % 32\n  local row16 = lane % 16\n  local half  = lane / 16\n  local m0 = (jitkc.block_id(1) * knob.waves_m + wave / knob.waves_n) * (16 * WM)\n  local n0 = (jitkc.block_id(0) * knob.waves_n + wave % knob.waves_n) * (16 * WN)\n\n  local acc = {}\n  for i = 1, WM do\n    acc[i] = {}\n    for j = 1, WN do acc[i][j] = jitkc.var(\"vec<f32,8>\", jitkc.splat(jitkc.const(\"f32\", 0.0), 8)) end\n  end\n\n  local function frag(ptr, rowIndex, k)\n    local v = ptr:load(rowIndex * K + k, VT, 16)\n    if T == \"bf16\" then v = v:bitcast(\"vec<i16,16>\") end\n    return v\n  end\n\n  jitkc.for_(0, K, 16, function(k)\n  jitkc.intrinsic('llvm.amdgcn.s.wait.tensorcnt', 'void', jitkc.const('i16', 0))\n    local af, bf = {}, {}\n    for i = 1, WM do af[i] = frag(a, m0 + (i - 1) * 16 + row16, k) end\n    for j = 1, WN do bf[j] = frag(b, n0 + (j - 1) * 16 + row16, k) end\n    for i = 1, WM do\n      for j = 1, WN do\n        acc[i][j]:set(jitkc.intrinsic(WMMA, \"vec<f32,8>\", af[i], bf[j], acc[i][j]:get()))\n      end\n    end\n  end)\n\n  for i = 1, WM do\n    for j = 1, WN do\n      local d = acc[i][j]:get()\n      local col = n0 + (j - 1) * 16 + row16\n      for r = 0, 7 do\n        local row = m0 + (i - 1) * 16 + 2 * r + half\n        local v = jitkc.epilogue(\"c\", d:extract(r), {m = row, n = col})\n        c[row * N + col] = v:cast(T)\n      end\n    end\n  end\n",
+ "target": "gfx1151",
+ "knobs": null,
+ "fusion": null,
+ "md_seed": 876786487,
+ "md_mutate": true,
+ "found": {
+  "class": "crash",
+  "how": "signal SIGABRT",
+  "stderr": [
+   "LLVM ERROR: Cannot select: intrinsic %llvm.amdgcn.s.wait.tensorcnt"
+  ],
+  "from": "crash-445.json"
+ },
+ "expect": [
+  "diagnosed",
+  "ok"
+ ]
+}

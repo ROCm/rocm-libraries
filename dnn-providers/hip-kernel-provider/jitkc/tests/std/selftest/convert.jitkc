@@ -1,0 +1,49 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# std.convert + std.quant + std.rng self-test: one wave, references by independent formulas.
+#   slots 0-1  bf16_round_bits "rne_nan" (all inputs) and "rne" (non-NaN inputs) vs the conversion op
+#   slot 2     "away" vs truncate-and-carry on the low half;  slot 3 "trunc"
+#   slots 4-5  bf16x2 "perm" vs "mask" packing; bf16_rne_pack (vector) vs scalar rne + mask
+#   slot 6     to_int_sat i8 on k + 0.25 vs the integer clamp of k;  slot 7 sat on floats
+#   slots 8-11 quant.int8_sym (amax 0 and 254) and quant.to_int8 (exact half-way-free inputs; 11: clamp_first)
+#   slots 12-15 rng.philox4x32 known answer (Random123 KAT: counter 0, key 0)
+kernel: std_test_convert
+language: jkl
+code:
+  local convert, quant, rng = jitkc.import("std.convert"), jitkc.import("std.quant"), jitkc.import("std.rng")
+  local WS = target.wave_size
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, WS, tid)
+  -- inputs: random bits, with NaN / Inf / ties forced on a few lanes
+  local b = x[tid]
+  b = jitkc.select(tid:eq(1), jitkc.const("i32", 0x7FC12345), b)        -- quiet NaN with payload
+  b = jitkc.select(tid:eq(2), jitkc.const("i32", 0x7F800001), b)        -- signalling NaN
+  b = jitkc.select(tid:eq(3), jitkc.const("i32", 0x7F800000), b)        -- +Inf
+  b = jitkc.select(tid:eq(4), jitkc.const("i32", 0x3F808000), b)        -- tie, even below (rounds down)
+  b = jitkc.select(tid:eq(5), jitkc.const("i32", 0x3F818000), b)        -- tie, odd below (rounds up)
+  local f = b:bitcast("f32")
+  local hw = f:cast("bf16"):bitcast("i16"):ucast("i32")
+  local isnan = (b & 0x7FFFFFFF):gt(0x7F800000)
+  U:put(0, jitkc.ushr(convert.bf16_round_bits(b, "rne_nan"), 16), hw)
+  U:put(1, jitkc.select(isnan, 0, jitkc.ushr(convert.bf16_round_bits(b, "rne"), 16)), jitkc.select(isnan, 0, hw))
+  local t = b & -65536
+  local away = jitkc.select((b & 0xFFFF):uge(0x8000), t + 0x10000, t)
+  U:put(2, jitkc.select(isnan, 0, convert.bf16_round_bits(b, "away") & -65536), jitkc.select(isnan, 0, away))
+  U:put(3, convert.bf16_round_bits(b, "trunc") & -65536, t)
+  local g = x[tid + 64]:bitcast("f32")
+  U:put(4, convert.bf16x2(f, g, {round = "away", pack = "perm"}), convert.bf16x2(f, g, {round = "away"}))
+  local pk = convert.bf16_rne_pack(jitkc.vec(f, g)):extract(0)
+  U:put(5, jitkc.select(isnan, 0, pk), jitkc.select(isnan, 0, convert.bf16x2(f, g, {round = "rne"})))
+  local k = (x[tid + 128] & 511) - 256
+  local q = convert.to_int_sat(k:cast("f32") + 0.25, "i8")
+  U:put(6, q, jitkc.min(jitkc.max(k, -128), 127):cast("i8"))
+  U:put(7, convert.sat(k:cast("f32"), -100.0, 100.0), jitkc.min(jitkc.max(k, -100), 100):cast("f32"))
+  local q0, q1 = quant.int8_sym(jitkc.const("f32", 0.0)), quant.int8_sym(jitkc.const("f32", 254.0))
+  U:put(8, q0.scale, jitkc.const("f32", 1.0))
+  U:put(9, q1.inv, jitkc.const("f32", 0.5))
+  U:put(10, quant.to_int8(k:cast("f32") * 2.0, q1.inv), jitkc.min(jitkc.max(k, -127), 127):cast("i8"))
+  U:put(11, quant.to_int8(k:cast("f32") * 2.0, q1.inv, {order = "clamp_first"}), jitkc.min(jitkc.max(k, -127), 127):cast("i8"))
+  local w = rng.philox4x32(jitkc.const("i32", 0), jitkc.const("i32", 0), jitkc.const("i32", 0), jitkc.const("i32", 0))
+  local KAT = {0x6627e8d5, 0xe169c58d, 0xbc57ac4c, 0x9b00dbd8}
+  for i = 1, 4 do U:put(11 + i, w[i], jitkc.const("i32", KAT[i] >= 0x80000000 and KAT[i] - 0x100000000 or KAT[i])) end

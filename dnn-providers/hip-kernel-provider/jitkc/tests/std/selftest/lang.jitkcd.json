@@ -1,0 +1,47 @@
+{
+ "schema": "jitkc.descriptor/v0",
+ "name": "std_test_lang",
+ "std": "1",
+ "kernel": "lang.jitkc",
+ "doc": "jitkc-std self-test (tests/test_std.cpp): got/want per slot and thread",
+ "module_paths": [
+  "."
+ ],
+ "params": [
+  {
+   "name": "got",
+   "type": "ptr<i32,global>"
+  },
+  {
+   "name": "want",
+   "type": "ptr<i32,global>"
+  },
+  {
+   "name": "x",
+   "type": "ptr<i32,global>",
+   "readonly": true
+  },
+  {
+   "name": "scratch",
+   "type": "ptr<i32,global>"
+  },
+  {
+   "name": "n",
+   "type": "i32"
+  },
+  {
+   "name": "tol",
+   "type": "ptr<i32,global>",
+   "doc": "ulps per slot/thread (0 = exact)"
+  }
+ ],
+ "constraints": [],
+ "launch": {
+  "workgroup": [
+   "2*target.wave_size"
+  ],
+  "grid": [
+   "1"
+  ]
+ }
+}

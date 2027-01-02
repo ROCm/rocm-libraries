@@ -7,6 +7,10 @@
 
 #include "compilation/KpackModuleCache.hpp"
 
+#ifdef HIPDNN_ENGINE_JITKC
+#include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
+#endif
+
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
@@ -121,6 +125,13 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:Gfx1250ConvDgradAot",
          &registerGfx1250ConvDgradAotSymbols,
          &resetGfx1250ConvDgradAotModuleCache},
+#ifdef HIPDNN_ENGINE_JITKC
+    // The jitkc engines' packs, one row per hkp_jitkc_pack() (JitkcEnginePacks.inc, which
+    // cmake/HkpJitkc.cmake generates from the engines' hkp_engine.cmake files).
+#define HKP_JITKC_ENGINE_PACK(name, label) jitkcEnginePack##name().pack,
+#include "JitkcEnginePacks.inc"
+#undef HKP_JITKC_ENGINE_PACK
+#endif
     };
     return s_packs;
 }

@@ -1,0 +1,15 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Negative test: the MFMA 4x4x4 atom is 16 independent blocks, not one dense C tile, so store_acc_staged
+# declines it instead of writing every block over one strip.
+# Target: gfx942. Expected: "needs an atom whose wave holds one dense C tile"
+kernel: neg_epilogue_blocks
+language: jkl
+code:
+  local A = jitkc.import("std.mfma").atom{ab = "f16", shape = "4x4x4"}
+  local ln = A:lanes(jitkc.thread_id(0) % 64)
+  local acc = A:zero_acc()
+  jitkc.import("std.epilogue").store_acc_staged(A, ln, function() return acc end, {lds = jitkc.lds("f16", 64),
+    strip = 0, wm = 1, wn = 1, dtype = "f16", row0 = 0, col0 = 0,
+    put = function(row, col, v) x:store(row * 4 + col, v, 16) end})

@@ -1,0 +1,55 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# GPU checks of the memory model (tests/test_mm.cpp): native atomics, the last-block reduction
+# (std.xwg.last_block: acq_rel counter + acquire reads), and a cross-workgroup spin wait.
+kernel: mm_gpu
+language: jkl
+code:
+  local t = jitkc.thread_id(0)
+  local wg = jitkc.block_id(0)
+  local i = wg * 256 + t
+  local c = knob.case
+  local nf = {"no_fine_grained", "no_remote"}
+  if c == "atomics" then
+    -- out[0] = sum x, out[1] = max x, iout[0] = count, iout[1] = max i, iout[2] = xor of i,
+    -- iout[3] = number of CAS winners on a 0 -> 1 slot (exactly one)
+    jitkc.if_(i:lt(n), function()
+      local v = x[i]
+      jitkc.atomic("add", out:at(0), v, {md = nf})
+      jitkc.atomic("max", out:at(1), v, {md = nf})
+      jitkc.atomic("add", iout:at(0), 1)
+      jitkc.atomic("max", iout:at(1), i, {order = "relaxed", scope = "agent"})
+      jitkc.atomic("xor", iout:at(2), i)
+      local _, won = jitkc.atomic_cas(flag:at(0), 0, 1, {order = "acq_rel"})
+      jitkc.if_(won, function() jitkc.atomic("add", iout:at(3), 1) end)
+    end)
+  elseif c == "last_block" then
+    -- each workgroup: partial sum in LDS, one lane publishes it; the last workgroup to arrive sums them
+    local s = jitkc.lds("f32", 256)
+    s[t] = jitkc.select(i:lt(n), x[i], 0.0)
+    jitkc.barrier("lds")
+    jitkc.if_(t:eq(0), function()
+      local acc = jitkc.for_(0, 256, 1, {jitkc.const("f32", 0.0)}, function(j, a) return a + s[j] end)
+      ws[wg] = acc
+      local arrived = jitkc.atomic("add", flag:at(0), 1, {order = "acq_rel", scope = "agent"})
+      jitkc.if_(arrived:eq(nwg - 1), function()
+        local tot = jitkc.for_(0, nwg, 1, {jitkc.const("f32", 0.0)}, function(j, a)
+          return a + ws:load(j, "f32", {order = "relaxed", scope = "agent"})
+        end)
+        out[0] = tot
+      end)
+    end)
+  else
+    -- workgroup 0 produces data and releases a flag; the others spin (acquire) and copy the data
+    jitkc.if_(wg:eq(0), function()
+      iout[t] = t * 3 + 7
+      jitkc.barrier()
+      jitkc.if_(t:eq(0), function() flag:store(0, 1, {order = "release", scope = "agent"}) end)
+    end, function()
+      jitkc.repeat_until(function()
+        return flag:load(0, "i32", {order = "acquire", scope = "agent"}):eq(1)
+      end)
+      iout[wg * 256 + t] = iout:load(t, "i32", {order = "relaxed", scope = "agent"}) + wg
+    end)
+  end
