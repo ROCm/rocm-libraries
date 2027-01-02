@@ -265,12 +265,12 @@ HeuristicInitMacroTileNoPadGemmK(size_t gemm_m,
 // bounds the tensors themselves.
 //
 // `max_wrw_bytes` is INT_MAX except on targets where the 4 GiB window was validated against a
-// GPU reference, and it applies to the activations only, and only when they are FP32 with NCHW
-// or NHWC on all three tensors. FP16/BF16 keep INT_MAX: on some 2-4 GiB shapes their error was
-// several times that of another solver on the same data (cause not isolated), and none of those
-// find-db rows was the fastest entry. Mixed layouts keep INT_MAX (#13219). The weight tensor
-// keeps INT_MAX everywhere: no 2-4 GiB backward-weights weight tensor has been run against a
-// GPU reference, and no shipped find-db row has one.
+// GPU reference, and it applies to the activations only, and only when they are FP32 or FP16 with
+// NCHW or NHWC on all three tensors. For FP16 activations above INT_MAX, the WRW solver forces
+// FP32 atomic reduction (`vector_store = 1`) instead of `buffer_atomic_pk_add_f16`, which loses
+// precision under high gemm-k split counts. BF16 keeps INT_MAX. Mixed layouts keep INT_MAX
+// (#13219). The weight tensor keeps INT_MAX everywhere: no 2-4 GiB backward-weights weight tensor
+// has been run against a GPU reference, and no shipped find-db row has one.
 static inline bool igemm_tensor_size_exceeds_asm_gtc_addressing(
     const miopen::conv::ProblemDescription& problem,
     std::size_t max_wrw_bytes = std::numeric_limits<int>::max())
@@ -279,9 +279,10 @@ static inline bool igemm_tensor_size_exceeds_asm_gtc_addressing(
     if(problem.IsDirectionBackwardWrW())
     {
         const auto max_int32 = static_cast<std::size_t>(std::numeric_limits<int>::max());
-        const auto window =
-            problem.IsFp32() && (problem.IsLayoutDefault() || problem.IsLayoutNHWC()) ? max_uint32
-                                                                                      : max_int32;
+        const auto window    = (problem.IsFp32() || problem.IsFp16()) &&
+                                    (problem.IsLayoutDefault() || problem.IsLayoutNHWC())
+                                   ? max_uint32
+                                   : max_int32;
         const auto max_bytes = std::min(max_wrw_bytes, window);
         return problem.GetIn().GetNumBytes() > max_bytes ||
                problem.GetOut().GetNumBytes() > max_bytes ||
