@@ -386,5 +386,11 @@ Variant pack descriptor (``HIPDNN_BACKEND_VARIANT_PACK_DESCRIPTOR``)
 --------------------------------------------------------------------
 
 - Contains runtime data for execution.
-- Maps tensor UIDs to device memory pointers.
+- Maps tensor UIDs to data pointers.
+- If a required device tensor UID is missing, ``hipdnnBackendExecute()`` returns
+  ``HIPDNN_STATUS_BAD_PARAM`` before it calls the engine plugin. This check does not require
+  bindings for virtual tensors or pass-by-value tensors. Runtime pass-by-value tensors without
+  a default still need a host pointer.
+- Plans saved before they included required tensor UIDs rely on the engine plugin to check
+  for missing UIDs.
 - Includes workspace device memory pointer.
