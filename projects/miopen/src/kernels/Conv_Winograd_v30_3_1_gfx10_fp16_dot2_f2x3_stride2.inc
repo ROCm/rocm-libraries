@@ -49,6 +49,16 @@
     .long  0x0801E100 + (\vsrc0 << 0)
 .endm
 
+.macro _v_dot2_f32_f16_gfx10 vdst, vsrc0, vsrc1
+.if (.amdgcn.gfx_generation_minor == 1 && (.amdgcn.gfx_generation_stepping == 0 || .amdgcn.gfx_generation_stepping == 3))
+    // gfx1010 and gfx1013 have no dot2
+    v_fma_mix_f32 \vdst, \vsrc0, \vsrc1, \vdst op_sel_hi:[1,1,0]
+    v_fma_mix_f32 \vdst, \vsrc0, \vsrc1, \vdst op_sel:[1,1,0] op_sel_hi:[1,1,0]
+.else
+    v_dot2_f32_f16 \vdst, \vsrc0, \vsrc1, \vdst
+.endif
+.endm
+
 s_version 0x2004
 s_inst_prefetch 0x3
 v_mov_b32_e32 v1, v0
@@ -70,61 +80,75 @@ s_load_dwordx2 s[28:29], s[84:85], 0x50
 s_waitcnt lgkmcnt(0)
 s_and_b32 s14, s14, 0xffff
 s_bitcmp1_b32 s14, 6
-s_cbranch_scc0 12
+s_cbranch_scc0 .L_79
 s_and_b32 s17, s17, 0xffff
 s_and_b32 s19, s19, 0xffff
 s_and_b32 s21, s21, 0xffff
 s_load_dwordx2 s[16:17], s[16:17], null
 s_load_dwordx2 s[18:19], s[18:19], null
 s_load_dwordx2 s[20:21], s[20:21], null
+.L_79:
 s_bitcmp1_b32 s14, 7
-s_cbranch_scc0 2
+s_cbranch_scc0 .L_82
 s_load_dwordx2 s[30:31], s[84:85], 0x58
+.L_82:
 s_mov_b32 s32, 1.0
 s_mov_b32 s33, 1.0
 s_getpc_b64 s[82:83]
-s_add_u32 s82, s82, 0x69c4
+.L_pc_85:
+s_add_u32 s82, s82, .L_3945-.L_pc_85
 s_addc_u32 s83, s83, 0
 s_bitcmp1_b32 s14, 14
-s_cbranch_scc1 3
+s_cbranch_scc1 .L_92
 s_bitcmp1_b32 s14, 8
-s_cbranch_scc0 12
-s_branch 16
+s_cbranch_scc0 .L_101
+s_branch .L_105
+.L_92:
 s_load_dword s34, s[84:85], 0xc8
 s_waitcnt lgkmcnt(0)
 s_and_b32 s34, s34, 0xff
 s_cmp_eq_u32 s34, 2
-s_cbranch_scc1 16
+s_cbranch_scc1 .L_110
 s_cmp_eq_u32 s34, 3
-s_cbranch_scc1 19
+s_cbranch_scc1 .L_114
 s_cmp_eq_u32 s34, 1
-s_cbranch_scc1 5
+s_cbranch_scc1 .L_105
+.L_101:
 s_getpc_b64 s[80:81]
-s_add_u32 s80, s80, 0x6d14
+.L_pc_102:
+s_add_u32 s80, s80, .L_4118-.L_pc_102
 s_addc_u32 s81, s81, 0
-s_branch 18
+s_branch .L_118
+.L_105:
 s_load_dword s32, s[84:85], 0x60
 s_getpc_b64 s[80:81]
-s_add_u32 s80, s80, 0x6f20
+.L_pc_107:
+s_add_u32 s80, s80, .L_4216-.L_pc_107
 s_addc_u32 s81, s81, 0
-s_branch 11
+s_branch .L_118
+.L_110:
 s_getpc_b64 s[80:81]
-s_add_u32 s80, s80, 0x7294
+.L_pc_111:
+s_add_u32 s80, s80, .L_4362-.L_pc_111
 s_addc_u32 s81, s81, 0
-s_branch 6
+s_branch .L_118
+.L_114:
 s_load_dwordx2 s[32:33], s[84:85], 0x60
 s_getpc_b64 s[80:81]
-s_add_u32 s80, s80, 0x7620
+.L_pc_116:
+s_add_u32 s80, s80, .L_4524-.L_pc_116
 s_addc_u32 s81, s81, 0
+.L_118:
 s_bitcmp1_b32 s14, 7
-s_cbranch_scc0 7
+s_cbranch_scc0 .L_125
 s_bitcmp1_b32 s14, 6
-s_cbranch_scc0 5
+s_cbranch_scc0 .L_125
 s_waitcnt lgkmcnt(0)
 s_and_b32 s31, s31, 0xffff
 s_load_dwordx2 s[30:31], s[30:31], null
+.L_125:
 s_bitcmp1_b32 s14, 9
-s_cbranch_scc0 83
+s_cbranch_scc0 .L_183
 s_mov_b32 s86, 0x8c
 s_mov_b32 s87, 0x9c
 v_cmp_le_u32_e32 vcc, 0x100, v1
@@ -139,7 +163,7 @@ s_load_dword s45, s[84:85], 0xa8
 s_load_dword s46, s[84:85], 0xac
 s_load_dword s50, s[84:85], 0xb0
 s_bitcmp1_b32 s14, 10
-s_cbranch_scc0 79
+s_cbranch_scc0 .L_203
 s_load_dwordx4 s[92:95], s[84:85], 0xb8
 v_ffbh_u32_e32 v184, s13
 v_lshlrev_b32_e64 v185, v184, s13
@@ -180,7 +204,8 @@ s_addc_u32 s19, s19, 0
 s_mul_i32 s89, s95, s88
 s_add_u32 s20, s20, s89
 s_addc_u32 s21, s21, 0
-s_branch 22
+s_branch .L_203
+.L_183:
 s_mov_b32 s49, s11
 s_mul_i32 s48, s10, s11
 s_mul_i32 s44, s48, s9
@@ -188,8 +213,9 @@ s_mov_b32 s50, s29
 s_mul_i32 s46, s28, s29
 s_mul_i32 s45, s46, s12
 s_bitcmp1_b32 s14, 13
-s_cbranch_scc0 2
+s_cbranch_scc0 .L_192
 s_load_dwordx8 s[92:99], s[84:85], 0x68
+.L_192:
 s_mov_b32 s73, s25
 s_mul_i32 s86, s24, s25
 s_bitcmp1_b32 s14, 2
@@ -201,6 +227,7 @@ s_cselect_b32 s72, s86, s87
 v_cmp_le_u32_e32 vcc, 0x100, v1
 s_cmp_eq_u64 0, vcc
 s_cselect_b32 s48, s100, s48
+.L_203:
 s_waitcnt lgkmcnt(0)
 s_lshl_b32 s47, s48, 1
 s_and_b32 s17, s17, 0xffff
@@ -208,7 +235,7 @@ s_and_b32 s19, s19, 0xffff
 s_and_b32 s21, s21, 0xffff
 s_and_b32 s31, s31, 0xffff
 s_bitcmp1_b32 s14, 13
-s_cbranch_scc0 8
+s_cbranch_scc0 .L_219
 s_add_u32 s16, s16, s92
 s_addc_u32 s17, s17, s93
 s_add_u32 s18, s18, s94
@@ -217,6 +244,7 @@ s_add_u32 s20, s20, s96
 s_addc_u32 s21, s21, s97
 s_add_u32 s30, s30, s98
 s_addc_u32 s31, s31, s99
+.L_219:
 v_cvt_f16_f32_e32 v181, s32
 v_cvt_f16_f32_e32 v182, s33
 v_readfirstlane_b32 s32, v181
@@ -271,7 +299,7 @@ s_ashr_i32 s51, s51, 1
 s_ashr_i64 s[52:53], s[52:53], 1
 s_add_u32 s5, s5, 1
 s_and_b32 s5, s5, -2
-s_branch 16
+s_branch .L_288
 s_and_b32 s90, s9, 3
 s_cselect_b32 s90, 0, 0x1000000
 s_bitcmp1_b32 s14, 2
@@ -286,6 +314,7 @@ s_cselect_b32 s90, s90, 0
 s_cmp_eq_u32 s90, 0
 s_cselect_b32 s90, 0, 0x80000
 s_andn2_b32 s14, s14, s90
+.L_288:
 s_add_u32 s52, s52, s51
 s_addc_u32 s53, s53, 0
 s_add_u32 s51, s51, s51
@@ -323,10 +352,11 @@ v_cndmask_b32_e32 v182, v182, v183, vcc
 v_cmp_eq_u32_e32 vcc, 1, v184
 v_cndmask_b32_e32 v185, 0, v175, vcc
 s_bitcmp1_b32 s14, 20
-s_cbranch_scc0 4
+s_cbranch_scc0 .L_329
 v_add_co_u32 v183, vcc, v175, 8
 v_cmp_eq_u32_e32 vcc, 0, v184
 v_cndmask_b32_e32 v185, v185, v183, vcc
+.L_329:
 v_cmp_eq_u32_e64 s[90:91], 3, v184
 v_bfe_u32 v173, v185, 0, 5
 v_mad_u32_u24 v173, v182, 32, v173
@@ -396,16 +426,18 @@ s_mov_b32 s43, 0x11014000
 s_mov_b32 s86, 0x80000000
 s_mov_b32 s87, 0x11014000
 v_cmp_le_u32_e32 vcc, 0x100, v1
-s_cbranch_vccnz 8
+s_cbranch_vccnz .L_404
 v_xor_b32_dpp v176, v1, v1 quad_perm:[1,3,2,2] row_mask:0xf bank_mask:0xf
 v_subrev_co_u32 v176, vcc, 1, v176
 v_cvt_f16_i16_e32 v176, v176
 _v_pk_add_f16_0_gfx1x 176, 176
-s_branch 7
+s_branch .L_408
+.L_404:
 v_xor_b32_dpp v176, v1, v1 quad_perm:[2,1,0,1] row_mask:0xf bank_mask:0xf
 v_sub_co_u32 v176, vcc, 1, v176
 v_cvt_f16_i16_e32 v176, v176
 _v_pk_add_f16_0_gfx1x 176, 176
+.L_408:
 v_mov_b32_e32 v177, 1
 v_xor_b32_dpp v177, v1, v1 quad_perm:[2,3,2,3] row_mask:0xf bank_mask:0x4
 v_xor_b32_dpp v177, v1, v1 quad_perm:[0,1,0,1] row_mask:0xf bank_mask:0x8
@@ -432,7 +464,7 @@ v_mul_u32_u24_e32 v184, 0x400, v181
 v_xor_b32_e32 v171, v171, v184
 s_lshr_b32 s74, s74, 0
 v_cmp_le_u32_e32 vcc, 0x100, v1
-s_cbranch_vccnz 64
+s_cbranch_vccnz .L_475
 s_and_b32 s3, s14, 0x1100000
 s_addc_u32 s3, 0, 0
 v_lshrrev_b32_e32 v184, 1, v1
@@ -472,7 +504,8 @@ v_add_co_u32 v167, vcc, v163, s2
 v_add_co_u32 v168, vcc, v164, s2
 v_add_co_u32 v169, vcc, v165, s2
 v_add_co_u32 v170, vcc, v166, s2
-s_branch 57
+s_branch .L_509
+.L_475:
 s_bfe_u32 s3, s14, 0x10014
 v_lshrrev_b32_e32 v184, 1, v1
 s_mul_i32 s2, 60, s3
@@ -507,6 +540,7 @@ v_add_co_u32 v167, vcc, v163, s2
 v_add_co_u32 v168, vcc, v164, s2
 v_add_co_u32 v169, vcc, v165, s2
 v_add_co_u32 v170, vcc, v166, s2
+.L_509:
 v_subrev_co_u32 v172, vcc, s58, v172
 v_mov_b32_e32 v182, s57
 v_cmp_lt_i32_e32 vcc, v172, v182
@@ -543,10 +577,11 @@ s_mov_b64 s[6:7], vcc
 s_mov_b32 s76, 38
 s_mov_b32 s64, 0
 s_bitset1_b32 s14, 26
-s_call_b64 s[36:37], 5003
+s_call_b64 s[36:37], .L_3244
 v_cmp_le_u32_e32 vcc, 0x100, v1
-s_cbranch_vccnz 1
-s_branch 2502
+s_cbranch_vccnz .L_549
+s_branch .L_1899
+.L_549:
 s_mov_b64 vcc, s[6:7]
 s_nop 0
 s_nop 0
@@ -554,85 +589,86 @@ s_nop 0
 s_nop 0
 s_nop 0
 s_nop 0
+.L_556:
 v_cndmask_b32_dpp v116, v116, v116, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v117, v117, v117, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v118, v118, v118, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v119, v119, v119, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_pk_fma_f16 v116, v118, -1.0, v116 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_mul_f16_05_gfx1x 116, 116
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 v_pk_fma_f16 v119, v117, -1.0, v119 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 _v_pk_mul_f16_05_gfx1x 119, 119
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 117, 118, 117
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_mul_f16_05_gfx1x 117, 117
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_pk_fma_f16 v118, v117, -1.0, v118 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_fmac_f16_gfx10_quad_perm 116, 116, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 117, 117, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_fmac_f16_gfx10_quad_perm 118, 118, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_fmac_f16_gfx10_quad_perm 119, 119, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 s_setprio 1
 s_add_u32 s40, s40, s51
 s_addc_u32 s41, s41, 0
@@ -661,90 +697,91 @@ ds_read_b128 v[90:93], v162 offset:29056
 s_waitcnt vmcnt(56) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 4
-s_call_b64 s[36:37], 4787
+s_cbranch_scc1 .L_668
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
 s_nop 0
+.L_668:
 v_cndmask_b32_dpp v120, v120, v120, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v121, v121, v121, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v122, v122, v122, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v123, v123, v123, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_pk_fma_f16 v120, v122, -1.0, v120 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_mul_f16_05_gfx1x 120, 120
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 v_pk_fma_f16 v123, v121, -1.0, v123 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 _v_pk_mul_f16_05_gfx1x 123, 123
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 121, 122, 121
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_mul_f16_05_gfx1x 121, 121
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_pk_fma_f16 v122, v121, -1.0, v122 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_fmac_f16_gfx10_quad_perm 120, 120, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 121, 121, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_fmac_f16_gfx10_quad_perm 122, 122, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_fmac_f16_gfx10_quad_perm 123, 123, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 s_setprio 1
 s_add_u32 s40, s40, s52
 s_addc_u32 s41, s41, s53
@@ -773,90 +810,91 @@ ds_read_b128 v[98:101], v162 offset:33152
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 4
-s_call_b64 s[36:37], 4579
+s_cbranch_scc1 .L_780
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
 s_nop 0
+.L_780:
 v_cndmask_b32_dpp v124, v124, v124, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v125, v125, v125, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v126, v126, v126, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v127, v127, v127, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_pk_fma_f16 v124, v126, -1.0, v124 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_mul_f16_05_gfx1x 124, 124
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 v_pk_fma_f16 v127, v125, -1.0, v127 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 _v_pk_mul_f16_05_gfx1x 127, 127
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 125, 126, 125
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_mul_f16_05_gfx1x 125, 125
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_pk_fma_f16 v126, v125, -1.0, v126 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_fmac_f16_gfx10_quad_perm 124, 124, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 125, 125, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_fmac_f16_gfx10_quad_perm 126, 126, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_fmac_f16_gfx10_quad_perm 127, 127, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 s_setprio 1
 s_add_u32 s40, s40, s51
 s_addc_u32 s41, s41, 0
@@ -885,90 +923,91 @@ ds_read_b128 v[90:93], v162 offset:37312
 s_waitcnt vmcnt(56) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 4
-s_call_b64 s[36:37], 4371
+s_cbranch_scc1 .L_892
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
 s_nop 0
+.L_892:
 v_cndmask_b32_dpp v128, v128, v128, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v129, v129, v129, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v130, v130, v130, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v131, v131, v131, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_pk_fma_f16 v128, v130, -1.0, v128 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_mul_f16_05_gfx1x 128, 128
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 v_pk_fma_f16 v131, v129, -1.0, v131 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 _v_pk_mul_f16_05_gfx1x 131, 131
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 129, 130, 129
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_mul_f16_05_gfx1x 129, 129
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_pk_fma_f16 v130, v129, -1.0, v130 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_fmac_f16_gfx10_quad_perm 128, 128, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 129, 129, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_fmac_f16_gfx10_quad_perm 130, 130, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_fmac_f16_gfx10_quad_perm 131, 131, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 s_barrier
 s_setprio 1
 s_add_u32 s40, s40, s52
@@ -998,89 +1037,90 @@ ds_read_b128 v[98:101], v162 offset:41408
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 4162
+s_cbranch_scc1 .L_1004
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_1004:
 v_cndmask_b32_dpp v132, v132, v132, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v133, v133, v133, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v134, v134, v134, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v135, v135, v135, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_pk_fma_f16 v132, v134, -1.0, v132 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_mul_f16_05_gfx1x 132, 132
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 v_pk_fma_f16 v135, v133, -1.0, v135 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 _v_pk_mul_f16_05_gfx1x 135, 135
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 133, 134, 133
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_mul_f16_05_gfx1x 133, 133
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_pk_fma_f16 v134, v133, -1.0, v134 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_fmac_f16_gfx10_quad_perm 132, 132, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 133, 133, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_fmac_f16_gfx10_quad_perm 134, 134, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_fmac_f16_gfx10_quad_perm 135, 135, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 s_setprio 1
 s_add_u32 s40, s40, s51
 s_addc_u32 s41, s41, 0
@@ -1109,90 +1149,91 @@ ds_read_b128 v[90:93], v162 offset:45568
 s_waitcnt vmcnt(56) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 4
-s_call_b64 s[36:37], 3955
+s_cbranch_scc1 .L_1116
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
 s_nop 0
+.L_1116:
 v_cndmask_b32_dpp v136, v136, v136, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v137, v137, v137, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v138, v138, v138, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v139, v139, v139, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_pk_fma_f16 v136, v138, -1.0, v136 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_mul_f16_05_gfx1x 136, 136
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 v_pk_fma_f16 v139, v137, -1.0, v139 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 _v_pk_mul_f16_05_gfx1x 139, 139
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 137, 138, 137
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_mul_f16_05_gfx1x 137, 137
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_pk_fma_f16 v138, v137, -1.0, v138 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_fmac_f16_gfx10_quad_perm 136, 136, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 137, 137, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_fmac_f16_gfx10_quad_perm 138, 138, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_fmac_f16_gfx10_quad_perm 139, 139, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 s_setprio 1
 s_add_u32 s40, s40, s52
 s_addc_u32 s41, s41, s53
@@ -1221,90 +1262,91 @@ ds_read_b128 v[98:101], v162 offset:128
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 4
-s_call_b64 s[36:37], 3747
+s_cbranch_scc1 .L_1228
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
 s_nop 0
+.L_1228:
 v_cndmask_b32_dpp v140, v140, v140, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v141, v141, v141, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v142, v142, v142, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v143, v143, v143, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_pk_fma_f16 v140, v142, -1.0, v140 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_mul_f16_05_gfx1x 140, 140
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 v_pk_fma_f16 v143, v141, -1.0, v143 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 _v_pk_mul_f16_05_gfx1x 143, 143
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 141, 142, 141
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_mul_f16_05_gfx1x 141, 141
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_pk_fma_f16 v142, v141, -1.0, v142 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_fmac_f16_gfx10_quad_perm 140, 140, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 141, 141, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_fmac_f16_gfx10_quad_perm 142, 142, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_fmac_f16_gfx10_quad_perm 143, 143, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 s_setprio 1
 s_add_u32 s40, s40, s51
 s_addc_u32 s41, s41, 0
@@ -1333,90 +1375,91 @@ ds_read_b128 v[90:93], v162 offset:4288
 s_waitcnt vmcnt(56) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 4
-s_call_b64 s[36:37], 3539
+s_cbranch_scc1 .L_1340
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
 s_nop 0
+.L_1340:
 v_cndmask_b32_dpp v144, v144, v144, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v145, v145, v145, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v146, v146, v146, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v147, v147, v147, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_pk_fma_f16 v144, v146, -1.0, v144 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_mul_f16_05_gfx1x 144, 144
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 v_pk_fma_f16 v147, v145, -1.0, v147 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 _v_pk_mul_f16_05_gfx1x 147, 147
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 145, 146, 145
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_mul_f16_05_gfx1x 145, 145
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_pk_fma_f16 v146, v145, -1.0, v146 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_fmac_f16_gfx10_quad_perm 144, 144, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 145, 145, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_fmac_f16_gfx10_quad_perm 146, 146, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_fmac_f16_gfx10_quad_perm 147, 147, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 s_barrier
 s_setprio 1
 s_add_u32 s40, s40, s52
@@ -1446,89 +1489,90 @@ ds_read_b128 v[98:101], v162 offset:8384
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 3330
+s_cbranch_scc1 .L_1452
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_1452:
 v_cndmask_b32_dpp v148, v148, v148, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v149, v149, v149, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v150, v150, v150, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v151, v151, v151, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_pk_fma_f16 v148, v150, -1.0, v148 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_mul_f16_05_gfx1x 148, 148
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 v_pk_fma_f16 v151, v149, -1.0, v151 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 _v_pk_mul_f16_05_gfx1x 151, 151
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 149, 150, 149
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_mul_f16_05_gfx1x 149, 149
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_pk_fma_f16 v150, v149, -1.0, v150 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_fmac_f16_gfx10_quad_perm 148, 148, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 149, 149, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_fmac_f16_gfx10_quad_perm 150, 150, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_fmac_f16_gfx10_quad_perm 151, 151, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 s_setprio 1
 s_add_u32 s40, s40, s51
 s_addc_u32 s41, s41, 0
@@ -1557,90 +1601,91 @@ ds_read_b128 v[90:93], v162 offset:12544
 s_waitcnt vmcnt(56) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 4
-s_call_b64 s[36:37], 3123
+s_cbranch_scc1 .L_1564
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
 s_nop 0
+.L_1564:
 v_cndmask_b32_dpp v104, v104, v104, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v105, v105, v105, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v106, v106, v106, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v107, v107, v107, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_pk_fma_f16 v104, v106, -1.0, v104 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_mul_f16_05_gfx1x 104, 104
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 v_pk_fma_f16 v107, v105, -1.0, v107 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 _v_pk_mul_f16_05_gfx1x 107, 107
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 105, 106, 105
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_mul_f16_05_gfx1x 105, 105
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_pk_fma_f16 v106, v105, -1.0, v106 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_fmac_f16_gfx10_quad_perm 104, 104, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 105, 105, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_fmac_f16_gfx10_quad_perm 106, 106, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_fmac_f16_gfx10_quad_perm 107, 107, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 s_setprio 1
 s_add_u32 s40, s40, s52
 s_addc_u32 s41, s41, s53
@@ -1669,90 +1714,91 @@ ds_read_b128 v[98:101], v162 offset:16640
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 4
-s_call_b64 s[36:37], 2915
+s_cbranch_scc1 .L_1676
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
 s_nop 0
+.L_1676:
 v_cndmask_b32_dpp v108, v108, v108, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v109, v109, v109, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v110, v110, v110, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v111, v111, v111, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_pk_fma_f16 v108, v110, -1.0, v108 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_mul_f16_05_gfx1x 108, 108
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 v_pk_fma_f16 v111, v109, -1.0, v111 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 _v_pk_mul_f16_05_gfx1x 111, 111
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 109, 110, 109
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_mul_f16_05_gfx1x 109, 109
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_pk_fma_f16 v110, v109, -1.0, v110 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_fmac_f16_gfx10_quad_perm 108, 108, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 109, 109, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_fmac_f16_gfx10_quad_perm 110, 110, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_fmac_f16_gfx10_quad_perm 111, 111, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 s_setprio 1
 s_add_u32 s40, s40, s51
 s_addc_u32 s41, s41, 0
@@ -1781,90 +1827,91 @@ ds_read_b128 v[90:93], v162 offset:20800
 s_waitcnt vmcnt(56) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 4
-s_call_b64 s[36:37], 2707
+s_cbranch_scc1 .L_1788
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
 s_nop 0
+.L_1788:
 v_cndmask_b32_dpp v112, v112, v112, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v113, v113, v113, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v114, v114, v114, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v115, v115, v115, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_pk_fma_f16 v112, v114, -1.0, v112 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_mul_f16_05_gfx1x 112, 112
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 v_pk_fma_f16 v115, v113, -1.0, v115 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 _v_pk_mul_f16_05_gfx1x 115, 115
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 113, 114, 113
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_mul_f16_05_gfx1x 113, 113
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_pk_fma_f16 v114, v113, -1.0, v114 op_sel_hi:[1,0,1]
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_fmac_f16_gfx10_quad_perm 112, 112, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 113, 113, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_fmac_f16_gfx10_quad_perm 114, 114, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_fmac_f16_gfx10_quad_perm 115, 115, 176, 2, 2, 1, 1
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 s_barrier
 s_setprio 1
 s_add_u32 s40, s40, s52
@@ -1894,91 +1941,93 @@ ds_read_b128 v[98:101], v162 offset:24896
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 63043
-s_call_b64 s[36:37], 2498
-s_branch 63041
+s_cbranch_scc1 .L_556
+s_call_b64 s[36:37], .L_3244
+s_branch .L_556
+.L_1899:
 s_mov_b64 vcc, s[6:7]
+.L_1900:
 v_cndmask_b32_dpp v116, v116, v116, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v117, v117, v117, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v118, v118, v118, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
 s_setprio 1
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v119, v119, v119, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_mov_b32_dpp v116, v117 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_add_f16_gfx1x 116, 116, 117
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 _v_pk_fmac_f16_gfx10_quad_perm 116, 117, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 v_mov_b32_dpp v117, v119 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 117, 117, 119
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_fmac_f16_gfx10_quad_perm 117, 119, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_mov_b32_dpp v119, v118 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_add_f16_gfx1x 119, 119, 118
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 119, 118, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_add_f16_gfx1x 118, 116, 119
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_add_f16_gfx1x 117, 117, 118
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
 _v_pk_mul_f16_05_gfx1x 117, 117
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 v_pk_fma_f16 v118, -1.0, v117, v118 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s51
@@ -2006,91 +2055,92 @@ ds_read_b128 v[90:93], v162 offset:29056
 s_waitcnt vmcnt(42) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 2290
+s_cbranch_scc1 .L_2012
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_2012:
 v_cndmask_b32_dpp v120, v120, v120, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v121, v121, v121, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v122, v122, v122, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
 s_setprio 1
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v123, v123, v123, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_mov_b32_dpp v120, v121 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_add_f16_gfx1x 120, 120, 121
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 _v_pk_fmac_f16_gfx10_quad_perm 120, 121, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 v_mov_b32_dpp v121, v123 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 121, 121, 123
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_fmac_f16_gfx10_quad_perm 121, 123, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_mov_b32_dpp v123, v122 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_add_f16_gfx1x 123, 123, 122
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 123, 122, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_add_f16_gfx1x 122, 120, 123
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_add_f16_gfx1x 121, 121, 122
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
 _v_pk_mul_f16_05_gfx1x 121, 121
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 v_pk_fma_f16 v122, -1.0, v121, v122 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s52
@@ -2118,91 +2168,92 @@ ds_read_b128 v[98:101], v162 offset:33152
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 2082
+s_cbranch_scc1 .L_2124
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_2124:
 v_cndmask_b32_dpp v124, v124, v124, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v125, v125, v125, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v126, v126, v126, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
 s_setprio 1
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v127, v127, v127, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_mov_b32_dpp v124, v125 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_add_f16_gfx1x 124, 124, 125
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 _v_pk_fmac_f16_gfx10_quad_perm 124, 125, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 v_mov_b32_dpp v125, v127 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 125, 125, 127
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_fmac_f16_gfx10_quad_perm 125, 127, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_mov_b32_dpp v127, v126 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_add_f16_gfx1x 127, 127, 126
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 127, 126, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_add_f16_gfx1x 126, 124, 127
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_add_f16_gfx1x 125, 125, 126
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
 _v_pk_mul_f16_05_gfx1x 125, 125
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 v_pk_fma_f16 v126, -1.0, v125, v126 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s51
@@ -2230,92 +2281,93 @@ ds_read_b128 v[90:93], v162 offset:37312
 s_waitcnt vmcnt(42) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 1874
+s_cbranch_scc1 .L_2236
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_2236:
 s_barrier
 v_cndmask_b32_dpp v128, v128, v128, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v129, v129, v129, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v130, v130, v130, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
 s_setprio 1
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v131, v131, v131, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_mov_b32_dpp v128, v129 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_add_f16_gfx1x 128, 128, 129
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 _v_pk_fmac_f16_gfx10_quad_perm 128, 129, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 v_mov_b32_dpp v129, v131 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 129, 129, 131
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_fmac_f16_gfx10_quad_perm 129, 131, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_mov_b32_dpp v131, v130 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_add_f16_gfx1x 131, 131, 130
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 131, 130, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_add_f16_gfx1x 130, 128, 131
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_add_f16_gfx1x 129, 129, 130
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
 _v_pk_mul_f16_05_gfx1x 129, 129
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 v_pk_fma_f16 v130, -1.0, v129, v130 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s52
@@ -2343,90 +2395,91 @@ ds_read_b128 v[98:101], v162 offset:41408
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 2
-s_call_b64 s[36:37], 1665
+s_cbranch_scc1 .L_2348
+s_call_b64 s[36:37], .L_3244
 s_nop 0
+.L_2348:
 v_cndmask_b32_dpp v132, v132, v132, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v133, v133, v133, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v134, v134, v134, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
 s_setprio 1
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v135, v135, v135, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_mov_b32_dpp v132, v133 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_add_f16_gfx1x 132, 132, 133
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 _v_pk_fmac_f16_gfx10_quad_perm 132, 133, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 v_mov_b32_dpp v133, v135 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 133, 133, 135
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_fmac_f16_gfx10_quad_perm 133, 135, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_mov_b32_dpp v135, v134 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_add_f16_gfx1x 135, 135, 134
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 135, 134, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_add_f16_gfx1x 134, 132, 135
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_add_f16_gfx1x 133, 133, 134
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
 _v_pk_mul_f16_05_gfx1x 133, 133
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 v_pk_fma_f16 v134, -1.0, v133, v134 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s51
@@ -2454,91 +2507,92 @@ ds_read_b128 v[90:93], v162 offset:45568
 s_waitcnt vmcnt(42) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 1458
+s_cbranch_scc1 .L_2460
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_2460:
 v_cndmask_b32_dpp v136, v136, v136, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v137, v137, v137, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v138, v138, v138, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
 s_setprio 1
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v139, v139, v139, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_mov_b32_dpp v136, v137 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_add_f16_gfx1x 136, 136, 137
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 _v_pk_fmac_f16_gfx10_quad_perm 136, 137, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 v_mov_b32_dpp v137, v139 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 137, 137, 139
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_fmac_f16_gfx10_quad_perm 137, 139, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_mov_b32_dpp v139, v138 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_add_f16_gfx1x 139, 139, 138
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 139, 138, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_add_f16_gfx1x 138, 136, 139
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_add_f16_gfx1x 137, 137, 138
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
 _v_pk_mul_f16_05_gfx1x 137, 137
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 v_pk_fma_f16 v138, -1.0, v137, v138 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s52
@@ -2566,91 +2620,92 @@ ds_read_b128 v[98:101], v162 offset:128
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 1250
+s_cbranch_scc1 .L_2572
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_2572:
 v_cndmask_b32_dpp v140, v140, v140, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v141, v141, v141, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v142, v142, v142, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
 s_setprio 1
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v143, v143, v143, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_mov_b32_dpp v140, v141 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_add_f16_gfx1x 140, 140, 141
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 _v_pk_fmac_f16_gfx10_quad_perm 140, 141, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 v_mov_b32_dpp v141, v143 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 141, 141, 143
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_fmac_f16_gfx10_quad_perm 141, 143, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_mov_b32_dpp v143, v142 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_add_f16_gfx1x 143, 143, 142
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 143, 142, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_add_f16_gfx1x 142, 140, 143
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_add_f16_gfx1x 141, 141, 142
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
 _v_pk_mul_f16_05_gfx1x 141, 141
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 v_pk_fma_f16 v142, -1.0, v141, v142 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s51
@@ -2678,92 +2733,93 @@ ds_read_b128 v[90:93], v162 offset:4288
 s_waitcnt vmcnt(42) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 1042
+s_cbranch_scc1 .L_2684
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_2684:
 s_barrier
 v_cndmask_b32_dpp v144, v144, v144, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v145, v145, v145, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v146, v146, v146, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
 s_setprio 1
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v147, v147, v147, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_mov_b32_dpp v144, v145 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_add_f16_gfx1x 144, 144, 145
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 _v_pk_fmac_f16_gfx10_quad_perm 144, 145, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 v_mov_b32_dpp v145, v147 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 145, 145, 147
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_fmac_f16_gfx10_quad_perm 145, 147, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_mov_b32_dpp v147, v146 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_add_f16_gfx1x 147, 147, 146
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 147, 146, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_add_f16_gfx1x 146, 144, 147
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_add_f16_gfx1x 145, 145, 146
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
 _v_pk_mul_f16_05_gfx1x 145, 145
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 v_pk_fma_f16 v146, -1.0, v145, v146 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s52
@@ -2791,90 +2847,91 @@ ds_read_b128 v[98:101], v162 offset:8384
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 2
-s_call_b64 s[36:37], 833
+s_cbranch_scc1 .L_2796
+s_call_b64 s[36:37], .L_3244
 s_nop 0
+.L_2796:
 v_cndmask_b32_dpp v148, v148, v148, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v149, v149, v149, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v150, v150, v150, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
 s_setprio 1
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v151, v151, v151, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_mov_b32_dpp v148, v149 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_add_f16_gfx1x 148, 148, 149
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 _v_pk_fmac_f16_gfx10_quad_perm 148, 149, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 v_mov_b32_dpp v149, v151 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 149, 149, 151
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_fmac_f16_gfx10_quad_perm 149, 151, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_mov_b32_dpp v151, v150 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_add_f16_gfx1x 151, 151, 150
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 151, 150, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_add_f16_gfx1x 150, 148, 151
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_add_f16_gfx1x 149, 149, 150
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
 _v_pk_mul_f16_05_gfx1x 149, 149
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 v_pk_fma_f16 v150, -1.0, v149, v150 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s51
@@ -2902,91 +2959,92 @@ ds_read_b128 v[90:93], v162 offset:12544
 s_waitcnt vmcnt(42) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 626
+s_cbranch_scc1 .L_2908
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_2908:
 v_cndmask_b32_dpp v104, v104, v104, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v105, v105, v105, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v106, v106, v106, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
 s_setprio 1
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v107, v107, v107, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_mov_b32_dpp v104, v105 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_add_f16_gfx1x 104, 104, 105
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 _v_pk_fmac_f16_gfx10_quad_perm 104, 105, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 v_mov_b32_dpp v105, v107 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 105, 105, 107
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_fmac_f16_gfx10_quad_perm 105, 107, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_mov_b32_dpp v107, v106 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_add_f16_gfx1x 107, 107, 106
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 107, 106, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_add_f16_gfx1x 106, 104, 107
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_add_f16_gfx1x 105, 105, 106
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
 _v_pk_mul_f16_05_gfx1x 105, 105
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 v_pk_fma_f16 v106, -1.0, v105, v106 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s52
@@ -3014,91 +3072,92 @@ ds_read_b128 v[98:101], v162 offset:16640
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 418
+s_cbranch_scc1 .L_3020
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_3020:
 v_cndmask_b32_dpp v108, v108, v108, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v70, v86, v4
-v_dot2_f32_f16 v5, v71, v86, v5
-v_dot2_f32_f16 v6, v72, v86, v6
-v_dot2_f32_f16 v7, v73, v86, v7
+_v_dot2_f32_f16_gfx10 v4, v70, v86
+_v_dot2_f32_f16_gfx10 v5, v71, v86
+_v_dot2_f32_f16_gfx10 v6, v72, v86
+_v_dot2_f32_f16_gfx10 v7, v73, v86
 v_cndmask_b32_dpp v109, v109, v109, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v74, v86, v8
-v_dot2_f32_f16 v9, v75, v86, v9
-v_dot2_f32_f16 v10, v76, v86, v10
-v_dot2_f32_f16 v11, v77, v86, v11
+_v_dot2_f32_f16_gfx10 v8, v74, v86
+_v_dot2_f32_f16_gfx10 v9, v75, v86
+_v_dot2_f32_f16_gfx10 v10, v76, v86
+_v_dot2_f32_f16_gfx10 v11, v77, v86
 v_cndmask_b32_dpp v110, v110, v110, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v70, v87, v12
-v_dot2_f32_f16 v13, v71, v87, v13
-v_dot2_f32_f16 v14, v72, v87, v14
+_v_dot2_f32_f16_gfx10 v12, v70, v87
+_v_dot2_f32_f16_gfx10 v13, v71, v87
+_v_dot2_f32_f16_gfx10 v14, v72, v87
 s_setprio 1
-v_dot2_f32_f16 v15, v73, v87, v15
+_v_dot2_f32_f16_gfx10 v15, v73, v87
 v_cndmask_b32_dpp v111, v111, v111, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v74, v87, v16
-v_dot2_f32_f16 v17, v75, v87, v17
-v_dot2_f32_f16 v18, v76, v87, v18
-v_dot2_f32_f16 v19, v77, v87, v19
+_v_dot2_f32_f16_gfx10 v16, v74, v87
+_v_dot2_f32_f16_gfx10 v17, v75, v87
+_v_dot2_f32_f16_gfx10 v18, v76, v87
+_v_dot2_f32_f16_gfx10 v19, v77, v87
 v_mov_b32_dpp v108, v109 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v70, v88, v20
-v_dot2_f32_f16 v21, v71, v88, v21
-v_dot2_f32_f16 v22, v72, v88, v22
-v_dot2_f32_f16 v23, v73, v88, v23
+_v_dot2_f32_f16_gfx10 v20, v70, v88
+_v_dot2_f32_f16_gfx10 v21, v71, v88
+_v_dot2_f32_f16_gfx10 v22, v72, v88
+_v_dot2_f32_f16_gfx10 v23, v73, v88
 _v_pk_add_f16_gfx1x 108, 108, 109
-v_dot2_f32_f16 v24, v74, v88, v24
-v_dot2_f32_f16 v25, v75, v88, v25
-v_dot2_f32_f16 v26, v76, v88, v26
-v_dot2_f32_f16 v27, v77, v88, v27
+_v_dot2_f32_f16_gfx10 v24, v74, v88
+_v_dot2_f32_f16_gfx10 v25, v75, v88
+_v_dot2_f32_f16_gfx10 v26, v76, v88
+_v_dot2_f32_f16_gfx10 v27, v77, v88
 _v_pk_fmac_f16_gfx10_quad_perm 108, 109, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v70, v89, v28
-v_dot2_f32_f16 v29, v71, v89, v29
-v_dot2_f32_f16 v30, v72, v89, v30
-v_dot2_f32_f16 v31, v73, v89, v31
+_v_dot2_f32_f16_gfx10 v28, v70, v89
+_v_dot2_f32_f16_gfx10 v29, v71, v89
+_v_dot2_f32_f16_gfx10 v30, v72, v89
+_v_dot2_f32_f16_gfx10 v31, v73, v89
 v_mov_b32_dpp v109, v111 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v74, v89, v32
-v_dot2_f32_f16 v33, v75, v89, v33
-v_dot2_f32_f16 v34, v76, v89, v34
-v_dot2_f32_f16 v35, v77, v89, v35
+_v_dot2_f32_f16_gfx10 v32, v74, v89
+_v_dot2_f32_f16_gfx10 v33, v75, v89
+_v_dot2_f32_f16_gfx10 v34, v76, v89
+_v_dot2_f32_f16_gfx10 v35, v77, v89
 _v_pk_add_f16_gfx1x 109, 109, 111
-v_dot2_f32_f16 v36, v70, v90, v36
-v_dot2_f32_f16 v37, v71, v90, v37
-v_dot2_f32_f16 v38, v72, v90, v38
-v_dot2_f32_f16 v39, v73, v90, v39
+_v_dot2_f32_f16_gfx10 v36, v70, v90
+_v_dot2_f32_f16_gfx10 v37, v71, v90
+_v_dot2_f32_f16_gfx10 v38, v72, v90
+_v_dot2_f32_f16_gfx10 v39, v73, v90
 _v_pk_fmac_f16_gfx10_quad_perm 109, 111, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v74, v90, v40
-v_dot2_f32_f16 v41, v75, v90, v41
-v_dot2_f32_f16 v42, v76, v90, v42
-v_dot2_f32_f16 v43, v77, v90, v43
+_v_dot2_f32_f16_gfx10 v40, v74, v90
+_v_dot2_f32_f16_gfx10 v41, v75, v90
+_v_dot2_f32_f16_gfx10 v42, v76, v90
+_v_dot2_f32_f16_gfx10 v43, v77, v90
 v_mov_b32_dpp v111, v110 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v70, v91, v44
-v_dot2_f32_f16 v45, v71, v91, v45
-v_dot2_f32_f16 v46, v72, v91, v46
-v_dot2_f32_f16 v47, v73, v91, v47
+_v_dot2_f32_f16_gfx10 v44, v70, v91
+_v_dot2_f32_f16_gfx10 v45, v71, v91
+_v_dot2_f32_f16_gfx10 v46, v72, v91
+_v_dot2_f32_f16_gfx10 v47, v73, v91
 _v_pk_add_f16_gfx1x 111, 111, 110
-v_dot2_f32_f16 v48, v74, v91, v48
-v_dot2_f32_f16 v49, v75, v91, v49
-v_dot2_f32_f16 v50, v76, v91, v50
-v_dot2_f32_f16 v51, v77, v91, v51
+_v_dot2_f32_f16_gfx10 v48, v74, v91
+_v_dot2_f32_f16_gfx10 v49, v75, v91
+_v_dot2_f32_f16_gfx10 v50, v76, v91
+_v_dot2_f32_f16_gfx10 v51, v77, v91
 _v_pk_fmac_f16_gfx10_quad_perm 111, 110, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v70, v92, v52
-v_dot2_f32_f16 v53, v71, v92, v53
-v_dot2_f32_f16 v54, v72, v92, v54
-v_dot2_f32_f16 v55, v73, v92, v55
+_v_dot2_f32_f16_gfx10 v52, v70, v92
+_v_dot2_f32_f16_gfx10 v53, v71, v92
+_v_dot2_f32_f16_gfx10 v54, v72, v92
+_v_dot2_f32_f16_gfx10 v55, v73, v92
 _v_pk_add_f16_gfx1x 110, 108, 111
-v_dot2_f32_f16 v56, v74, v92, v56
-v_dot2_f32_f16 v57, v75, v92, v57
-v_dot2_f32_f16 v58, v76, v92, v58
-v_dot2_f32_f16 v59, v77, v92, v59
+_v_dot2_f32_f16_gfx10 v56, v74, v92
+_v_dot2_f32_f16_gfx10 v57, v75, v92
+_v_dot2_f32_f16_gfx10 v58, v76, v92
+_v_dot2_f32_f16_gfx10 v59, v77, v92
 _v_pk_add_f16_gfx1x 109, 109, 110
-v_dot2_f32_f16 v60, v70, v93, v60
-v_dot2_f32_f16 v61, v71, v93, v61
-v_dot2_f32_f16 v62, v72, v93, v62
-v_dot2_f32_f16 v63, v73, v93, v63
+_v_dot2_f32_f16_gfx10 v60, v70, v93
+_v_dot2_f32_f16_gfx10 v61, v71, v93
+_v_dot2_f32_f16_gfx10 v62, v72, v93
+_v_dot2_f32_f16_gfx10 v63, v73, v93
 _v_pk_mul_f16_05_gfx1x 109, 109
-v_dot2_f32_f16 v64, v74, v93, v64
-v_dot2_f32_f16 v65, v75, v93, v65
-v_dot2_f32_f16 v66, v76, v93, v66
-v_dot2_f32_f16 v67, v77, v93, v67
+_v_dot2_f32_f16_gfx10 v64, v74, v93
+_v_dot2_f32_f16_gfx10 v65, v75, v93
+_v_dot2_f32_f16_gfx10 v66, v76, v93
+_v_dot2_f32_f16_gfx10 v67, v77, v93
 v_pk_fma_f16 v110, -1.0, v109, v110 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s51
@@ -3126,92 +3185,93 @@ ds_read_b128 v[90:93], v162 offset:20800
 s_waitcnt vmcnt(42) lgkmcnt(8)
 s_bitset0_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 3
-s_call_b64 s[36:37], 210
+s_cbranch_scc1 .L_3132
+s_call_b64 s[36:37], .L_3244
 s_nop 0
 s_nop 0
+.L_3132:
 s_barrier
 v_cndmask_b32_dpp v112, v112, v112, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v4, v78, v94, v4
-v_dot2_f32_f16 v5, v79, v94, v5
-v_dot2_f32_f16 v6, v80, v94, v6
-v_dot2_f32_f16 v7, v81, v94, v7
+_v_dot2_f32_f16_gfx10 v4, v78, v94
+_v_dot2_f32_f16_gfx10 v5, v79, v94
+_v_dot2_f32_f16_gfx10 v6, v80, v94
+_v_dot2_f32_f16_gfx10 v7, v81, v94
 v_cndmask_b32_dpp v113, v113, v113, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v8, v82, v94, v8
-v_dot2_f32_f16 v9, v83, v94, v9
-v_dot2_f32_f16 v10, v84, v94, v10
-v_dot2_f32_f16 v11, v85, v94, v11
+_v_dot2_f32_f16_gfx10 v8, v82, v94
+_v_dot2_f32_f16_gfx10 v9, v83, v94
+_v_dot2_f32_f16_gfx10 v10, v84, v94
+_v_dot2_f32_f16_gfx10 v11, v85, v94
 v_cndmask_b32_dpp v114, v114, v114, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v12, v78, v95, v12
-v_dot2_f32_f16 v13, v79, v95, v13
-v_dot2_f32_f16 v14, v80, v95, v14
+_v_dot2_f32_f16_gfx10 v12, v78, v95
+_v_dot2_f32_f16_gfx10 v13, v79, v95
+_v_dot2_f32_f16_gfx10 v14, v80, v95
 s_setprio 1
-v_dot2_f32_f16 v15, v81, v95, v15
+_v_dot2_f32_f16_gfx10 v15, v81, v95
 v_cndmask_b32_dpp v115, v115, v115, vcc row_half_mirror row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v16, v82, v95, v16
-v_dot2_f32_f16 v17, v83, v95, v17
-v_dot2_f32_f16 v18, v84, v95, v18
-v_dot2_f32_f16 v19, v85, v95, v19
+_v_dot2_f32_f16_gfx10 v16, v82, v95
+_v_dot2_f32_f16_gfx10 v17, v83, v95
+_v_dot2_f32_f16_gfx10 v18, v84, v95
+_v_dot2_f32_f16_gfx10 v19, v85, v95
 v_mov_b32_dpp v112, v113 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v20, v78, v96, v20
-v_dot2_f32_f16 v21, v79, v96, v21
-v_dot2_f32_f16 v22, v80, v96, v22
-v_dot2_f32_f16 v23, v81, v96, v23
+_v_dot2_f32_f16_gfx10 v20, v78, v96
+_v_dot2_f32_f16_gfx10 v21, v79, v96
+_v_dot2_f32_f16_gfx10 v22, v80, v96
+_v_dot2_f32_f16_gfx10 v23, v81, v96
 _v_pk_add_f16_gfx1x 112, 112, 113
-v_dot2_f32_f16 v24, v82, v96, v24
-v_dot2_f32_f16 v25, v83, v96, v25
-v_dot2_f32_f16 v26, v84, v96, v26
-v_dot2_f32_f16 v27, v85, v96, v27
+_v_dot2_f32_f16_gfx10 v24, v82, v96
+_v_dot2_f32_f16_gfx10 v25, v83, v96
+_v_dot2_f32_f16_gfx10 v26, v84, v96
+_v_dot2_f32_f16_gfx10 v27, v85, v96
 _v_pk_fmac_f16_gfx10_quad_perm 112, 113, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v28, v78, v97, v28
-v_dot2_f32_f16 v29, v79, v97, v29
-v_dot2_f32_f16 v30, v80, v97, v30
-v_dot2_f32_f16 v31, v81, v97, v31
+_v_dot2_f32_f16_gfx10 v28, v78, v97
+_v_dot2_f32_f16_gfx10 v29, v79, v97
+_v_dot2_f32_f16_gfx10 v30, v80, v97
+_v_dot2_f32_f16_gfx10 v31, v81, v97
 v_mov_b32_dpp v113, v115 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v32, v82, v97, v32
-v_dot2_f32_f16 v33, v83, v97, v33
-v_dot2_f32_f16 v34, v84, v97, v34
-v_dot2_f32_f16 v35, v85, v97, v35
+_v_dot2_f32_f16_gfx10 v32, v82, v97
+_v_dot2_f32_f16_gfx10 v33, v83, v97
+_v_dot2_f32_f16_gfx10 v34, v84, v97
+_v_dot2_f32_f16_gfx10 v35, v85, v97
 _v_pk_add_f16_gfx1x 113, 113, 115
-v_dot2_f32_f16 v36, v78, v98, v36
-v_dot2_f32_f16 v37, v79, v98, v37
-v_dot2_f32_f16 v38, v80, v98, v38
-v_dot2_f32_f16 v39, v81, v98, v39
+_v_dot2_f32_f16_gfx10 v36, v78, v98
+_v_dot2_f32_f16_gfx10 v37, v79, v98
+_v_dot2_f32_f16_gfx10 v38, v80, v98
+_v_dot2_f32_f16_gfx10 v39, v81, v98
 _v_pk_fmac_f16_gfx10_quad_perm 113, 115, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v40, v82, v98, v40
-v_dot2_f32_f16 v41, v83, v98, v41
-v_dot2_f32_f16 v42, v84, v98, v42
-v_dot2_f32_f16 v43, v85, v98, v43
+_v_dot2_f32_f16_gfx10 v40, v82, v98
+_v_dot2_f32_f16_gfx10 v41, v83, v98
+_v_dot2_f32_f16_gfx10 v42, v84, v98
+_v_dot2_f32_f16_gfx10 v43, v85, v98
 v_mov_b32_dpp v115, v114 quad_perm:[0,0,0,2] row_mask:0xf bank_mask:0xf
-v_dot2_f32_f16 v44, v78, v99, v44
-v_dot2_f32_f16 v45, v79, v99, v45
-v_dot2_f32_f16 v46, v80, v99, v46
-v_dot2_f32_f16 v47, v81, v99, v47
+_v_dot2_f32_f16_gfx10 v44, v78, v99
+_v_dot2_f32_f16_gfx10 v45, v79, v99
+_v_dot2_f32_f16_gfx10 v46, v80, v99
+_v_dot2_f32_f16_gfx10 v47, v81, v99
 _v_pk_add_f16_gfx1x 115, 115, 114
-v_dot2_f32_f16 v48, v82, v99, v48
-v_dot2_f32_f16 v49, v83, v99, v49
-v_dot2_f32_f16 v50, v84, v99, v50
-v_dot2_f32_f16 v51, v85, v99, v51
+_v_dot2_f32_f16_gfx10 v48, v82, v99
+_v_dot2_f32_f16_gfx10 v49, v83, v99
+_v_dot2_f32_f16_gfx10 v50, v84, v99
+_v_dot2_f32_f16_gfx10 v51, v85, v99
 _v_pk_fmac_f16_gfx10_quad_perm 115, 114, 176, 0, 2, 1, 3
-v_dot2_f32_f16 v52, v78, v100, v52
-v_dot2_f32_f16 v53, v79, v100, v53
-v_dot2_f32_f16 v54, v80, v100, v54
-v_dot2_f32_f16 v55, v81, v100, v55
+_v_dot2_f32_f16_gfx10 v52, v78, v100
+_v_dot2_f32_f16_gfx10 v53, v79, v100
+_v_dot2_f32_f16_gfx10 v54, v80, v100
+_v_dot2_f32_f16_gfx10 v55, v81, v100
 _v_pk_add_f16_gfx1x 114, 112, 115
-v_dot2_f32_f16 v56, v82, v100, v56
-v_dot2_f32_f16 v57, v83, v100, v57
-v_dot2_f32_f16 v58, v84, v100, v58
-v_dot2_f32_f16 v59, v85, v100, v59
+_v_dot2_f32_f16_gfx10 v56, v82, v100
+_v_dot2_f32_f16_gfx10 v57, v83, v100
+_v_dot2_f32_f16_gfx10 v58, v84, v100
+_v_dot2_f32_f16_gfx10 v59, v85, v100
 _v_pk_add_f16_gfx1x 113, 113, 114
-v_dot2_f32_f16 v60, v78, v101, v60
-v_dot2_f32_f16 v61, v79, v101, v61
-v_dot2_f32_f16 v62, v80, v101, v62
-v_dot2_f32_f16 v63, v81, v101, v63
+_v_dot2_f32_f16_gfx10 v60, v78, v101
+_v_dot2_f32_f16_gfx10 v61, v79, v101
+_v_dot2_f32_f16_gfx10 v62, v80, v101
+_v_dot2_f32_f16_gfx10 v63, v81, v101
 _v_pk_mul_f16_05_gfx1x 113, 113
-v_dot2_f32_f16 v64, v82, v101, v64
-v_dot2_f32_f16 v65, v83, v101, v65
-v_dot2_f32_f16 v66, v84, v101, v66
-v_dot2_f32_f16 v67, v85, v101, v67
+_v_dot2_f32_f16_gfx10 v64, v82, v101
+_v_dot2_f32_f16_gfx10 v65, v83, v101
+_v_dot2_f32_f16_gfx10 v66, v84, v101
+_v_dot2_f32_f16_gfx10 v67, v85, v101
 v_pk_fma_f16 v114, -1.0, v113, v114 op_sel_hi:[0,1,1]
 s_setprio 0
 s_add_u32 s40, s40, s52
@@ -3239,13 +3299,15 @@ ds_read_b128 v[98:101], v162 offset:24896
 s_waitcnt lgkmcnt(8)
 s_bitset1_b32 s14, 26
 s_add_u32 s54, s54, -2
-s_cbranch_scc1 63042
-s_call_b64 s[36:37], 1
-s_branch 63040
+s_cbranch_scc1 .L_1900
+s_call_b64 s[36:37], .L_3244
+s_branch .L_1900
+.L_3244:
 v_nop
 s_cmp_eq_u32 s64, 0
-s_cbranch_scc0 8
-s_branch 740
+s_cbranch_scc0 .L_3255
+s_branch .L_3728
+.L_3248:
 s_add_u32 s64, s64, 1
 s_andn2_b32 s64, s64, 1
 s_bitcmp1_b32 s14, 26
@@ -3253,13 +3315,16 @@ s_cselect_b32 s92, s51, s52
 s_cselect_b32 s93, 0, s53
 s_sub_u32 s40, s40, s92
 s_subb_u32 s41, s41, s93
+.L_3255:
 s_cmp_eq_u32 s76, 0
-s_cbranch_scc0 5
-s_cbranch_scc1 754
+s_cbranch_scc0 .L_3262
+s_cbranch_scc1 .L_3750
 s_nop 0
 s_nop 0
+.L_3260:
 s_add_u32 s76, s76, 1
 s_andn2_b32 s76, s76, 1
+.L_3262:
 s_min_u32 s54, s64, s76
 s_sub_u32 s64, s64, s54
 s_sub_u32 s76, s76, s54
@@ -3273,14 +3338,15 @@ s_cselect_b32 s95, 0, 0x11014000
 s_setpc_b64 s[36:37]
 s_nop 0
 s_nop 0
+.L_3275:
 s_bitcmp1_b32 s14, 17
-s_cbranch_scc1 253
+s_cbranch_scc1 .L_3440
 s_add_u32 s70, s70, s13
 s_cmp_eq_u32 s70, 0
-s_cbranch_scc1 250
+s_cbranch_scc1 .L_3440
 s_mov_b32 s71, 0
 s_bitcmp1_b32 s14, 16
-s_cbranch_scc1 239
+s_cbranch_scc1 .L_3432
 s_add_u32 s69, s12, 31
 s_lshr_b32 s69, s69, 5
 v_mov_b32_e32 v182, s70
@@ -3429,7 +3495,8 @@ s_cmp_eq_u32 s4, s13
 s_cselect_b32 s92, 0x20000, 0
 s_or_b32 s14, s14, s92
 s_bitset1_b32 s14, 16
-s_branch 48
+s_branch .L_3466
+.L_3432:
 s_lshr_b32 s66, s66, 5
 s_add_u32 s67, s66, s68
 s_sub_u32 s67, s67, s69
@@ -3437,19 +3504,22 @@ s_mov_b32 s66, 0
 s_lshl_b32 s67, s67, 5
 s_min_u32 s67, s67, s12
 s_bitset1_b32 s14, 17
-s_branch 12
+s_branch .L_3452
+.L_3440:
 s_bitset1_b32 s14, 18
 s_mov_b32 s43, 0
 s_mov_b32 s55, -1
 s_mov_b32 s64, 40
-s_branch 36
+s_branch .L_3467
+.L_3445:
 s_add_u32 s65, s65, 32
 s_cmp_ge_u32 s65, s67
-s_cbranch_scc0 33
+s_cbranch_scc0 .L_3467
 s_bitset1_b32 s14, 22
 s_sub_u32 s70, s70, s13
 s_subb_u32 s71, s71, 0
-s_cbranch_scc1 65269
+s_cbranch_scc1 .L_3275
+.L_3452:
 v_add_co_u32 v172, vcc, s58, v172
 v_add_co_ci_u32_e64 v181, vcc, 0, 0, vcc
 v_mad_i32_i24 v172, v181, s57, v172
@@ -3464,13 +3534,15 @@ v_add_co_ci_u32_e64 v181, vcc, 0, 0, vcc
 v_add_co_u32 v174, vcc, v174, v181
 v_mad_i32_i24 v173, v181, s56, v173
 v_add_co_u32 v174, vcc, s60, v174
+.L_3466:
 s_mov_b32 s65, s66
+.L_3467:
 v_cmp_le_u32_e32 vcc, 0x100, v1
-s_cbranch_vccz 258
+s_cbranch_vccz .L_3623
 v_subrev_co_u32 v181, vcc, s57, v172
 v_subrev_co_u32 v182, vcc, s56, v173
 s_bitcmp1_b32 s14, 22
-s_cbranch_scc0 66
+s_cbranch_scc0 .L_3513
 s_bitset0_b32 s14, 22
 s_bfe_u32 s2, s14, 0x10014
 v_mul_u32_u24_e32 v184, 2, v181
@@ -3511,6 +3583,7 @@ ds_write_b32 v183, v185 offset:256
 s_add_u32 s78, s78, 0x18c
 s_cmp_eq_u32 s78, 0x10000
 s_cselect_b32 s78, 0xc220, s78
+.L_3513:
 v_mov_b32_dpp v183, v174 quad_perm:[0,0,0,0] row_mask:0xf bank_mask:0xf
 v_mov_b32_dpp v181, v181 quad_perm:[0,0,0,0] row_mask:0xf bank_mask:0xf
 v_mov_b32_dpp v182, v182 quad_perm:[0,0,0,0] row_mask:0xf bank_mask:0xf
@@ -3557,7 +3630,7 @@ s_or_b64 s[96:97], s[22:23], s[96:97]
 v_mad_u32_u24 v69, v182, s49, v181
 v_cndmask_b32_e64 v69, v69, -1, s[96:97]
 s_bitcmp1_b32 s14, 20
-s_cbranch_scc0 60
+s_cbranch_scc0 .L_3593
 v_mov_b32_dpp v183, v174 quad_perm:[2,2,2,2] row_mask:0xf bank_mask:0xf
 v_mov_b32_dpp v181, v172 quad_perm:[2,2,2,2] row_mask:0xf bank_mask:0xf
 v_mov_b32_dpp v182, v173 quad_perm:[2,2,2,2] row_mask:0xf bank_mask:0xf
@@ -3590,7 +3663,8 @@ v_cmp_ge_u32_e64 s[96:97], v182, s10
 s_or_b64 s[96:97], s[22:23], s[96:97]
 v_mad_u32_u24 v153, v182, s49, v181
 v_cndmask_b32_e64 v153, v153, -1, s[96:97]
-s_branch 26
+s_branch .L_3607
+.L_3593:
 s_bitcmp1_b32 s14, 24
 s_cselect_b32 s15, s48, 0
 v_add_co_u32 v187, vcc, v2, s15
@@ -3605,8 +3679,9 @@ v_cndmask_b32_e64 v152, v187, -1, vcc
 v_add_co_u32 v187, vcc, v69, s15
 v_cmp_eq_u32_e64 vcc, v69, -1
 v_cndmask_b32_e64 v153, v187, -1, vcc
+.L_3607:
 s_bitcmp1_b32 s14, 18
-s_cbranch_scc1 167
+s_cbranch_scc1 .L_3725
 s_lshr_b32 s15, -1, 16
 s_and_b32 s15, s15, s44
 s_lshr_b32 s22, s44, 16
@@ -3620,9 +3695,10 @@ s_lshl_b64 s[40:41], s[40:41], 1
 s_add_u32 s40, s40, s16
 s_addc_u32 s41, s41, s17
 s_add_u32 s41, s41, 0x20000
-s_branch 131
+s_branch .L_3707
+.L_3623:
 s_bitcmp1_b32 s14, 18
-s_cbranch_scc1 150
+s_cbranch_scc1 .L_3725
 v_mad_u32_u24 v183, 5, v1, 2
 v_lshlrev_b32_e32 v181, 1, v1
 v_bfi_b32 v183, 4, v183, v181
@@ -3685,9 +3761,10 @@ v_cndmask_b32_e32 v3, -1, v3, vcc
 v_cndmask_b32_e32 v68, -1, v68, vcc
 v_cndmask_b32_e32 v69, -1, v69, vcc
 s_and_b32 s2, s14, 0x1100000
-s_cbranch_scc0 4
+s_cbranch_scc0 .L_3690
 v_add_co_u32 v181, vcc, v181, 8
 v_cmp_lt_u32_e64 vcc, v181, s12
+.L_3690:
 v_cndmask_b32_e32 v102, -1, v102, vcc
 v_cndmask_b32_e32 v103, -1, v103, vcc
 v_cndmask_b32_e32 v152, -1, v152, vcc
@@ -3705,15 +3782,17 @@ s_lshl_b64 s[40:41], s[40:41], 1
 s_add_u32 s40, s40, s18
 s_addc_u32 s41, s41, s19
 s_add_u32 s41, s41, 0x20000
+.L_3707:
 s_mov_b32 s43, 0x11014000
 s_mov_b32 s55, -1
 s_bitcmp0_b32 s9, 0
-s_cbranch_scc1 5
+s_cbranch_scc1 .L_3716
 s_mov_b32 s43, 0
 s_bitcmp1_b32 s14, 20
 s_addc_u32 s55, 0, 1
 s_sub_u32 s40, s40, s47
 s_subb_u32 s41, s41, 0
+.L_3716:
 s_add_u32 s93, s9, 1
 s_and_b32 s93, s93, -2
 s_bfe_u32 s92, s14, 0x10014
@@ -3723,31 +3802,34 @@ s_cselect_b32 s92, 0, 0x2000000
 s_bitcmp1_b32 s93, 1
 s_cselect_b32 s92, s92, 0
 s_xor_b32 s14, s14, s92
+.L_3725:
 s_mov_b64 vcc, s[6:7]
-s_branch 64797
+s_branch .L_3248
 s_nop 0
+.L_3728:
 s_and_b32 s92, 0x900000, s14
 s_subb_u32 s35, s35, 1
-s_cbranch_scc0 65116
+s_cbranch_scc0 .L_3467
 s_and_b32 s92, 0x900000, s14
 s_subb_u32 s35, s5, 1
 s_add_u32 s38, s38, 6
 s_cmp_ge_u32 s38, s24
-s_cbranch_scc0 65110
+s_cbranch_scc0 .L_3467
 s_mov_b32 s38, 1
 s_cmp_ge_u32 s38, s24
 s_addc_u32 s39, s39, 1
 s_cmp_gt_u32 s39, 1
-s_cbranch_scc0 65105
+s_cbranch_scc0 .L_3467
 s_mov_b32 s39, 0
 s_mov_b32 s38, 0
-s_branch 65066
+s_branch .L_3445
 s_nop 0
 s_nop 0
 s_nop 0
 s_nop 0
 s_nop 0
 s_nop 0
+.L_3750:
 v_fmac_f32_dpp v6, v6, v177 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xc
 v_fmac_f32_dpp v7, v7, v177 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xc
 v_fmac_f32_dpp v4, v4, v177 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xc
@@ -3943,6 +4025,7 @@ v_add_f32_dpp v19, v65, v64 row_half_mirror row_mask:0xf bank_mask:0xf
 v_cvt_f16_f32_e32 v19, v19
 s_waitcnt vmcnt(0)
 s_setpc_b64 s[80:81]
+.L_3945:
 v_mov_b32_e32 v4, 0
 v_mov_b32_e32 v5, 0
 v_mov_b32_e32 v6, 0
@@ -4014,7 +4097,7 @@ s_mul_i32 s76, s1, s5
 s_mul_i32 s76, s76, s92
 s_add_u32 s92, s75, s74
 s_cmp_lt_i32 s92, 0
-s_cbranch_scc0 153
+s_cbranch_scc0 .L_4114
 v_and_b32_e32 v154, 0x7f, v1
 v_lshrrev_b32_e32 v154, 1, v154
 v_bfi_b32 v154, 1, v1, v154
@@ -4034,7 +4117,7 @@ s_waitcnt lgkmcnt(0)
 v_readfirstlane_b32 s77, v154
 v_readlane_b32 s94, v181, 0
 s_bitcmp1_b32 s94, 18
-s_cbranch_scc1 1087
+s_cbranch_scc1 .L_4782
 v_readlane_b32 s92, v181, 1
 v_readlane_b32 s93, v181, 2
 s_add_u32 s75, s74, s93
@@ -4112,10 +4195,12 @@ s_or_b64 s[96:97], s[98:99], s[2:3]
 v_cmp_ge_u32_e64 s[22:23], v181, s28
 s_or_b64 s[2:3], s[96:97], s[22:23]
 v_cndmask_b32_e64 v154, v154, -1, s[2:3]
+.L_4114:
 v_and_b32_e64 v180, v1, 63
 buffer_load_ushort v180, v180, s[88:91], 0 idxen
 s_mov_b64 vcc, s[6:7]
-s_branch 64213
+s_branch .L_3260
+.L_4118:
 v_readlane_b32 s99, v180, 0
 v_add_f16_e64 v4, v4, s99
 v_add_f16_e64 v5, v5, s99
@@ -4214,6 +4299,7 @@ s_addc_u32 s89, s89, 0
 s_sub_u32 s90, s90, 32
 s_cselect_b32 s91, 0, s91
 s_setpc_b64 s[82:83]
+.L_4216:
 v_readlane_b32 s99, v180, 0
 v_add_f16_e64 v4, v4, s99
 v_add_f16_e64 v5, v5, s99
@@ -4360,6 +4446,7 @@ s_addc_u32 s89, s89, 0
 s_sub_u32 s90, s90, 32
 s_cselect_b32 s91, 0, s91
 s_setpc_b64 s[82:83]
+.L_4362:
 v_readlane_b32 s99, v180, 0
 v_add_f16_e64 v4, v4, s99
 v_add_f16_e64 v5, v5, s99
@@ -4522,6 +4609,7 @@ s_addc_u32 s89, s89, 0
 s_sub_u32 s90, s90, 32
 s_cselect_b32 s91, 0, s91
 s_setpc_b64 s[82:83]
+.L_4524:
 v_readlane_b32 s99, v180, 0
 v_add_f16_e64 v4, v4, s99
 v_add_f16_e64 v5, v5, s99
@@ -4780,6 +4868,7 @@ s_addc_u32 s89, s89, 0
 s_sub_u32 s90, s90, 32
 s_cselect_b32 s91, 0, s91
 s_setpc_b64 s[82:83]
+.L_4782:
 s_endpgm
 s_code_end
 s_code_end
