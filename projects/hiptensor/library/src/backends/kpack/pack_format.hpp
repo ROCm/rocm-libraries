@@ -24,12 +24,12 @@
  *
  *******************************************************************************/
 
-// The file formats of the rocKE kernel pack builder (rocke_pack_builder): the code object
-// metadata it reads (NT_AMDGPU_METADATA), the binary pack it writes (rocke.htpk, read by
-// rocke_runtime.cpp) and its JSON index (rocke.index.json, tooling only). Host-only: no HIP.
+// The file formats of the kernel pack builders: the code object metadata they read
+// (NT_AMDGPU_METADATA), the binary pack they write (<name>.htpk, read by runtime.cpp) and its JSON
+// index (<name>.index.json, tooling only). Host-only: no HIP.
 
-#ifndef HIPTENSOR_BACKENDS_ROCKE_PACK_ROCKE_PACK_FORMAT_HPP
-#define HIPTENSOR_BACKENDS_ROCKE_PACK_ROCKE_PACK_FORMAT_HPP
+#ifndef HIPTENSOR_BACKENDS_KPACK_PACK_FORMAT_HPP
+#define HIPTENSOR_BACKENDS_KPACK_PACK_FORMAT_HPP
 
 #include <array>
 #include <cstdint>
@@ -40,9 +40,9 @@
 
 namespace hiptensor
 {
-    namespace rockepack
+    namespace kpack
     {
-        // Must match hiptensor::rockebackend::kKernelAbi and the reader in rocke_runtime.cpp.
+        // Must match the reader in runtime.cpp.
         constexpr uint32_t kKernelAbi         = 1;
         constexpr uint32_t kPackFormatVersion = 1;
         constexpr uint32_t kPackMinReader     = 1;
@@ -129,7 +129,7 @@ namespace hiptensor
                        std::string&                              packId,
                        size_t&                                   size,
                        std::string&                              reason);
-    } // namespace rockepack
+    } // namespace kpack
 } // namespace hiptensor
 
-#endif // HIPTENSOR_BACKENDS_ROCKE_PACK_ROCKE_PACK_FORMAT_HPP
+#endif // HIPTENSOR_BACKENDS_KPACK_PACK_FORMAT_HPP

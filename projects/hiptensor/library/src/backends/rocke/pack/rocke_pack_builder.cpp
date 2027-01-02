@@ -28,10 +28,10 @@
 //
 // It builds the shape-generic kernels the backend launches with rocKE's C++ engine (rocke_core),
 // lowers them to LLVM IR with the flavor of the linked COMGR library, compiles them with that
-// library (rocke_comgr.cpp, the JIT's compile path), reads every kernel's argument layout from
+// library (kpack/comgr.cpp, the JIT's compile path), reads every kernel's argument layout from
 // its code object metadata and writes one pack per GPU target:
 //
-//     <out>/<arch>/rocke.htpk          binary pack (read by rocke_runtime.cpp)
+//     <out>/<arch>/rocke.htpk          binary pack (read by kpack/runtime.cpp)
 //     <out>/<arch>/rocke.index.json    the same index as JSON (tooling only)
 //
 // The pack is the one rocKE's Python reference writer (library/builders/hiptensor/
@@ -108,11 +108,11 @@
 #include <unistd.h>
 #endif
 
-#include "../rocke_comgr.hpp"
+#include "../../kpack/comgr.hpp"
+#include "../../kpack/pack_format.hpp"
 #include "../rocke_ew_rows.hpp"
 #include "../rocke_ewp_rule.hpp"
 #include "../rocke_rreduce_rule.hpp"
-#include "rocke_pack_format.hpp"
 
 #include "rocke/arch_num_cus.h"
 #include "rocke/compile_options.h"
@@ -131,10 +131,10 @@
 
 namespace fs = std::filesystem;
 
-using hiptensor::rockepack::Attrs;
-using hiptensor::rockepack::AttrValue;
-using hiptensor::rockepack::KernelMd;
-using hiptensor::rockepack::PackEntry;
+using hiptensor::kpack::Attrs;
+using hiptensor::kpack::AttrValue;
+using hiptensor::kpack::KernelMd;
+using hiptensor::kpack::PackEntry;
 
 namespace
 {
@@ -293,10 +293,10 @@ namespace
         {
             joined += (i ? " " : "") + k.options[i];
         }
-        auto h = hiptensor::rockepack::sha256(
+        auto h = hiptensor::kpack::sha256(
             (ctx.compilerId + "\n" + ctx.isa + "\n" + joined + "\n" + k.ll).data(),
             ctx.compilerId.size() + ctx.isa.size() + joined.size() + k.ll.size() + 3);
-        k.key = hiptensor::rockepack::hex(h.data(), h.size());
+        k.key = hiptensor::kpack::hex(h.data(), h.size());
         return true;
     }
 
@@ -1669,7 +1669,7 @@ namespace
     {
         std::vector<uint8_t> co;
         std::string          log;
-        if(hiptensor::rockebackend::compileLlvmIr(k.ll, ctx.isa, k.options, co, log))
+        if(hiptensor::kpack::compileLlvmIr(k.ll, ctx.isa, k.options, co, log))
         {
             writeFile(cache / (k.key + ".co"), co.data(), co.size());
         }
@@ -2030,9 +2030,9 @@ namespace
                 {
                     names += (i ? "," : "") + k.params[i];
                 }
-                auto const digest = hiptensor::rockepack::sha256(names.data(), names.size());
+                auto const digest = hiptensor::kpack::sha256(names.data(), names.size());
                 line += " params=" + std::to_string(k.params.size()) + ":"
-                        + hiptensor::rockepack::hex(digest.data(), digest.size()).substr(0, 16);
+                        + hiptensor::kpack::hex(digest.data(), digest.size()).substr(0, 16);
                 // a kernel several descriptors build keeps the first one's record, as in the pack
                 kernels.emplace(k.name, line);
             }
@@ -2220,12 +2220,12 @@ namespace
         for(auto const& [name, body] : r.files)
         {
             writeFile(dst / name, body.data(), body.size());
-            auto d = hiptensor::rockepack::sha256(body.data(), body.size());
-            index += hiptensor::rockepack::hex(d.data(), d.size()) + " " + name + "\n";
+            auto d = hiptensor::kpack::sha256(body.data(), body.size());
+            index += hiptensor::kpack::hex(d.data(), d.size()) + " " + name + "\n";
         }
         writeFile(dst / "index.txt", index.data(), index.size());
-        auto const d = hiptensor::rockepack::sha256(index.data(), index.size());
-        digest       = hiptensor::rockepack::hex(d.data(), d.size());
+        auto const d = hiptensor::kpack::sha256(index.data(), index.size());
+        digest       = hiptensor::kpack::hex(d.data(), d.size());
         return r.files.size();
     }
 
@@ -2257,7 +2257,7 @@ namespace
         {
             Context ctx;
             ctx.arch           = arch;
-            ctx.isa            = hiptensor::rockebackend::isaName(arch);
+            ctx.isa            = hiptensor::kpack::isaName(arch);
             ctx.listOnly       = true;
             int const   numCus = o.numCus > 0 ? o.numCus : rocke_arch_num_cus(arch.c_str());
             std::string text;
@@ -2636,7 +2636,7 @@ namespace
         {
             return runList(o);
         }
-        auto const& info = hiptensor::rockebackend::compilerInfo();
+        auto const& info = hiptensor::kpack::compilerInfo();
         if(!info.available)
         {
             std::fprintf(stderr,
@@ -2686,7 +2686,7 @@ namespace
             auto    t0 = std::chrono::steady_clock::now();
             Context ctx;
             ctx.arch       = arch;
-            ctx.isa        = hiptensor::rockebackend::isaName(arch);
+            ctx.isa        = hiptensor::kpack::isaName(arch);
             ctx.flavor     = flavor;
             ctx.compilerId = info.id;
             int numCus     = o.numCus > 0 ? o.numCus : rocke_arch_num_cus(arch.c_str());
@@ -2764,7 +2764,7 @@ namespace
                     }
                     PackEntry   e;
                     std::string why;
-                    if(!hiptensor::rockepack::readKernelMd(co, k.name, e.md, why))
+                    if(!hiptensor::kpack::readKernelMd(co, k.name, e.md, why))
                     {
                         std::fprintf(stderr,
                                      "rocKE pack ERROR %s %s: %s\n",
@@ -2827,15 +2827,15 @@ namespace
             fs::create_directories(dir);
             std::string packId, why;
             size_t      size = 0;
-            if(!hiptensor::rockepack::writePack(dir.string(),
-                                                arch,
-                                                kernels,
-                                                routes,
-                                                compilerId,
-                                                rockeVersion,
-                                                packId,
-                                                size,
-                                                why))
+            if(!hiptensor::kpack::writePack(dir.string(),
+                                            arch,
+                                            kernels,
+                                            routes,
+                                            compilerId,
+                                            rockeVersion,
+                                            packId,
+                                            size,
+                                            why))
             {
                 std::fprintf(stderr, "rocKE pack ERROR %s: %s\n", arch.c_str(), why.c_str());
                 status = 2;

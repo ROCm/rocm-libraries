@@ -28,11 +28,11 @@
 #include <map>
 #include <memory>
 
-#include "rocke_codeobject.hpp"
+#include "codeobject.hpp"
 
 namespace hiptensor
 {
-    namespace rockebackend
+    namespace kpack
     {
         namespace
         {
@@ -437,5 +437,5 @@ namespace hiptensor
             reason = "the code object has no kernel " + name;
             return false;
         }
-    } // namespace rockebackend
+    } // namespace kpack
 } // namespace hiptensor
