@@ -17,6 +17,7 @@ count: the sweeps are shared, and another engine's cases are not this catalog's 
 import pytest
 
 from bundle_coverage import (
+    KMD_DTYPE,
     SWEEPS,
     catalog_path,
     claimed_case_ids,
@@ -31,9 +32,6 @@ CATALOG = catalog_path(
     "gfx942_attention_unified_3d", "gfx942_attention_unified3d.kdp.json"
 )
 ENGINE = "hipkernel:Gfx942AttentionUnified3d"
-
-# The graph's io_data_type as the catalog's KMD dtype field spells it.
-KMD_DTYPE = {"half": "FP16", "bfloat16": "BF16"}
 
 
 def catalog_cells(kdp):

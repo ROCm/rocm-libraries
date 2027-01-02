@@ -1,0 +1,25 @@
+{
+  "claims": {
+    "hipkernel:Gfx950AttentionDense": [
+      {
+        "cases": [
+          "b1_hq16_kv4_sq128_skv320_d128_fp16_bshd_none_attnmask_shared",
+          "b1_hq8_kv1_sq256_skv256_d64_bf16_bshd_top_left_attnmask_shared",
+          "b2_hq4_kv2_sq256_skv128_d64_fp16_bshd_none_attnmask_full",
+          "b2_hq4_kv4_sq384_skv384_d128_fp16_bshd_bottom_right_attnmask_perhead",
+          "b2_hq8_kv2_sq256_skv256_d128_bf16_bshd_top_left_attnmask_perbatch",
+          "b2_hq8_kv4_sq128_skv256_d64_fp16_bshd_top_left_attnmask_perbatch",
+          "b2_hq8_kv8_sq128_skv192_d64_bf16_bshd_none_attnmask_full",
+          "b2_hq8_kv8_sq256_skv256_d128_bf16_bshd_none_attnmask_full",
+          "b2_hq8_kv8_sq256_skv256_d128_bf16_bshd_none_attnmask_qbcast"
+        ],
+        "support": {
+          "gfx950": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
+  "version": 1
+}
