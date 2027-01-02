@@ -773,6 +773,18 @@ typedef enum
  * - If minLevel == SEV_OFF: REMOVES registration
  * - userHandle must be non-null
  *
+ * Mode Changes (SYNC <-> ASYNC):
+ * - Messages logged before the mode change are delivered in the previous mode, and messages
+ *   logged after the mode change are delivered in the new mode, so every message arrives once.
+ * - minLevel is not tied to the time of logging: a new value applies at once, also to messages
+ *   that are still queued.
+ * - When switching from ASYNC to SYNC, messages already queued remain on the async worker
+ *   thread: they may arrive after newer SYNC messages and are still abandoned if the callback
+ *   is later removed with SEV_OFF before the queue drains.
+ * - A SYNC callback must not wait for a thread that logs, because that thread waits for the
+ *   callback to return. After a change from ASYNC, this also applies while the queued
+ *   messages are delivered.
+ *
  * Callback Removal (minLevel == SEV_OFF):
  * - No further logs will be received on the callback.
  * - Any pending async logs for this callback will be abandoned

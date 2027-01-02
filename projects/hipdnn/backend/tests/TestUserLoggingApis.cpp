@@ -4,6 +4,7 @@
 #include "LastErrorTestUtils.hpp"
 #include "hipdnn_backend.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -14,6 +15,7 @@
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <logging/Logging.hpp>
+#include <map>
 #include <mutex>
 #include <regex>
 #include <stdexcept>
@@ -636,6 +638,462 @@ TEST_F(IntegrationBackendUserLoggingApis, SwitchBetweenAsyncAndSync)
     // Sync: logs immediately available
     const size_t afterSwitch = recorder.getRecordedLogCount();
     EXPECT_GT(afterSwitch, asyncLogs);
+}
+
+namespace
+{
+// Counts occurrences of tagged messages ("<prefix><tag>") delivered to a user callback.
+struct TaggedMessageRecorder
+{
+    explicit TaggedMessageRecorder(std::string tagPrefix)
+        : prefix(std::move(tagPrefix))
+    {
+    }
+
+    std::string prefix;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::map<std::string, int> counts;
+
+    static void callback(hipdnnUserLogCallbackHandle_t userHandle,
+                         hipdnnSeverity_t /*severity*/,
+                         const char* message)
+    {
+        auto* self = static_cast<TaggedMessageRecorder*>(userHandle);
+        const std::string text(message);
+        const size_t pos = text.find(self->prefix);
+        if(pos == std::string::npos)
+        {
+            return;
+        }
+        std::string tag = text.substr(pos + self->prefix.size());
+        while(!tag.empty() && (tag.back() == '\n' || tag.back() == '\r' || tag.back() == ' '))
+        {
+            tag.pop_back();
+        }
+        {
+            const std::lock_guard<std::mutex> lock(self->mutex);
+            ++self->counts[tag];
+        }
+        self->cv.notify_all();
+    }
+
+    int countOf(const std::string& tag)
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        const auto it = counts.find(tag);
+        return it == counts.end() ? 0 : it->second;
+    }
+
+    bool waitForTag(const std::string& tag, std::chrono::seconds timeout)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        return cv.wait_for(lock, timeout, [&] {
+            const auto it = counts.find(tag);
+            return it != counts.end() && it->second > 0;
+        });
+    }
+};
+
+// Unregisters a user callback on scope exit.
+class ScopedUserCallback
+{
+public:
+    ScopedUserCallback(hipdnnUserLogCallback_t callback, hipdnnUserLogCallbackHandle_t handle)
+        : _callback(callback)
+        , _handle(handle)
+    {
+    }
+
+    ~ScopedUserCallback()
+    {
+        hipdnnSetUserLogCallback_ext(_callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_ASYNC, _handle);
+    }
+
+    ScopedUserCallback(const ScopedUserCallback&) = delete;
+    ScopedUserCallback& operator=(const ScopedUserCallback&) = delete;
+    ScopedUserCallback(ScopedUserCallback&&) = delete;
+    ScopedUserCallback& operator=(ScopedUserCallback&&) = delete;
+
+private:
+    hipdnnUserLogCallback_t _callback;
+    hipdnnUserLogCallbackHandle_t _handle;
+};
+
+// Logs a sentinel and waits for the single async worker thread to deliver it, proving all
+// messages enqueued before this call have been processed.
+void drainAsyncQueue()
+{
+    TaggedMessageRecorder sentinel{"[drain_sentinel]:"};
+    const ScopedUserCallback sentinelGuard(&TaggedMessageRecorder::callback, &sentinel);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(&TaggedMessageRecorder::callback,
+                                           HIPDNN_SEV_INFO,
+                                           HIPDNN_LOG_CALLBACK_ASYNC,
+                                           &sentinel),
+              HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "[drain_sentinel]:done");
+    ASSERT_TRUE(sentinel.waitForTag("done", ASYNC_LOG_TIMEOUT))
+        << "Timed out waiting for async queue to drain";
+}
+} // namespace
+
+// Test: Switching SYNC -> ASYNC while earlier messages are still queued delivers each message
+// once (no duplicates from the backlog).
+TEST_F(IntegrationBackendUserLoggingApis, SyncToAsyncWithBacklogDeliversEachMessageOnce)
+{
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    WorkerBlocker blocker;
+    const WorkerBlockerGuard blockerGuard(blocker);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  &WorkerBlocker::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &blocker),
+              HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "park the worker");
+    ASSERT_TRUE(blocker.waitUntilEntered(ASYNC_LOG_TIMEOUT));
+
+    TaggedMessageRecorder recorder{"[sync_to_async]:"};
+    const ScopedUserCallback guard(&TaggedMessageRecorder::callback, &recorder);
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(
+            &TaggedMessageRecorder::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &recorder),
+        HIPDNN_STATUS_SUCCESS);
+
+    constexpr int COUNT = 10;
+    for(int i = 0; i < COUNT; ++i)
+    {
+        const std::string msg = "[sync_to_async]:before_" + std::to_string(i);
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, msg.c_str());
+        EXPECT_EQ(recorder.countOf("before_" + std::to_string(i)), 1);
+    }
+
+    // Switch SYNC -> ASYNC while all "before_*" messages are still sitting in the async queue.
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(&TaggedMessageRecorder::callback,
+                                           HIPDNN_SEV_INFO,
+                                           HIPDNN_LOG_CALLBACK_ASYNC,
+                                           &recorder),
+              HIPDNN_STATUS_SUCCESS);
+
+    for(int i = 0; i < COUNT; ++i)
+    {
+        const std::string msg = "[sync_to_async]:after_" + std::to_string(i);
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, msg.c_str());
+    }
+
+    blocker.release();
+    drainAsyncQueue();
+
+    for(int i = 0; i < COUNT; ++i)
+    {
+        EXPECT_EQ(recorder.countOf("before_" + std::to_string(i)), 1) << "index " << i;
+        EXPECT_EQ(recorder.countOf("after_" + std::to_string(i)), 1) << "index " << i;
+    }
+}
+
+// Test: Switching ASYNC -> SYNC while earlier messages are still queued delivers each message
+// once (no queued messages lost).
+TEST_F(IntegrationBackendUserLoggingApis, AsyncToSyncWithBacklogDeliversEachMessageOnce)
+{
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    WorkerBlocker blocker;
+    const WorkerBlockerGuard blockerGuard(blocker);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  &WorkerBlocker::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &blocker),
+              HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "park the worker");
+    ASSERT_TRUE(blocker.waitUntilEntered(ASYNC_LOG_TIMEOUT));
+
+    TaggedMessageRecorder recorder{"[async_to_sync]:"};
+    const ScopedUserCallback guard(&TaggedMessageRecorder::callback, &recorder);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(&TaggedMessageRecorder::callback,
+                                           HIPDNN_SEV_INFO,
+                                           HIPDNN_LOG_CALLBACK_ASYNC,
+                                           &recorder),
+              HIPDNN_STATUS_SUCCESS);
+
+    constexpr int COUNT = 10;
+    for(int i = 0; i < COUNT; ++i)
+    {
+        const std::string msg = "[async_to_sync]:before_" + std::to_string(i);
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, msg.c_str());
+    }
+
+    // Switch ASYNC -> SYNC while all "before_*" messages are still sitting in the async queue.
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(
+            &TaggedMessageRecorder::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &recorder),
+        HIPDNN_STATUS_SUCCESS);
+
+    for(int i = 0; i < COUNT; ++i)
+    {
+        const std::string msg = "[async_to_sync]:after_" + std::to_string(i);
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, msg.c_str());
+        EXPECT_EQ(recorder.countOf("after_" + std::to_string(i)), 1);
+    }
+
+    blocker.release();
+    drainAsyncQueue();
+
+    for(int i = 0; i < COUNT; ++i)
+    {
+        EXPECT_EQ(recorder.countOf("before_" + std::to_string(i)), 1) << "index " << i;
+        EXPECT_EQ(recorder.countOf("after_" + std::to_string(i)), 1) << "index " << i;
+    }
+}
+
+// Test: Repeated ASYNC <-> SYNC toggles with a parked worker deliver every message once.
+TEST_F(IntegrationBackendUserLoggingApis, RepeatedModeSwitchesWithBacklogDeliverEachMessageOnce)
+{
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    WorkerBlocker blocker;
+    const WorkerBlockerGuard blockerGuard(blocker);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  &WorkerBlocker::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &blocker),
+              HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "park the worker");
+    ASSERT_TRUE(blocker.waitUntilEntered(ASYNC_LOG_TIMEOUT));
+
+    TaggedMessageRecorder recorder{"[multi_switch]:"};
+    const ScopedUserCallback guard(&TaggedMessageRecorder::callback, &recorder);
+
+    constexpr int PER_PHASE = 5;
+    const std::array<hipdnnLogCallbackMode_t, 4> phases = {
+        HIPDNN_LOG_CALLBACK_ASYNC,
+        HIPDNN_LOG_CALLBACK_SYNC,
+        HIPDNN_LOG_CALLBACK_ASYNC,
+        HIPDNN_LOG_CALLBACK_SYNC,
+    };
+
+    for(size_t phase = 0; phase < phases.size(); ++phase)
+    {
+        ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                      &TaggedMessageRecorder::callback, HIPDNN_SEV_INFO, phases[phase], &recorder),
+                  HIPDNN_STATUS_SUCCESS);
+        for(int i = 0; i < PER_PHASE; ++i)
+        {
+            const std::string msg
+                = "[multi_switch]:p" + std::to_string(phase) + "_" + std::to_string(i);
+            hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, msg.c_str());
+        }
+    }
+
+    blocker.release();
+    drainAsyncQueue();
+
+    for(size_t phase = 0; phase < phases.size(); ++phase)
+    {
+        for(int i = 0; i < PER_PHASE; ++i)
+        {
+            const std::string tag = "p" + std::to_string(phase) + "_" + std::to_string(i);
+            EXPECT_EQ(recorder.countOf(tag), 1) << tag;
+        }
+    }
+}
+
+// Test: Switching SYNC -> ASYNC from inside the SYNC callback does not deadlock and delivers
+// every message once, including when the triggering message is still queued asynchronously.
+TEST_F(IntegrationBackendUserLoggingApis, ModeSwitchFromInsideSyncCallback)
+{
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    WorkerBlocker blocker;
+    const WorkerBlockerGuard blockerGuard(blocker);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  &WorkerBlocker::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &blocker),
+              HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "park the worker");
+    ASSERT_TRUE(blocker.waitUntilEntered(ASYNC_LOG_TIMEOUT));
+
+    struct SelfSwitchingSyncState
+    {
+        TaggedMessageRecorder recorder{"[sync_self_switch]:"};
+        std::atomic<bool> switched{false};
+        std::atomic<hipdnnStatus_t> switchStatus{HIPDNN_STATUS_INTERNAL_ERROR};
+
+        static void callback(hipdnnUserLogCallbackHandle_t userHandle,
+                             hipdnnSeverity_t severity,
+                             const char* message)
+        {
+            auto* self = static_cast<SelfSwitchingSyncState*>(userHandle);
+            TaggedMessageRecorder::callback(&self->recorder, severity, message);
+            if(!self->switched.exchange(true))
+            {
+                self->switchStatus.store(hipdnnSetUserLogCallback_ext(
+                    &callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, self));
+            }
+        }
+    } state;
+
+    const ScopedUserCallback guard(&SelfSwitchingSyncState::callback, &state);
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(
+            &SelfSwitchingSyncState::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &state),
+        HIPDNN_STATUS_SUCCESS);
+
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "[sync_self_switch]:trigger");
+    EXPECT_TRUE(state.switched.load());
+    EXPECT_EQ(state.switchStatus.load(), HIPDNN_STATUS_SUCCESS);
+
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "[sync_self_switch]:after_0");
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "[sync_self_switch]:after_1");
+
+    blocker.release();
+    drainAsyncQueue();
+
+    EXPECT_EQ(state.recorder.countOf("trigger"), 1);
+    EXPECT_EQ(state.recorder.countOf("after_0"), 1);
+    EXPECT_EQ(state.recorder.countOf("after_1"), 1);
+}
+
+// Test: Switching ASYNC -> SYNC from inside the ASYNC callback does not deadlock and delivers
+// every queued and subsequent message once.
+TEST_F(IntegrationBackendUserLoggingApis, ModeSwitchFromInsideAsyncCallback)
+{
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    WorkerBlocker blocker;
+    const WorkerBlockerGuard blockerGuard(blocker);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  &WorkerBlocker::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &blocker),
+              HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "park the worker");
+    ASSERT_TRUE(blocker.waitUntilEntered(ASYNC_LOG_TIMEOUT));
+
+    struct SelfSwitchingAsyncState
+    {
+        TaggedMessageRecorder recorder{"[async_self_switch]:"};
+        std::mutex switchMutex;
+        std::condition_variable switchCv;
+        bool switched = false;
+        std::atomic<hipdnnStatus_t> switchStatus{HIPDNN_STATUS_INTERNAL_ERROR};
+
+        static void callback(hipdnnUserLogCallbackHandle_t userHandle,
+                             hipdnnSeverity_t severity,
+                             const char* message)
+        {
+            auto* self = static_cast<SelfSwitchingAsyncState*>(userHandle);
+            TaggedMessageRecorder::callback(&self->recorder, severity, message);
+
+            bool shouldSwitch = false;
+            {
+                const std::lock_guard<std::mutex> lock(self->switchMutex);
+                if(!self->switched)
+                {
+                    shouldSwitch = true;
+                }
+            }
+            if(shouldSwitch)
+            {
+                const auto status = hipdnnSetUserLogCallback_ext(
+                    &callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, self);
+                self->switchStatus.store(status);
+                {
+                    const std::lock_guard<std::mutex> lock(self->switchMutex);
+                    self->switched = true;
+                }
+                self->switchCv.notify_all();
+            }
+        }
+
+        bool waitUntilSwitched(std::chrono::seconds timeout)
+        {
+            std::unique_lock<std::mutex> lock(switchMutex);
+            return switchCv.wait_for(lock, timeout, [&] { return switched; });
+        }
+    } state;
+
+    const ScopedUserCallback guard(&SelfSwitchingAsyncState::callback, &state);
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(
+            &SelfSwitchingAsyncState::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &state),
+        HIPDNN_STATUS_SUCCESS);
+
+    // Queue the triggering message plus two more behind it before unblocking the worker.
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "[async_self_switch]:trigger");
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "[async_self_switch]:queued_0");
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "[async_self_switch]:queued_1");
+
+    blocker.release();
+    ASSERT_TRUE(state.waitUntilSwitched(ASYNC_LOG_TIMEOUT))
+        << "Timed out waiting for async callback to switch itself to SYNC";
+    EXPECT_EQ(state.switchStatus.load(), HIPDNN_STATUS_SUCCESS);
+
+    // Log messages after the callback switched itself to SYNC.
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "[async_self_switch]:after_0");
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "[async_self_switch]:after_1");
+
+    drainAsyncQueue();
+
+    EXPECT_EQ(state.recorder.countOf("trigger"), 1);
+    EXPECT_EQ(state.recorder.countOf("queued_0"), 1);
+    EXPECT_EQ(state.recorder.countOf("queued_1"), 1);
+    EXPECT_EQ(state.recorder.countOf("after_0"), 1);
+    EXPECT_EQ(state.recorder.countOf("after_1"), 1);
+}
+
+// Test: Concurrent logging from multiple threads while rapidly toggling SYNC <-> ASYNC delivers
+// every message exactly once.
+TEST_F(IntegrationBackendUserLoggingApis,
+       ConcurrentLoggingDuringModeSwitchesDeliversEachMessageOnce)
+{
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    TaggedMessageRecorder recorder{"[concurrent_switch]:"};
+    const ScopedUserCallback guard(&TaggedMessageRecorder::callback, &recorder);
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(
+            &TaggedMessageRecorder::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &recorder),
+        HIPDNN_STATUS_SUCCESS);
+
+    constexpr int NUM_PRODUCERS = 4;
+    constexpr int MESSAGES_PER_PRODUCER = 100;
+    std::atomic<bool> producersDone{false};
+
+    std::thread switcher([&]() {
+        bool toAsync = true;
+        while(!producersDone.load(std::memory_order_acquire))
+        {
+            const auto mode = toAsync ? HIPDNN_LOG_CALLBACK_ASYNC : HIPDNN_LOG_CALLBACK_SYNC;
+            EXPECT_EQ(hipdnnSetUserLogCallback_ext(
+                          &TaggedMessageRecorder::callback, HIPDNN_SEV_INFO, mode, &recorder),
+                      HIPDNN_STATUS_SUCCESS);
+            toAsync = !toAsync;
+            std::this_thread::yield();
+        }
+    });
+
+    std::vector<std::thread> producers;
+    producers.reserve(NUM_PRODUCERS);
+    for(int tid = 0; tid < NUM_PRODUCERS; ++tid)
+    {
+        producers.emplace_back([tid]() {
+            for(int seq = 0; seq < MESSAGES_PER_PRODUCER; ++seq)
+            {
+                const std::string msg
+                    = "[concurrent_switch]:t" + std::to_string(tid) + "_" + std::to_string(seq);
+                hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, msg.c_str());
+            }
+        });
+    }
+
+    for(auto& producer : producers)
+    {
+        producer.join();
+    }
+    producersDone.store(true, std::memory_order_release);
+    switcher.join();
+
+    drainAsyncQueue();
+
+    for(int tid = 0; tid < NUM_PRODUCERS; ++tid)
+    {
+        for(int seq = 0; seq < MESSAGES_PER_PRODUCER; ++seq)
+        {
+            const std::string tag = "t" + std::to_string(tid) + "_" + std::to_string(seq);
+            EXPECT_EQ(recorder.countOf(tag), 1) << tag;
+        }
+    }
 }
 
 // Test: Duplicate registration updates existing
