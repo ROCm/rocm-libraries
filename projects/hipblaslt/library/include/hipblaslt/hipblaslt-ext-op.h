@@ -68,7 +68,7 @@ extern "C" {
  *  output Output tensor buffer.
  *
  *  \retval HIPBLAS_STATUS_SUCCESS If it runs successfully.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE If \p n is greater than 256.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE If \p m or \p n is zero, or \p n is greater than 256.
  *  \retval HIPBLAS_STATUS_NOT_SUPPORTED If \p dim is not 1 or \p datatype is not HIP_R_32F.
  */
 HIPBLASLT_EXPORT hipblasStatus_t hipblasltExtSoftmax(hipDataType datatype,
