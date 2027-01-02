@@ -3619,7 +3619,14 @@ void cpu_larfb<rocblas_float_complex>(rocblas_side sideR,
                                       rocblas_int ldw)
 {
     char side = rocblas2char_side(sideR);
-    char trans = rocblas2char_operation(transR);
+    // LAPACK's CLARFB/ZLARFB only specifies TRANS='N' (apply H) and TRANS='C' (apply H^H)
+    // for complex types. Passing TRANS='T' (plain transpose) is undefined: on the right side
+    // LAPACK passes it directly to its internal TRMM, applying T^T instead of T^H and
+    // producing the wrong result. rocSOLVER treats 'T' and 'C' as equivalent (both mean H^H)
+    // for complex types, so normalize here to keep the CPU reference correct.
+    rocblas_operation transN
+        = (transR == rocblas_operation_transpose ? rocblas_operation_conjugate_transpose : transR);
+    char trans = rocblas2char_operation(transN);
     char direct = rocblas2char_direct(directR);
     char storev = rocblas2char_storev(storevR);
     clarfb_(&side, &trans, &direct, &storev, &m, &n, &k, V, &ldv, T, &ldt, A, &lda, W, &ldw);
@@ -3643,7 +3650,10 @@ void cpu_larfb<rocblas_double_complex>(rocblas_side sideR,
                                        rocblas_int ldw)
 {
     char side = rocblas2char_side(sideR);
-    char trans = rocblas2char_operation(transR);
+    // See clarfb complex specialization above for why this normalization is needed.
+    rocblas_operation transN
+        = (transR == rocblas_operation_transpose ? rocblas_operation_conjugate_transpose : transR);
+    char trans = rocblas2char_operation(transN);
     char direct = rocblas2char_direct(directR);
     char storev = rocblas2char_storev(storevR);
     zlarfb_(&side, &trans, &direct, &storev, &m, &n, &k, V, &ldv, T, &ldt, A, &lda, W, &ldw);
