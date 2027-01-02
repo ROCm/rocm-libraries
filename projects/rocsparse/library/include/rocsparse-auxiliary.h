@@ -894,6 +894,7 @@ rocsparse_status rocsparse_const_spvec_get_values(rocsparse_const_spvec_descr de
  *  descr   the pointer to the sparse vector descriptor.
  *  @param[in]
  *  values   non-zero values in the sparse vector. Must be an array of length \p nnz.
+ *           Can be a null pointer if \p nnz is zero.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr or \p values is invalid.
@@ -2777,10 +2778,13 @@ rocsparse_status rocsparse_const_bsr_get(rocsparse_const_spmat_descr descr,
  *  descr   the pointer to the sparse matrix descriptor.
  *  @param[in]
  *  coo_row_ind row indices of the COO matrix. Must be an array of length \p nnz.
+ *              Can be a null pointer if \p nnz is zero.
  *  @param[in]
  *  coo_col_ind column indices of the COO matrix. Must be an array of length \p nnz.
+ *              Can be a null pointer if \p nnz is zero.
  *  @param[in]
  *  coo_val     values of the COO matrix. Must be an array of length \p nnz.
+ *              Can be a null pointer if \p nnz is zero.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p coo_row_ind, \p coo_col_ind, or \p coo_val is invalid.
@@ -2798,8 +2802,10 @@ rocsparse_status rocsparse_coo_set_pointers(rocsparse_spmat_descr descr,
  *  descr   the pointer to the sparse matrix descriptor.
  *  @param[in]
  *  coo_ind <row, column> indices of the COO matrix. Must be an array of length \p nnz.
+ *          Can be a null pointer if \p nnz is zero.
  *  @param[in]
  *  coo_val values of the COO matrix. Must be an array of length \p nnz.
+ *          Can be a null pointer if \p nnz is zero.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p coo_ind, or \p coo_val is invalid.
@@ -2815,13 +2821,16 @@ rocsparse_status
  *  descr   the pointer to the sparse matrix descriptor.
  *  @param[in]
  *  csr_row_ptr  row offsets of the CSR matrix. Must be an array of length \p rows+1.
+ *               Can be a null pointer if \p rows is zero.
  *  @param[in]
  *  csr_col_ind  column indices of the CSR matrix. Must be an array of length \p nnz.
+ *               Can be a null pointer if \p nnz is zero.
  *  @param[in]
  *  csr_val      values of the CSR matrix. Must be an array of length \p nnz.
+ *               Can be a null pointer if \p nnz is zero.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
- *  \retval rocsparse_status_invalid_pointer if \p descr, \p coo_ind, or \p coo_val is invalid.
+ *  \retval rocsparse_status_invalid_pointer if \p descr, \p csr_row_ptr, \p csr_col_ind, or \p csr_val is invalid.
  */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_csr_set_pointers(rocsparse_spmat_descr descr,
@@ -2836,10 +2845,13 @@ rocsparse_status rocsparse_csr_set_pointers(rocsparse_spmat_descr descr,
  *  descr       the pointer to the sparse matrix descriptor.
  *  @param[in]
  *  csc_col_ptr column offsets of the CSC matrix. Must be an array of length \p cols+1.
+ *              Can be a null pointer if \p cols is zero.
  *  @param[in]
  *  csc_row_ind row indices of the CSC matrix. Must be an array of length \p nnz.
+ *              Can be a null pointer if \p nnz is zero.
  *  @param[in]
  *  csc_val     values of the CSC matrix. Must be an array of length \p nnz.
+ *              Can be a null pointer if \p nnz is zero.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p csc_col_ptr, \p csc_row_ind, or \p csc_val is invalid.
@@ -2857,8 +2869,10 @@ rocsparse_status rocsparse_csc_set_pointers(rocsparse_spmat_descr descr,
  *  descr       the pointer to the sparse matrix descriptor.
  *  @param[in]
  *  ell_col_ind column indices of the ELL matrix. Must be an array of length \p rows*ell_width.
+ *              Can be a null pointer if \p rows*ell_width is zero.
  *  @param[in]
  *  ell_val     values of the ELL matrix. Must be an array of length \p rows*ell_width.
+ *              Can be a null pointer if \p rows*ell_width is zero.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p ell_col_ind, or \p ell_val is invalid.
@@ -2874,10 +2888,13 @@ rocsparse_status
  *  descr   the pointer to the sparse matrix descriptor.
  *  @param[in]
  *  bsr_row_ptr  row offsets of the BSR matrix. Must be an array of length \p rows+1.
+ *               Can be a null pointer if \p rows is zero.
  *  @param[in]
  *  bsr_col_ind  column indices of the BSR matrix. Must be an array of length \p nnzb.
+ *               Can be a null pointer if \p nnzb is zero.
  *  @param[in]
  *  bsr_val      values of the BSR matrix. Must be an array of length \p nnzb*block_dim*block_dim.
+ *               Can be a null pointer if \p nnzb is zero.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p bsr_row_ptr, \p bsr_col_ind, or \p bsr_val is invalid.
@@ -2990,7 +3007,8 @@ rocsparse_status rocsparse_const_spmat_get_values(rocsparse_const_spmat_descr de
  *  @param[inout]
  *  descr     the pointer to the sparse matrix descriptor.
  *  @param[in]
- *  values    values array of the sparse matrix.
+ *  values    values array of the sparse matrix. Can be a null pointer if the
+ *            matrix stores no values.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr or \p values is invalid.
@@ -3369,6 +3387,7 @@ rocsparse_status rocsparse_const_dnvec_get_values(rocsparse_const_dnvec_descr de
  *  descr   the matrix descriptor.
  *  @param[in]
  *  values   non-zero values in the dense vector. Must be an array of length \p size.
+ *           Can be a null pointer if \p size is zero.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer \p descr or \p values is invalid.
@@ -3392,7 +3411,7 @@ rocsparse_status rocsparse_dnvec_set_values(rocsparse_dnvec_descr descr, void* v
  *  ld        leading dimension of the dense matrix.
  *  @param[in]
  *  values    non-zero values in the dense vector. Must be an array of length
- *            \p ld*rows if \p order=rocsparse_order_column or \p ld*cols if \p order=rocsparse_order_row.
+ *            \p ld*cols if \p order=rocsparse_order_column or \p ld*rows if \p order=rocsparse_order_row.
  *  @param[in]
  *  data_type \ref rocsparse_datatype_f32_r, \ref rocsparse_datatype_f64_r,
  *            \ref rocsparse_datatype_f32_c, or \ref rocsparse_datatype_f64_c.
@@ -3453,7 +3472,7 @@ rocsparse_status rocsparse_destroy_dnmat_descr(rocsparse_const_dnmat_descr descr
  *  ld        leading dimension of the dense matrix.
  *  @param[out]
  *  values    non-zero values in the dense matrix. Must be an array of length
- *            \p ld*rows if \p order=rocsparse_order_column or \p ld*cols if \p order=rocsparse_order_row.
+ *            \p ld*cols if \p order=rocsparse_order_column or \p ld*rows if \p order=rocsparse_order_row.
  *  @param[out]
  *  data_type   \ref rocsparse_datatype_f32_r, \ref rocsparse_datatype_f64_r,
  *              \ref rocsparse_datatype_f32_c, or \ref rocsparse_datatype_f64_c.
@@ -3492,7 +3511,7 @@ rocsparse_status rocsparse_const_dnmat_get(rocsparse_const_dnmat_descr descr,
  *  descr   the pointer to the dense matrix descriptor.
  *  @param[out]
  *  values    non-zero values in the dense matrix. Must be an array of length
- *            \p ld*rows if \p order=rocsparse_order_column or \p ld*cols if \p order=rocsparse_order_row.
+ *            \p ld*cols if \p order=rocsparse_order_column or \p ld*rows if \p order=rocsparse_order_row.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr or \p values is invalid.
@@ -3513,7 +3532,8 @@ rocsparse_status rocsparse_const_dnmat_get_values(rocsparse_const_dnmat_descr de
  *  descr   the matrix descriptor.
  *  @param[in]
  *  values    non-zero values in the dense matrix. Must be an array of length
- *            \p ld*rows if \p order=rocsparse_order_column or \p ld*cols if \p order=rocsparse_order_row.
+ *            \p ld*cols if \p order=rocsparse_order_column or \p ld*rows if \p order=rocsparse_order_row.
+ *            Can be a null pointer if \p rows or \p cols is zero.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer \p descr or \p values is invalid.
