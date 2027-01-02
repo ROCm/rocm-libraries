@@ -170,6 +170,8 @@ struct device_topk_air_impl
     // Used by thread counter
     using count_t = unsigned char;
 
+    using common_size_t = std::common_type_t<SizeIn, SizeOut>;
+
     static constexpr auto block_size          = BlockSize;
     static constexpr auto items_per_thread    = ItemsPerThread;
     static constexpr auto items_per_block     = block_size * items_per_thread;
@@ -784,7 +786,10 @@ struct device_topk_air_impl
                 p_global_storage->K = K;
                 p_global_storage->N = N;
                 p_global_storage->chosen_bins.template set<Iteration>(global_i);
-                p_global_storage->stopped_at = K == N ? Iteration : num_iterations;
+                p_global_storage->stopped_at
+                    = static_cast<common_size_t>(K) == static_cast<common_size_t>(N)
+                          ? Iteration
+                          : num_iterations;
                 break;
             }
         }
@@ -845,7 +850,8 @@ struct device_topk_air_impl
             K_this_iteration = p_global_storage->K;
 
             // Return earlier
-            if(K_this_iteration == N_this_iteration)
+            if(static_cast<common_size_t>(K_this_iteration)
+               == static_cast<common_size_t>(N_this_iteration))
             {
                 return; // All threads return no divergence
             }
@@ -1279,7 +1285,7 @@ struct device_topk_air_impl
             start = std::chrono::steady_clock::now();
         }
 
-        if(size == K)
+        if(static_cast<common_size_t>(size) == static_cast<common_size_t>(K))
         { // Write output directly
             ROCPRIM_RETURN_ON_ERROR(transform(keys_input,
                                               keys_output,

@@ -120,6 +120,9 @@ hipError_t topk_segmented_impl(void*                                 temporary_s
         // K should be >= 0.
         return hipErrorInvalidValue;
     }
+    // All segment sizes are <= size, so K cannot be bigger than that either
+    K = static_cast<SizeOut>(
+        std::min(static_cast<common_size_t>(K), static_cast<common_size_t>(size)));
 
     // Naive segmented top-k:
     // * Radix-sortable types only
@@ -298,7 +301,6 @@ hipError_t segmented_topk(void*                    temporary_storage,
         rocprim::greater<typename std::iterator_traits<KeysInputIterator>::value_type>,
         rocprim::less<typename std::iterator_traits<KeysInputIterator>::value_type>>;
     return detail::topk_segmented_impl<true, Config, Ordered, Deterministic, Stable, Descending>(
-
         temporary_storage,
         storage_size,
         keys_input,
@@ -439,7 +441,6 @@ hipError_t segmented_topk_pairs(void*                      temporary_storage,
         rocprim::greater<typename std::iterator_traits<KeysInputIterator>::value_type>,
         rocprim::less<typename std::iterator_traits<KeysInputIterator>::value_type>>;
     return detail::topk_segmented_impl<true, Config, Ordered, Deterministic, Stable, Descending>(
-
         temporary_storage,
         storage_size,
         keys_input,
