@@ -5,7 +5,7 @@
 
 ./rocisa
 bandit==1.9.4
-black==24.4.0
+black==26.10.1
 cachetools==7.2.4
     # via tox
 cfgv==3.5.0
