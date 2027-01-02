@@ -23,34 +23,25 @@
  * SOFTWARE.
  *
  *******************************************************************************/
-// Mixed float8_t x bfloat8_t mma_sync builds for gfx1200 and gfx1201. The
-// kernels have no architecture guard, as in application code, so the host pass
-// compiles them too. The host pass used to fail with "Input fragment register
-// layouts do not match". CMakeLists.txt builds this file for gfx1200 and
-// gfx1201 only.
+// Explicit instantiations of the MFMA backend for accumulators smaller than 32 bits.
+// They instantiate every member of the wrapper that converts the accumulator to 32
+// bits. Its KPerMma member referred to a member that no MFMA operation defines, so
+// they failed to compile (ROCM-37582). Other targets compile an empty file.
 #include <rocwmma/rocwmma.hpp>
 
-using namespace rocwmma;
-
-template <typename InputTA, typename InputTB>
-__device__ void mixedFp8Mma(InputTA const* a, InputTB const* b, float32_t* d)
+#if ROCWMMA_ARCH_GFX9
+namespace rocwmma
 {
-    fragment<matrix_a, 16, 16, 16, InputTA, row_major> fragA;
-    fragment<matrix_b, 16, 16, 16, InputTB, col_major> fragB;
-    fragment<accumulator, 16, 16, 16, float32_t>       fragC;
-    load_matrix_sync(fragA, a, 16);
-    load_matrix_sync(fragB, b, 16);
-    fill_fragment(fragC, 0.0f);
-    mma_sync(fragC, fragA, fragB, fragC);
-    store_matrix_sync(d, fragC, 16, mem_row_major);
-}
+    template struct detail::amdgcn_mfma<float16_t, float16_t, float16_t, 16u, 16u, 16u>;
+    template struct detail::amdgcn_mfma<float16_t, float16_t, float16_t, 32u, 32u, 8u>;
 
-__global__ void mixedFp8Bf8(float8_t const* a, bfloat8_t const* b, float32_t* d)
-{
-    mixedFp8Mma(a, b, d);
-}
+#if ROCWMMA_ARCH_GFX90A || ROCWMMA_ARCH_GFX942 || ROCWMMA_ARCH_GFX950
+    template struct detail::amdgcn_mfma<bfloat16_t, bfloat16_t, bfloat16_t, 16u, 16u, 16u>;
+    template struct detail::amdgcn_mfma<bfloat16_t, bfloat16_t, bfloat16_t, 32u, 32u, 8u>;
+#endif // ROCWMMA_ARCH_GFX90A || ROCWMMA_ARCH_GFX942 || ROCWMMA_ARCH_GFX950
 
-__global__ void mixedBf8Fp8(bfloat8_t const* a, float8_t const* b, float32_t* d)
-{
-    mixedFp8Mma(a, b, d);
-}
+    // The public alias names the same specialization.
+    static_assert(is_same_v<Mfma_impl<float16_t, float16_t, float16_t, 16u, 16u, 16u>,
+                            detail::amdgcn_mfma<float16_t, float16_t, float16_t, 16u, 16u, 16u>>);
+} // namespace rocwmma
+#endif // ROCWMMA_ARCH_GFX9
