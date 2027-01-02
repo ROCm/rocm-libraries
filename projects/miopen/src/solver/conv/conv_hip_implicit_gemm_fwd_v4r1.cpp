@@ -48,7 +48,8 @@ bool ConvHipImplicitGemmV4R1Fwd::IsApplicable(const ExecutionContext& ctx,
     if(env::disabled(MIOPEN_DEBUG_CONV_IMPLICIT_GEMM_HIP_FWD_V4R1))
         return false;
     const std::string name = ctx.GetStream().GetDeviceName();
-    if(!(StartsWith(name, "gfx8") || StartsWith(name, "gfx90") || StartsWith(name, "gfx103")))
+    if(!(StartsWith(name, "gfx8") || StartsWith(name, "gfx90") || StartsWith(name, "gfx103") ||
+         StartsWith(name, "gfx120")))
         return false;
     if(!static_ck::IsComposableKernelSupportedHardware(ctx))
         return false;
@@ -100,7 +101,8 @@ bool ConvHipImplicitGemmV4R1WrW::IsApplicable(const ExecutionContext& ctx,
     if(env::disabled(MIOPEN_DEBUG_CONV_IMPLICIT_GEMM_HIP_WRW_V4R1))
         return false;
     const std::string name = ctx.GetStream().GetDeviceName();
-    if(!(StartsWith(name, "gfx8") || StartsWith(name, "gfx90") || StartsWith(name, "gfx103")))
+    if(!(StartsWith(name, "gfx8") || StartsWith(name, "gfx90") || StartsWith(name, "gfx103") ||
+         StartsWith(name, "gfx120")))
         return false;
     if(!static_ck::IsComposableKernelSupportedHardware(ctx))
         return false;
@@ -108,6 +110,10 @@ bool ConvHipImplicitGemmV4R1WrW::IsApplicable(const ExecutionContext& ctx,
     if(problem.IsFp32() && static_ck::GfxHasMissingFp32Intrinsics(name))
         return false;
     if(!problem.IsDirectionBackwardWrW())
+        return false;
+    // GemmWrwUniversal is several times faster here on dilated filters, but it gets no workspace
+    // when another non-naive solver applies.
+    if(StartsWith(name, "gfx120") && (problem.GetDilationH() > 1 || problem.GetDilationW() > 1))
         return false;
     if(!problem.AllTensorsDimsFitIntoInt())
         return false;
@@ -305,17 +311,12 @@ ConvHipImplicitGemmV4R1Fwd::GetSolution(const ExecutionContext& ctx,
     {
         // For fp32, E = C*Y*X
         // For fp16, E = C/EPack * Y * X
-        // Since C/EPack are not in contiguous memory along with Y*X, vector length
-        // can' be more than Y*X
-        if(KernelFilterHeightY(problem) * KernelFilterWidthX(problem) >= WeiBlockCopySubLengths_E)
-        {
-            WeiBlockCopySrcDataPerRead_E = GetReadWriteVectorSize(WeiBlockCopySubLengths_E);
-        }
-        else
-        {
-            WeiBlockCopySrcDataPerRead_E = GetReadWriteVectorSize(
-                static_cast<int>(KernelFilterHeightY(problem) * KernelFilterWidthX(problem)));
-        }
+        // Only Y*X consecutive elements of E are contiguous in memory (EPack sits between C/EPack
+        // and Y*X), so the vector length must divide Y*X. Otherwise a read that starts inside one
+        // filter runs into the next one and returns weights of the wrong input channel.
+        WeiBlockCopySrcDataPerRead_E = GetReadWriteVectorSize(
+            gcd(WeiBlockCopySubLengths_E,
+                static_cast<int>(KernelFilterHeightY(problem) * KernelFilterWidthX(problem))));
     }
 
     const auto& InBlockCopySubLengths_B  = b_per_block / config.InBlockCopyClusterLengths_B;

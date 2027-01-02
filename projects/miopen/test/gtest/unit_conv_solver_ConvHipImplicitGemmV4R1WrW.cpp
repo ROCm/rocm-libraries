@@ -25,6 +25,7 @@
  *******************************************************************************/
 
 #include "unit_conv_solver.hpp"
+#include "unit_conv_solver_ConvHipImplicitGemmV4R1.hpp"
 
 #ifndef HIP_PACKAGE_VERSION_FLAT
 #error "HIP_PACKAGE_VERSION_FLAT undefined"
@@ -45,11 +46,28 @@ auto GetConvTestCases(miopenDataType_t datatype)
     };
 }
 
+auto GetConvTestCasesOddBlocks(miopenDataType_t datatype)
+{
+    using TestCase = miopen::unit_tests::ConvTestCase;
+
+    return std::vector{
+        // clang-format off
+        TestCase{{16, 128, 3, 3}, {128, 128, 1, 1}, {0, 0}, {1, 1}, {1, 1}, datatype},
+        // clang-format on
+    };
+}
+
 template <miopenDataType_t datatype>
 miopen::unit_tests::UnitTestConvSolverParams GetTestParams()
 {
     Gpu supported_gpus = Gpu::gfx900 | Gpu::gfx906 | Gpu::gfx908 | Gpu::gfx90A | Gpu::gfx103X;
-    auto p             = miopen::unit_tests::UnitTestConvSolverParams(supported_gpus);
+    if constexpr(datatype != miopenFloat)
+    {
+        // gfx12 lacks v_mac_f32 (uses v_fmac_f32), so the FP32 path is blocked
+        // by GfxHasMissingFp32Intrinsics. FP16/BF16 use different asm and work.
+        supported_gpus = supported_gpus | Gpu::gfx120X;
+    }
+    auto p = miopen::unit_tests::UnitTestConvSolverParams(supported_gpus);
     p.Tunable(5);
     p.SetConvAttrFp16Alt(0);
     /// The large FP32 tolerance reflects FP32 accumulation order over K = N * Ho * Wo = 193600
@@ -72,6 +90,15 @@ miopen::unit_tests::UnitTestConvSolverParams GetTestParamsBFP16()
 miopen::unit_tests::UnitTestConvSolverParams GetTestParamsFP32()
 {
     return GetTestParams<miopenFloat>();
+}
+
+// EPerBlock is 8, so N*Ho*Wo / EPack = 72 is 9 blocks. An odd number of blocks takes the
+// single-block tail of the double-buffered loop. The default config avoids it, the search does not.
+auto GetOddBlocksSolver()
+{
+    using Solver = miopen::solver::conv::ConvHipImplicitGemmV4R1WrW;
+    return miopen::unit_tests::ConvHipImplicitGemmV4R1FixedConfig<Solver>{
+        "8,128,8,2,4,4,4,4,4,2,8,1,8,2,2,64"};
 }
 
 } // namespace
@@ -109,6 +136,18 @@ TEST_P(CPU_UnitTestConvSolverHipImplicitGemmV4R1WrWDevApplicabilityWrw_FP32, SOL
     this->RunTest(miopen::solver::conv::ConvHipImplicitGemmV4R1WrW{});
 };
 
+using GPU_UnitTestConvSolverHipImplicitGemmV4R1WrWOddBlocks_FP16 = GPU_UnitTestConvSolverWrw_FP16;
+TEST_P(GPU_UnitTestConvSolverHipImplicitGemmV4R1WrWOddBlocks_FP16, SOLVER_NAME)
+{
+    this->RunTest(GetOddBlocksSolver());
+};
+
+using GPU_UnitTestConvSolverHipImplicitGemmV4R1WrWOddBlocks_BFP16 = GPU_UnitTestConvSolverWrw_BFP16;
+TEST_P(GPU_UnitTestConvSolverHipImplicitGemmV4R1WrWOddBlocks_BFP16, SOLVER_NAME)
+{
+    this->RunTest(GetOddBlocksSolver());
+};
+
 // Quick tests
 INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverHipImplicitGemmV4R1WrW_FP16,
@@ -127,6 +166,20 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          testing::Combine(testing::Values(GetTestParamsFP32()),
                                           testing::Values(miopenConvolutionAlgoImplicitGEMM),
                                           testing::ValuesIn(GetConvTestCases(miopenFloat))));
+
+INSTANTIATE_TEST_SUITE_P(
+    Quick,
+    GPU_UnitTestConvSolverHipImplicitGemmV4R1WrWOddBlocks_FP16,
+    testing::Combine(testing::Values(GetTestParamsFP16()),
+                     testing::Values(miopenConvolutionAlgoImplicitGEMM),
+                     testing::ValuesIn(GetConvTestCasesOddBlocks(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    Quick,
+    GPU_UnitTestConvSolverHipImplicitGemmV4R1WrWOddBlocks_BFP16,
+    testing::Combine(testing::Values(GetTestParamsBFP16()),
+                     testing::Values(miopenConvolutionAlgoImplicitGEMM),
+                     testing::ValuesIn(GetConvTestCasesOddBlocks(miopenBFloat16))));
 
 // Device applicability test
 INSTANTIATE_TEST_SUITE_P(Quick,
