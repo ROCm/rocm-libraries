@@ -278,6 +278,25 @@ def _lib_name() -> str:
     return os.path.basename(os.path.realpath(hipblaslt.library.path))
 
 
+def _origami_name() -> str:
+    """The file name hipBLASLt's origami dependency goes by: liborigami's SONAME, whatever its
+    version is in this build (liborigami.so.2 or liborigami.so.2.0, say), so the tests don't
+    name a version that the next ABI bump would invalidate."""
+    from hipblaslt import _loader
+
+    lib_dir = os.path.dirname(os.path.realpath(hipblaslt.library.path))
+    names = sorted(
+        (n for n in os.listdir(lib_dir) if n.startswith("liborigami.so.")), key=len
+    )
+    if not names:
+        pytest.skip(f"no liborigami.so.* next to hipBLASLt in {lib_dir}")
+    # Prefer the entry that is its own SONAME; else the shortest versioned name.
+    for name in names:
+        if _loader._soname_of(os.path.join(lib_dir, name)) == name:
+            return name
+    return names[0]
+
+
 def test_a_preloaded_hipblaslt_is_known_by_its_soname_not_its_file_name():
     # other-blas.so is libhipblaslt.so.N inside, and _core binds to it, so it's the hipBLASLt
     # the bindings use and report, the only one in the process.
@@ -443,12 +462,12 @@ def _child_json(code: str, **env) -> dict:
 
 def test_a_companion_from_another_build_is_refused_before_hipblaslt_loads(tmp_path):
     # A copy, not a hard link: the same bytes, but another build as far as the files go.
-    other = tmp_path / "liborigami.so.1"
+    other = tmp_path / _origami_name()
     other.write_bytes(
         open(
             os.path.join(
                 os.path.dirname(os.path.realpath(hipblaslt.library.path)),
-                "liborigami.so.1",
+                _origami_name(),
             ),
             "rb",
         ).read()
@@ -474,7 +493,7 @@ def test_a_companion_from_another_build_is_refused_before_hipblaslt_loads(tmp_pa
 def test_a_hard_linked_companion_elsewhere_is_the_same_build():
     with _mirror() as mirror:
         r = _child_json(
-            f"import ctypes; ctypes.CDLL({os.path.join(mirror, 'liborigami.so.1')!r}, mode=ctypes.RTLD_GLOBAL)\n"
+            f"import ctypes; ctypes.CDLL({os.path.join(mirror, _origami_name())!r}, mode=ctypes.RTLD_GLOBAL)\n"
             + _CHILD
         )
     _assert_one_of_each(r)
@@ -637,7 +656,7 @@ def test_the_hipblaslt_soname_comes_from_core_not_the_recorded_name(tmp_path):
 def test_a_renamed_companion_from_another_build_is_still_a_companion(tmp_path):
     lib_dir = os.path.dirname(os.path.realpath(hipblaslt.library.path))
     other = tmp_path / "other-origami.so"
-    other.write_bytes(open(os.path.join(lib_dir, "liborigami.so.1"), "rb").read())
+    other.write_bytes(open(os.path.join(lib_dir, _origami_name()), "rb").read())
     out = _run_child(
         f"""
         import ctypes, warnings

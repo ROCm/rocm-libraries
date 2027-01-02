@@ -87,11 +87,11 @@ if command -v readelf >/dev/null 2>&1; then
 elif command -v llvm-readelf >/dev/null 2>&1; then
     readelf_bin=llvm-readelf
 else
-    fail "neither readelf nor llvm-readelf found; cannot verify NEEDED liborigami.so.1"
+    fail "neither readelf nor llvm-readelf found; cannot verify NEEDED liborigami.so.2"
 fi
-"$readelf_bin" -d "$ext_path" | grep -q "NEEDED.*liborigami.so.1" \
-    || fail "extension does not record NEEDED liborigami.so.1"
-pass "extension NEEDED liborigami.so.1"
+"$readelf_bin" -d "$ext_path" | grep -q "NEEDED.*liborigami.so.2" \
+    || fail "extension does not record NEEDED liborigami.so.2"
+pass "extension NEEDED liborigami.so.2"
 if "$readelf_bin" -d "$ext_path" | grep -Eq "NEEDED.*liborigami\.so[^.]"; then
     fail "extension NEEDED an unversioned liborigami.so"
 fi
