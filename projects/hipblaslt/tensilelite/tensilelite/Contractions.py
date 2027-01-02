@@ -974,7 +974,9 @@ class CustomKernel:
                    uniformSummationOrder=d.get('uniformSummationOrder', False),
                    # rocRoller's K-loop unroll. 0 means "not declared"; the
                    # rocRoller-off selector never picks such a kernel.
-                   unroll=d.get('unroll', 0))
+                   unroll=d.get('unroll', 0),
+                   streamKReductions=d.get('streamKReductions', ['tree']),
+                   postKernels=d.get('postKernels', []))
 
     def state(self):
         rv = {key: state(getattr(self, key)) for key in self.StateKeys}
@@ -985,6 +987,10 @@ class CustomKernel:
             rv['occupancy'] = self.occupancy
         if getattr(self, 'unroll', 0):
             rv['unroll'] = self.unroll
+        # Emitted only when declared so kernels without post kernels are unchanged.
+        if self.postKernels or self.streamKReductions != ['tree']:
+            rv['streamKReductions'] = state(self.streamKReductions)
+            rv['postKernels'] = state(self.postKernels)
         return rv
 
     def __init__(self, **kwargs):
