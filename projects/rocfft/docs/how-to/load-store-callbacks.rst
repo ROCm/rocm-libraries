@@ -102,7 +102,10 @@ Compiling functions to SPIR-V for JIT callbacks
 callback functions as a named symbol in compiled SPIR-V bitcode.
 
 Symbol names can only contain digits (0-9), letters (a-z, A-Z), and
-underscores, and cannot begin with a digit.
+underscores, and cannot begin with a digit.  Symbol names are limited
+to 1024 bytes, not including the terminating null character.  Both
+functions return ``rocfft_status_invalid_arg_value`` if ``symbol_name``
+is longer than this limit.
 
 The load and store callbacks can be provided in the same SPIR-V module
 or in two separate modules.  rocFFT can link both modules into a

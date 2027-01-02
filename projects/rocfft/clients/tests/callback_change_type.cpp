@@ -315,3 +315,79 @@ TEST(callback_jit, same_module_load_and_store)
     }
     ROCFFT_CATCH_TEST_EXCEPTIONS;
 }
+
+// Symbol names for JIT callbacks are limited to 1024 bytes.  Names
+// longer than that are rejected by the APIs that set the callbacks.
+TEST(callback_jit, symbol_name_length_limit)
+{
+    PROB_SKIP_UNITTEST();
+    if(callback_prob_factor == 0)
+        GTEST_SKIP() << "callback tests are disabled";
+
+    // must match the limit enforced by
+    // rocfft_plan_description_set_load_callback and
+    // rocfft_plan_description_set_store_callback
+    static constexpr size_t symbol_name_max_bytes = 1024;
+
+    try
+    {
+        // Compile a module so that we have valid bitcode to register
+        // with the callbacks.  The symbol name is only matched against
+        // the module contents at plan creation time.
+        const auto code = compile_jit_callback(load_store_same_module_jit);
+
+        const std::string name_at_limit(symbol_name_max_bytes, 'a');
+        const std::string name_over_limit(symbol_name_max_bytes + 1, 'a');
+
+        rocfft_plan_description_wrapper_t desc;
+        ASSERT_EQ(desc.alloc_with_err(), rocfft_status_success);
+
+        // symbol names at the limit are accepted
+        ASSERT_EQ(rocfft_plan_description_set_load_callback(
+                      desc, name_at_limit.c_str(), code.data(), code.size(), 0),
+                  rocfft_status_success);
+        ASSERT_EQ(rocfft_plan_description_set_store_callback(
+                      desc, name_at_limit.c_str(), code.data(), code.size(), 0),
+                  rocfft_status_success);
+
+        // symbol names longer than the limit are rejected
+        ASSERT_EQ(rocfft_plan_description_set_load_callback(
+                      desc, name_over_limit.c_str(), code.data(), code.size(), 0),
+                  rocfft_status_invalid_arg_value);
+        ASSERT_EQ(rocfft_plan_description_set_store_callback(
+                      desc, name_over_limit.c_str(), code.data(), code.size(), 0),
+                  rocfft_status_invalid_arg_value);
+
+        // A symbol name at the limit can still be used for a plan, as
+        // long as it matches a symbol defined in the bitcode.
+        const std::string long_symbol(symbol_name_max_bytes, 'l');
+        const std::string long_symbol_module
+            = std::string(R"(
+extern "C"
+__device__ float2 )")
+              + long_symbol + R"((float2* input, size_t offset, void* cbdata, void* sharedMem)
+{
+    return input[offset];
+}
+)";
+        const auto long_code = compile_jit_callback(long_symbol_module);
+
+        rocfft_plan_description_wrapper_t desc_long;
+        ASSERT_EQ(desc_long.alloc_with_err(), rocfft_status_success);
+        ASSERT_EQ(rocfft_plan_description_set_load_callback(
+                      desc_long, long_symbol.c_str(), long_code.data(), long_code.size(), 0),
+                  rocfft_status_success);
+
+        const size_t          length = 64;
+        rocfft_plan_wrapper_t plan;
+        ASSERT_EQ(plan.alloc_with_err(rocfft_placement_notinplace,
+                                      rocfft_transform_type_complex_forward,
+                                      rocfft_precision_single,
+                                      1,
+                                      &length,
+                                      1,
+                                      desc_long.get_raw()),
+                  rocfft_status_success);
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
