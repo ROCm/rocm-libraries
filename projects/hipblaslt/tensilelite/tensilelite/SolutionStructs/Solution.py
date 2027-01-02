@@ -140,6 +140,12 @@ def _capSplitVectorWidth(state, tc, vw):
   return vw
 
 
+def supportsActivationFuncCall(state):
+  """Whether the kernel may call its activation: it fuses every activation type."""
+  return bool(state["ActivationFused"]) \
+      and state["ProblemType"]["ActivationType"] in ['all', 'hipblaslt_all']
+
+
 def _oneSidedMX(state):
   """True when exactly one of A and B carries MX scales."""
   problemType = state["ProblemType"]
@@ -10417,10 +10423,7 @@ class Solution(collections.abc.Mapping):
       if state["GroupLoadStore"]:
         reject(state, printRejectionReason, "Use E does not support GroupLoadStore.")
 
-    # Activation
-    # Function call is set to false if GSU != 1 or Activation is not fused or ActivationType is not All.
-    if not (state["ActivationFused"] and state["ProblemType"]["ActivationType"] in ['all', 'hipblaslt_all']) \
-      and state["ActivationFuncCall"]:
+    if not supportsActivationFuncCall(state) and state["ActivationFuncCall"]:
       state["ActivationFuncCall"] = False
 
     if state["ActivationAlt"]:

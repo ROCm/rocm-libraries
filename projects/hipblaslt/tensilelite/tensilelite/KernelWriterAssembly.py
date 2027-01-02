@@ -111,6 +111,7 @@ from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
 from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
 from .SolutionStructs import isPackedIndex
+from .SolutionStructs.Solution import supportsActivationFuncCall
 from .SolutionStructs.segment_interleave import a_rotate_mid_group as segARotateMidGroup, \
     b_rotate_mid_group as segBRotateMidGroup, \
   b_rotate_col_bytes as segBRotateColBytes
@@ -128,6 +129,7 @@ from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal,
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common import GroupedNativeArgs
+from .Common.GlobalParameters import globalParameters
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
 from .Common.Utilities import complexWmmaSplitSupported as _complexWmmaSplitSupported
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
@@ -471,7 +473,8 @@ class KernelWriterAssembly(KernelWriter):
           if occ is not None:
             kernel["CUOccupancy"] = occ
       else:
-        code = self._getKernelSource(kernel)
+        with self._activationCallsForBuild(kernel):
+          code = self._getKernelSource(kernel)
       code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
     except RuntimeError as e:
@@ -479,6 +482,25 @@ class KernelWriterAssembly(KernelWriter):
       code = ""
       errcode = -2
     return (errcode, code)
+
+  @contextmanager
+  def _activationCallsForBuild(self, kernel):
+    """Generate the kernel with ActivationFuncCall set when the ActivationCalls option applies.
+
+    The option changes how the epilogue applies activations, not which solution the
+    kernel serves, so the solution keeps its own value and name; _initKernel sets the
+    flag once the name is fixed.
+    """
+    if not (globalParameters["ActivationCalls"] and supportsActivationFuncCall(kernel)):
+      yield
+      return
+    saved = kernel["ActivationFuncCall"]
+    self.activationCallsForBuild = True
+    try:
+      yield
+    finally:
+      self.activationCallsForBuild = False
+      kernel["ActivationFuncCall"] = saved
 
   def getSgprOccupancy(self, sgprs):
     return self.states.regCaps["PhysicalMaxSgpr"]//sgprs
@@ -25155,10 +25177,16 @@ class KernelWriterAssembly(KernelWriter):
 
     # Activation
     actLoopEndLabel, actLoopLabelModules, actLoopEnumStrList = self.initActivationLoop(kernel, beta)
+    # With the ActivationCalls option, initActivationLoop returns the call loop, reached by
+    # falling through the dispatch, and the loop for type none, generated without calls.
+    callLoopWithInlineNone = bool(kernel["ActivationFuncCall"]) and len(actLoopLabelModules) == 2
     actLoopModuleList = []
     actLoopModuleCodeLength = []
     with self.allocTmpSgpr(numSgprs, 2, tag="globalWriteElementBatch_tmpSgprRes") as tmpSgprRes:
       for index, activationLabelModule in enumerate(actLoopLabelModules):
+        inlineNoneLoop = callLoopWithInlineNone and index == 1
+        if inlineNoneLoop:
+          kernel["ActivationFuncCall"] = False
         actLoopModule = Module("Activation Loop %s"%index)
         activationTypeStr = actLoopEnumStrList[index]
         if activationLabelModule:
@@ -25352,6 +25380,8 @@ class KernelWriterAssembly(KernelWriter):
         ss.resetState()
         actLoopModuleList.append(actLoopModule)
         actLoopModuleCodeLength.append(countInstruction(actLoopModule))
+        if inlineNoneLoop:
+          kernel["ActivationFuncCall"] = True
 
     SubtileModTileStore.modTileDistEnd(self)
 
@@ -25375,6 +25405,9 @@ class KernelWriterAssembly(KernelWriter):
       actInstCounter = 0
       # Add activation branch
       for index, actLoopLabelModule in enumerate(actLoopLabelModules):
+        if callLoopWithInlineNone and index == 0:
+          actInstCounter += actLoopModuleCodeLength[index]
+          continue
         enumIndex = ActivationType.getEnumIndex(actLoopEnumStrList[index])
         #edgeModule.add(SCmpKEQU32(sgpr("ActivationType"), enumIndex, "activationType == %u"%enumIndex))
         edgeModule.add(self.getSCMPKInstruction("EQU32", "ActivationType", enumIndex, comment="activationType == %u"%enumIndex))
@@ -27116,8 +27149,14 @@ class KernelWriterAssembly(KernelWriter):
       activationLabelModules.append("")
       activationEnumStrList.append("none")
     elif kernel["ActivationFuncCall"]:
-      activationLabelModules.append("")
-      activationEnumStrList.append("none")
+      if globalParameters["ActivationCalls"]:
+        # The first loop calls the activation; the second is taken for type none.
+        activationLabelModules.append(Label("Activation_Call%s" % activationLabelSuffix, ""))
+        activationLabelModules.append(Label("Activation_None%s" % activationLabelSuffix, ""))
+        activationEnumStrList += ["none", "none"]
+      else:
+        activationLabelModules.append("")
+        activationEnumStrList.append("none")
     elif (((kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1) or kernel["_GlobalAccumulation"] == 'MultipleBufferSingleKernel' or isPersistent(kernel)) and kernel["ActivationFused"]) and \
       (activationType != 'none'):
       if activationType in ['all', 'hipblaslt_all']:

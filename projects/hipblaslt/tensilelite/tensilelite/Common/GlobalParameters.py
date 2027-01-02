@@ -480,6 +480,12 @@ globalParameters["StinkyTofuEnableRemarks"] = False
 # slow kernel generation can be attributed to individual passes.
 globalParameters["StinkyTofuTimePasses"] = False
 
+# In kernels that fuse every activation type (all, hipblaslt_all), call the activation
+# from one store loop and keep a store loop without activation for runtime type none,
+# whatever the solution's ActivationFuncCall. Without it, each type gets its own store
+# loop unless the solution sets ActivationFuncCall, which calls none as well.
+globalParameters["ActivationCalls"] = False
+
 # Extra StinkyTofu module options, applied last so they override KernelWriter's own values,
 # e.g. {WmmaBatchSize: 2}. Keys are StinkyAsmModule::ModuleOptions names;
 # see stinkytofu docs/user/scheduler-tuning-parameters.md.

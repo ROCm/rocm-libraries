@@ -9330,6 +9330,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     self.consts = ConstValues()
     self.states = StateValues(version=version, kernel=kernel, kernelName=getKernelNameMin(kernel, self.debugConfig.splitGSU))
+    # After the name: ActivationFuncCall is part of it, and the ActivationCalls build
+    # option changes the code without renaming the kernel.
+    if getattr(self, "activationCallsForBuild", False):
+      kernel["ActivationFuncCall"] = True
     # The scale scheme of the odd MIWaveTile dimensions: the kernel's one
     # decision, made here before anything is emitted.
     self.states.oddScaleScheme = oddScaleSchemes(kernel, self.states.kernelName)
