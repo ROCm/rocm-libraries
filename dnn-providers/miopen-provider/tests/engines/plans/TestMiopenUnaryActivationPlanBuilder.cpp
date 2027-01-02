@@ -225,7 +225,7 @@ TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsTrueForRank
     EXPECT_TRUE(_planBuilder.isApplicable(*_dummyHandle, graph));
 }
 
-TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsFalseForRank5Tensor)
+TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsTrueForRank5Tensor)
 {
     const auto builder
         = createPointwiseGraph(PointwiseGraphSpec::unary(GetParam().mode,
@@ -235,7 +235,7 @@ TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsFalseForRan
                                                          std::vector<int64_t>{120, 60, 20, 5, 1}));
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
-    EXPECT_FALSE(_planBuilder.isApplicable(*_dummyHandle, graph));
+    EXPECT_TRUE(_planBuilder.isApplicable(*_dummyHandle, graph));
 }
 
 TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsFalseForMismatchedElementCount)
@@ -625,12 +625,17 @@ TEST_F(TestMiopenUnaryActivationPlanBuilder,
 }
 
 // ============================================================================
-// Abs and Identity (flat view; the applicability matrix is in TestMiopenUnaryActivationChecks)
+// WORKAROUND_ISSUE_16023 flat view (the applicability matrix is in
+// TestMiopenUnaryActivationChecks, the descriptors in TestMiopenUnaryActivationPlan)
 // ============================================================================
 
-TEST_F(TestMiopenUnaryActivationPlanBuilder, BuildPlanSucceedsForAbsAndIdentityRankFourGraph)
+TEST_F(TestMiopenUnaryActivationPlanBuilder, BuildPlanSucceedsForUnaryActivationRankFourGraph)
 {
-    for(const auto mode : {PointwiseMode::ABS, PointwiseMode::IDENTITY})
+    for(const auto mode : {PointwiseMode::RELU_FWD,
+                           PointwiseMode::SIGMOID_FWD,
+                           PointwiseMode::TANH_FWD,
+                           PointwiseMode::ABS,
+                           PointwiseMode::IDENTITY})
     {
         for(const auto dataType : {DataType::FLOAT, DataType::HALF})
         {
