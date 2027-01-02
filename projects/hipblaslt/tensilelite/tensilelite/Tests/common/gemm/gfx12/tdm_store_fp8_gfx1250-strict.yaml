@@ -1,0 +1,63 @@
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250] # not supported by arch
+GlobalParameters:
+  Architecture: gfx1250-strict
+  PrintSolutionRejectionReason: True
+  NumElementsToValidate: -1
+  BoundsCheck: 1
+  ValidationMaxToPrint: 4
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeD: 2
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 1
+  KernelTime: True
+  NumBenchmarks: 1
+  NumWarmups: 0
+  EnqueuesPerSync: 10
+  SyncsPerBenchmark: 0
+  MaxEnqueuesPerSync: 1000
+  MinFlopsPerSync: 10000000000000
+  MaxWorkspaceSize: 13958643712
+  CodeObjectVersion: "4"
+
+BenchmarkProblems:
+  # With SourceSwap off, wave tiles selecting VectorWidthA 4 and 8 both stage
+  # 16 fp8 elements per store. The second size clips C and D on both axes.
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: F8
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 8, 2, 2]
+          - [16, 16, 64, 1, 1, 8, 8, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [128]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - GlobalSplitU: [1]
+        - TDMInst: [3]
+        - SourceSwap: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - StoreVectorWidth: [-1]
+        - TDMStoreInst: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 128]
+          - Exact: [269, 259, 1, 128, 272, 272, 128, 128]

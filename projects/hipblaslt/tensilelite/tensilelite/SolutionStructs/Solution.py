@@ -9821,7 +9821,7 @@ class Solution(collections.abc.Mapping):
       amaxBPE = int(state["ProblemType"]["DataTypeAmaxD"].numBytes())
       ldsAmaxDBytes = 4 * (num_workItems // half_wave_size) * amaxBPE
     # Recompute the staged D pitch from the final layout, including on a logic reload.
-    # Only TDMStoreInst kernels carry the pad. Try smaller pads until the tile fits MaxLDS.
+    # Only TDMStoreInst kernels carry the pad. Fall back to zero if it would exceed MaxLDS.
     tdmStorePads = tdmStoreLdsPads(state)
     if state["TDMStoreInst"]:
       state["_TDMStoreLdsPad"] = tdmStorePads[0]

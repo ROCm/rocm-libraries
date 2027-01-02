@@ -244,35 +244,30 @@ def _dataUnits(bpe):
 
 
 def tdmStoreLdsPads(state):
-  """Return column pads in D elements, largest first, for the final vector widths.
+  """Candidate column pads in D elements, derived after the vector widths are final.
 
-  Without SourceSwap, adjacent lanes stage columns VectorWidthB apart.
-  For matrix instructions at widths 1 and 2, spread 16 bytes over those
-  columns when the unpadded lane distance is a multiple of 32 bytes. A
-  distance of 16 modulo 32 already gives the desired bank spacing. At
-  widths 4 and 8, keep the 8-byte pad. Distributing 16 bytes would give
-  a 4- or 2-byte pad and reduce column alignment.
+  Without SourceSwap, adjacent lanes stage columns VectorWidthB apart. When
+  their unpadded distance is a multiple of 32 bytes, spread 16 bytes across
+  those columns. If that would require a fractional D element per column,
+  use the smallest nonzero pad, one element. With SourceSwap, lanes stage
+  consecutive rows of the same column and the pitch stays unpadded.
 
-  The descriptor counts whole elements. Solution tries smaller pads when
-  the preferred pitch would exceed the LDS budget. With SourceSwap, lanes
-  stage consecutive rows of the same column and the pitch stays unpadded.
-
-  A 16-byte DS access at an 8- or 4-byte aligned column relies on the
-  UNALIGNED mode KFD sets for the queue.
+  Fall back to zero if the descriptor or LDS cannot hold the padded tile.
+  Wide DS accesses to a partially aligned column rely on UNALIGNED mode.
   """
   if not state["TDMStoreInst"] or state["SourceSwap"]:
     return [0]
   bpe = int(state["ProblemType"]["DestDataType"].numBytes())
   mt0 = state["MacroTile0"]
   vwb = state["VectorWidthB"]
-  padBytes = 8
-  if state["EnableMatrixInstruction"] and vwb in (1, 2):
-    if mt0 * bpe * vwb % 32:
-      return [0]
-    padBytes = 16 // vwb
-  units = _dataUnits(bpe)
-  pads = dict.fromkeys(max(1, b // bpe) for b in (padBytes, 8, 4))
-  return [pad for pad in pads if (mt0 + pad) * units <= TDM_TILE_DIM_MAX] + [0]
+  if mt0 * bpe * vwb % 32:
+    return [0]
+  pad, remainder = divmod(16, bpe * vwb)
+  if remainder:
+    pad = 1
+  if (mt0 + pad) * _dataUnits(bpe) > TDM_TILE_DIM_MAX:
+    return [0]
+  return [pad, 0]
 
 
 def tdmStorePitch(kernel):
