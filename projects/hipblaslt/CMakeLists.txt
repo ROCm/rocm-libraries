@@ -240,6 +240,10 @@ if(HIPBLASLT_ENABLE_OPENMP)
     find_package(OpenMP REQUIRED)
 endif()
 
+if(HIPBLASLT_ENABLE_COVERAGE)
+    find_package(Threads REQUIRED)
+endif()
+
 if(HIPBLASLT_ENABLE_YAML)
     find_package(LLVM REQUIRED)
 endif()
@@ -688,6 +692,10 @@ if(_hipblaslt_export_targets)
 
         if(TARGET hipblaslt)
             get_target_property(_hipblaslt_target_type hipblaslt TYPE)
+        endif()
+
+        if(HIPBLASLT_ENABLE_COVERAGE AND _hipblaslt_target_type STREQUAL "STATIC_LIBRARY")
+            list(APPEND _hipblaslt_static_depends PACKAGE Threads)
         endif()
 
         if(NOT HIPBLASLT_ENABLE_YAML AND _hipblaslt_target_type STREQUAL "STATIC_LIBRARY")
@@ -1176,6 +1184,14 @@ if(ROCM_LIBS_SUPERBUILD OR NOT HIPBLASLT_IS_SUBPROJECT)
 endif()
 
 if(HIPBLASLT_ENABLE_COVERAGE)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The installed coverage test contains the library's object files.
+        file(RELATIVE_PATH _hipblaslt_coverage_lib_dir
+            "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}")
+        target_compile_definitions(hipblaslt PRIVATE
+            "HIPBLASLT_COVERAGE_EXE_LIB_DIR=\"${_hipblaslt_coverage_lib_dir}\"")
+    endif()
+
     # HIP C++ compilation has separate host and device passes; ordinary C is host-only.
     # Keep each host selector paired with its flag so CMake does not de-duplicate it.
     target_compile_options(hipblaslt PRIVATE
@@ -1186,7 +1202,15 @@ if(HIPBLASLT_ENABLE_COVERAGE)
         "$<$<COMPILE_LANGUAGE:C>:-fprofile-instr-generate>"
         "$<$<COMPILE_LANGUAGE:C>:-fcoverage-mapping>"
     )
-    target_link_options(hipblaslt PUBLIC "SHELL:-Xarch_host -fprofile-instr-generate")
+    # The shared library links its own profiling runtime. Static archive
+    # consumers must link the runtime when they link the instrumented code.
+    if(HIPBLASLT_BUILD_SHARED_LIBS)
+        target_link_options(hipblaslt PRIVATE "SHELL:-Xarch_host -fprofile-instr-generate")
+    else()
+        target_link_options(hipblaslt INTERFACE "SHELL:-Xarch_host -fprofile-instr-generate")
+    endif()
+    # The profiling runtime also needs pthread on glibc 2.28.
+    target_link_libraries(hipblaslt PRIVATE Threads::Threads)
 
     target_compile_options(hipblaslt-clients-common PRIVATE
         -g
@@ -1197,6 +1221,7 @@ if(HIPBLASLT_ENABLE_COVERAGE)
         "$<$<COMPILE_LANGUAGE:C>:-fcoverage-mapping>"
     )
     target_link_options(hipblaslt-clients-common PUBLIC "SHELL:-Xarch_host -fprofile-instr-generate")
+    target_link_libraries(hipblaslt-clients-common PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
     target_compile_definitions(hipblaslt-clients-common PRIVATE CODE_COVERAGE)
 
     set(coverage_dir "${CMAKE_CURRENT_BINARY_DIR}/coverage-report")
