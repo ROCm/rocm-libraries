@@ -105,6 +105,7 @@ test_categories:
       - "rocke_arch_data_mirror"
       - "rocke_matrix_call_lowering"
       - "rocke_global_load_index_width"
+      - "rocke_concurrent_lowering"
       - "rocke_ir_types"
       - "rocke_float_format"
       # Not built on Windows (see rocke/platform/tests/cmake/CoreTests.cmake).

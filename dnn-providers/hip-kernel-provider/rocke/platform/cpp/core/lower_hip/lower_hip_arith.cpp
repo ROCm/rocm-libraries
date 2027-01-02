@@ -150,6 +150,7 @@ static rocke_status_t rocke_h_op_arith_constant_vec(rocke_h_lowerer_t* lw, const
     const char* cpp_t;
     const char* elem_name;
     const char* item;
+    char ibuf[32]; /* an integer fill's spelling; `item` points here */
     /* StrBuf-free assembly: we build the "{a, b, ...}" body manually via repeated
      * appends; rocke_h_emitf builds the final statement. Use a small dynamic-ish
      * approach over the arena-backed strbuf is unavailable here, so build into a
@@ -182,7 +183,6 @@ static rocke_status_t rocke_h_op_arith_constant_vec(rocke_h_lowerer_t* lw, const
     else
     {
         /* str(int(fill)) -- truncate toward zero like Python int(). */
-        static char ibuf[32];
         snprintf(ibuf, sizeof(ibuf), "%lld", (long long)(int64_t)fill);
         item = ibuf;
     }
