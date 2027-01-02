@@ -221,6 +221,78 @@ TEST(SchedulingKnobHeuristics, ModuleOptionsSentinelsMapToOverrides) {
     EXPECT_EQ(*tensorOff.tensorLoadDsLoadGapCycles, 0);
 }
 
+// The hoist needs the wait insertion behind it and a phase clone that runs before the scheduler,
+// which a wave-split loop rules out.
+TEST(SchedulingKnobHeuristics, HiPrecPhaseCloneCountsOnlyWhenItCanHoist) {
+    auto canHoist = [](bool waits, bool clusterBarrier, bool splitWaveLoop) {
+        StinkyAsmModule::ModuleOptions opts{};
+        CloneSpec spec;
+        spec.name = "WmmaHiPrecPhase";
+        opts.CloneList.push_back(spec);
+        opts.EnableWaitCntInsertion = waits;
+        opts.ClusterBarrier = clusterBarrier;
+        opts.ClusterBarrierSplitWaveLoop = splitWaveLoop;
+        return schedulingFeaturesFromModule(StinkyAsmModule("test", kGfx1250, opts))
+            .hasHiPrecPhaseClone;
+    };
+    EXPECT_TRUE(canHoist(true, true, false));
+    EXPECT_FALSE(canHoist(false, true, false));
+    EXPECT_FALSE(canHoist(true, true, true));
+}
+
+// MX loops hoist from 96 WMMAs, others from 128. The two ds_load knobs go with the hoist.
+TEST(SchedulingKnobHeuristics, HiPrecHoistThresholdDependsOnScaledWmma) {
+    HeuristicSchedulingKnobPolicy policy;
+    auto resolve = [&](int wmma, bool scaled, bool noLoadLoop = false) {
+        SchedulingFeatures features = makeFeatures(wmma, /*ds=*/128);
+        features.stats.hasScaledWmma = scaled;
+        features.hasHiPrecPhaseClone = true;
+        features.hasNoLoadLoop = noLoadLoop;
+        return resolveSchedulingKnobs(features, {}, policy);
+    };
+    auto expectHoist = [](const ResolvedSchedulingKnobs& r, bool hoist) {
+        EXPECT_EQ(r.wmmaHiPrecPhaseHoistXors, hoist ? 64 : 0);
+        EXPECT_EQ(r.dsLoadForRegionValuFirst, hoist);
+        EXPECT_EQ(r.dsSpread, !hoist);
+    };
+    expectHoist(resolve(96, true), true);
+    expectHoist(resolve(95, true), false);
+    expectHoist(resolve(127, false), false);
+    expectHoist(resolve(128, false), true);
+    expectHoist(resolve(384, true, /*noLoadLoop=*/true), false);
+}
+
+// Without a WmmaHiPrecPhase clone nothing is hoisted, so a large loop keeps its ds_load knobs.
+TEST(SchedulingKnobHeuristics, HiPrecHoistKnobsNeedThePhaseClone) {
+    HeuristicSchedulingKnobPolicy policy;
+    for (const bool scaled : {false, true}) {
+        SchedulingFeatures features = makeFeatures(/*wmma=*/256, /*ds=*/128);
+        features.stats.hasScaledWmma = scaled;
+        features.hasHiPrecPhaseClone = false;
+        const ResolvedSchedulingKnobs r = resolveSchedulingKnobs(features, {}, policy);
+        EXPECT_EQ(r.wmmaHiPrecPhaseHoistXors, 0);
+        EXPECT_TRUE(r.dsSpread);
+        EXPECT_FALSE(r.dsLoadForRegionValuFirst);
+    }
+}
+
+TEST(SchedulingKnobHeuristics, DsSpreadUserOverrideIsIndependentOfTheHoist) {
+    HeuristicSchedulingKnobPolicy policy;
+    StinkyAsmModule::ModuleOptions opts{};
+    EXPECT_FALSE(schedulingKnobOverridesFromModuleOptions(opts).dsSpread.has_value());
+
+    SchedulingFeatures features = makeFeatures(/*wmma=*/384, /*ds=*/384);
+    features.hasHiPrecPhaseClone = true;
+    for (int spread : {0, 1}) {
+        opts.DsSpread = spread;
+        const ResolvedSchedulingKnobs r = resolveSchedulingKnobs(
+            features, schedulingKnobOverridesFromModuleOptions(opts), policy);
+        EXPECT_EQ(r.dsSpread, spread != 0);
+        EXPECT_EQ(r.dsSpreadSource, SchedulingKnobSource::User);
+        EXPECT_EQ(r.wmmaHiPrecPhaseHoistXors, 64);
+    }
+}
+
 TEST(SchedulingKnobHeuristics, TensorLoadUserOverrideWinsOverPolicy) {
     HeuristicSchedulingKnobPolicy policy;
     SchedulingKnobOverrides overrides;

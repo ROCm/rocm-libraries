@@ -236,6 +236,9 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
         state["GlobalSplitU"] = "M" if (state["GlobalSplitU"] > 1 or state["GlobalSplitU"] == -1) else state["GlobalSplitU"]
 
     requiredParametersTemp = set(requiredParameters.union(["GlobalSplitU"]))
+    # WmmaHiPrec 0 must not rename the existing kernels and solutions (e.g. BF16).
+    if not state.get("WmmaHiPrec", 0):
+      requiredParametersTemp.discard("WmmaHiPrec")
     if state.get("TileProcessingStrategy", "None") != "StreamK":
       requiredParametersTemp.difference_update({"StreamKAtomic", "StreamKFixupTreeReduction", "DebugStreamK"})
     if state.get("TileProcessingStrategy", "None") == "None":
@@ -370,10 +373,11 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
       requiredParametersTemp.discard("A2APeerGroups")
 
     # LDSSegmentBRotate=0 is the default layout; naming it would rename every kernel.
-    if state.get("LDSSegmentBRotate", 0):
-      requiredParametersTemp.add("LDSSegmentBRotate")
-    else:
-      requiredParametersTemp.discard("LDSSegmentBRotate")
+    for _rotateKey in ("LDSSegmentARotate", "LDSSegmentBRotate"):
+      if state.get(_rotateKey, 0):
+        requiredParametersTemp.add(_rotateKey)
+      else:
+        requiredParametersTemp.discard(_rotateKey)
 
     # ClusterAIDMapping=-1 (disabled) is the default; naming it would rename every kernel.
     if state.get("ClusterAIDMapping", -1) != -1:

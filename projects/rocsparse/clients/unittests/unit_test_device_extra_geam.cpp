@@ -506,8 +506,8 @@ TEST_F(ExtraGeam, spgeam_empty_operands)
 }
 
 // A C without rows may have a null row pointer. When A has rows, compute and
-// symbolic compute copy m + 1 row pointer entries into C, so a null row pointer
-// is rejected instead of skipped.
+// symbolic compute copy m + 1 row pointer entries into C, so a C without rows is
+// rejected for its shape, before its null row pointer is used.
 TEST_F(ExtraGeam, spgeam_null_row_ptr_C_with_rows_rejected)
 {
     const int64_t   m = 4, n = 4;
@@ -560,16 +560,18 @@ TEST_F(ExtraGeam, spgeam_null_row_ptr_C_with_rows_rejected)
             return;
         for(stage_t stage : {analysis, compute})
         {
-            rocsparse_spmat_descr mat_C = stage == analysis ? nullptr : sC.p;
-            size_t                bs    = 0;
+            rocsparse_spmat_descr  mat_C = stage == analysis ? nullptr : sC.p;
+            size_t                 bs    = 0;
+            const rocsparse_status expected
+                = stage == analysis ? rocsparse_status_success : rocsparse_status_invalid_size;
             ASSERT_EQ(rocsparse_spgeam_buffer_size(
                           handle, descr.d, sA.p, sA.p, mat_C, stage, &bs, nullptr),
-                      rocsparse_status_success);
+                      expected);
             DevBuf<char> tmp(bs);
             EXPECT_EQ(
                 rocsparse_spgeam(
                     handle, descr.d, sA.p, sA.p, mat_C, stage, bs, bs ? tmp.ptr : nullptr, nullptr),
-                stage == analysis ? rocsparse_status_success : rocsparse_status_invalid_pointer);
+                expected);
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         }
     }

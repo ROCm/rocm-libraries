@@ -488,8 +488,16 @@ def _mx_state(load="Auto", scale="Auto", tdm=0, isa=(9, 4, 2), mx_block=False):
     ids=["tdm", "buffer-load", "gfx950-host-preswizzle", "unsupported-global-load"],
 )
 def test_mx_scale_layout_and_transport(state, asm_caps, arch_caps, expected):
+    from rocisa import archCapsForIsa
+
+    # Backfill the ISA-derived MX caps the helper reads (production supplies them
+    # from isaInfoMap[isa].archCaps); keep the fixture's explicit overrides.
+    real = archCapsForIsa(tuple(state["ISA"]))
+    merged = dict(arch_caps)
+    for key in ("SupportsHostPreSwizzleMxScale", "SupportsNoSwizzleMxScale"):
+        merged.setdefault(key, real[key])
     result = S._deriveAndValidateMXScaleLayoutAndTransport(
-        state, asm_caps, arch_caps, False
+        state, asm_caps, merged, False
     )
     assert (result, state["MXLoadInst"], state["MXScaleFormat"]) == expected
     assert state["Valid"] is result

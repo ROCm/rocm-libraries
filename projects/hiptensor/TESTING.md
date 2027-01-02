@@ -33,7 +33,7 @@ cmake --install <build_dir> --component tests
 | Any C++ source | `ctest` | Build tree | No (GPU-dependent tests will fail) |
 | Contraction / elementwise / reduction logic | `ctest -L '^quick$'` | `<prefix>/bin/hiptensor` | Yes |
 | Kernel selection or data types | `ctest -L '^standard$'` | `<prefix>/bin/hiptensor` | Yes |
-| Performance-sensitive path | `ctest -V -O bench.log` | `<prefix>/bin/hiptensor/bench` | Yes |
+| Performance-sensitive path | `./hiptensor_bench.py run --output-dir <dir> --label bench-quick` | `<prefix>/bin/hiptensor/bench/scripts` | Yes |
 
 > **Run in parallel:** add `-j$(nproc)` (or `-j <N>`) to any validation run — e.g. `ctest -L '^standard$' -j$(nproc)` — to run test binaries concurrently. Do **not** parallelize the `bench` tier: concurrent runs contend for the GPU and corrupt timing measurements.
 
@@ -57,6 +57,7 @@ Unit tests live in `test/00_unit/` and are built with the `add_hiptensor_unit_te
 | `yaml_test` | YAML config parsing and round-trip correctness |
 | `elementwise_op_test` | CPU-side elementwise operator type traits and identity/scale op correctness |
 | `util_test` | Utility helpers (type conversion, scalar reads and writes per compute type, including at unaligned addresses, index math, stride, element-space and contiguity calculation, and how log messages name a mode) |
+| `check_error_test` | The `CHECK_HIP_ERROR` and `CHECK_HIPTENSOR_ERROR` macros of the samples and tests (`test/hiptensor_check_error.h`): `hiptensor.h` doesn't define them; a failed status (also one held in a caller's variable named `status`) is printed with its name and code and exits with `EXIT_FAILURE`, a successful one continues; a check is a single statement (it can be an `if` branch followed by `else`). CPU only, no device work |
 | `hiptensor_options_test` | CLI/env option parsing (`--hot_runs`, `--cold_runs`, `-y`, `HIPTENSOR_*` env vars) |
 | `plan_lifetime_test` | Plan object lifetime: using a permutation plan after its descriptor or preference object is destroyed. Despite living in `00_unit/`, it allocates device memory and launches a real permute kernel, so it **requires a GPU** and is registered as a device tier test |
 | `plan_cache_lru_test` | Plan cache file round trip and LRU eviction: writing the cache to a file and then destroying the handle, a full cache evicting its least recently used line for a new problem, and updating an existing line without evicting. Also checks that the cache's internal priority queue is move-only. Launches a permute kernel to add a cache line, so it **requires a GPU** and is registered as a device tier test; skipped when `HIPTENSOR_DISABLE_PLAN_CACHE` is set |
@@ -65,8 +66,10 @@ Unit tests live in `test/00_unit/` and are built with the `add_hiptensor_unit_te
 | `plan_cache_key_test` | The plan cache keys of every backend, Composable Kernel included: problems that differ only in an operator, an alignment, the scalar type, the trinary contraction's output, or the ranks of their operands (same lengths, strides and modes concatenated over the operands) get different keys, as do the backends, and every pair of strides up to 256 of a 64x64 operand gives its own key; the operator of an operand that is not given is part of the key, as kernel selection reads it. CPU only |
 | `plan_cache_collision_test` | Problems that differ only in a unary operator (a permutation with `IDENTITY` and with `SQRT` on A), or only in the ranks of their operands (`D(m,n) = A(m,n) + C(m)` and `D(m,n) = A(m) + C(n,m)`), each get their own plan cache line on the Composable Kernel backend; the lines are counted by writing the cache to a file and reading it back. Launches small permute and elementwise binary kernels, so it **requires a GPU** and is registered as a device tier test; skipped when `HIPTENSOR_DISABLE_PLAN_CACHE` is set or no kernel runs a problem |
 | `backend_seam_test` | Backend selection through the public API for every operation (contraction, trinary contraction, permutation, elementwise binary and trinary, reduction): the Composable Kernel backend serves plans by default and with `HIPTENSOR_BACKEND=ck`; unknown `HIPTENSOR_BACKEND`, `HIPTENSOR_BACKEND_FALLBACK` and `HIPTENSOR_BACKEND_AB` values are refused; a backend that declines a problem (or isn't built) falls back to the Composable Kernel backend, or returns `NOT_SUPPORTED` (or `ARCH_MISMATCH` when the backend has no kernels for the device) with `HIPTENSOR_BACKEND_FALLBACK=0`; `HIPTENSOR_BACKEND_AB` doesn't change the result; executions run on the caller's stream; a plan runs only with a handle of its device; a contraction's workspace estimate needs a plan preference; kernel cache argument checks. Launches kernels, so it **requires a GPU** and is registered as a device tier test. It's skipped only on an unsupported host device, not on `HIPTENSOR_STATUS_ARCH_MISMATCH`, which it prints itself |
+| `bench_perf_model_test` | The benchmark columns of the test clients: the statistics of a list of call times, the lower bound of `--min_bench_ms` (the timing loop itself needs a GPU and runs in the device tests), contraction FLOPs and bytes found from the modes (any mode order, complex, C read only when beta is not zero), the contraction problem classes (checked on TCCG contractions), the elementwise and reduction classes, the CSV column count, the number of copies for cache flushing and its cap, the flush options, and (on a GPU, skipped without one) that every copy of the rotating operand buffers holds the operands |
 | `batched_contraction_test` | `hiptensorCreateContraction` / `hiptensorCreateContractionTrinary` return `HIPTENSOR_STATUS_NOT_SUPPORTED` for batched modes (a mode shared by both inputs and the output) and accept non-batched ones. No kernel launch |
-| `contraction_mode_validation_test` | Contraction mode validation: `hiptensorCreateContraction` / `hiptensorCreateContractionTrinary` return `NOT_SUPPORTED` for a mode repeated within a tensor, a mode of extent above 1 carried by one tensor only, or a C (trinary: D) that does not carry the output's modes, and `INVALID_VALUE` for a mode with different extents in two tensors; they accept a C whose modes are reordered. With the Composable Kernel backend, a mode of extent 1 carried by A only or D only gets a plan, while `hiptensorCreatePlan` and `hiptensorEstimateWorkspaceSize` return `NOT_SUPPORTED` (leaving the plan handle unchanged) for a contraction step without an M or N mode, with more than 6 M modes, or a complex contraction whose C is laid out differently from D. Creating the plans of the accepted cases times the candidate kernels on tiny tensors, with the estimated workspace. The error messages name numeric modes (as in the bench configs) by their value |
+| `contraction_pack_util_test` | Layout helpers of the complex contractions, which split each tensor into packed real and imaginary buffers: the packed strides of normalized padded, row-major and non-unit-stride tensors keep the unit stride of the last mode of each mode group (so the kernels keep their vector access), packed tensors keep their strides, and the strided layout map drops modes of extent 1, enumerates the elements in destination-stride order, visits every element of both layouts once, and is the identity between equal layouts. CPU only |
+| `contraction_mode_validation_test` | Contraction mode validation: `hiptensorCreateContraction` / `hiptensorCreateContractionTrinary` return `NOT_SUPPORTED` for a mode repeated within a tensor, a mode of extent above 1 carried by one tensor only, or a C (trinary: D) that does not carry the output's modes, and `INVALID_VALUE` for a mode with different extents in two tensors; they accept a C whose modes are reordered. With the Composable Kernel backend, a mode of extent 1 carried by A only or D only gets a plan, while `hiptensorCreatePlan` and `hiptensorEstimateWorkspaceSize` return `NOT_SUPPORTED` (leaving the plan handle unchanged) for a contraction step without an M or N mode or with more than 6 M modes; a complex contraction whose C is laid out differently from D gets a plan, as a real one does. Creating the plans of the accepted cases times the candidate kernels on tiny tensors, with the estimated workspace. The error messages name numeric modes (as in the bench configs) by their value |
 | `elementwise_mode_test` | Elementwise mode validation: subset and reordered input modes are accepted; a mode missing from the output or repeated within a tensor returns `NOT_SUPPORTED`; a shared mode with mismatched extents returns `INVALID_VALUE`; a permute or trinary op whose output data type differs from its input's returns `NOT_SUPPORTED` from `hiptensorCreatePlan`, leaving the plan handle unchanged. Launches no kernel |
 | `tensor_descriptor_test` | `hiptensorCreateTensorDescriptor` argument validation: a `NULL` `desc` returns `NOT_INITIALIZED`; `NULL` `lens` with modes or a non-positive extent returns `INVALID_VALUE`; a negative stride returns `NOT_SUPPORTED`; the output descriptor is untouched on error; packed, explicit, gapped, and zero strides and rank-0 tensors are accepted. No kernel launch |
 | `elementwise_plan_check_test` | `hiptensorCreatePlan` returns `NOT_SUPPORTED` (leaving the plan handle unchanged) for a permutation, binary, or trinary operation whose output rank has no elementwise kernel (rank 1 or 7), and creates plans for supported ranks; `hiptensorEstimateWorkspaceSize` agrees, refusing the problems the plan refuses. Creates a hipTensor handle and descriptors but launches no kernel |
@@ -181,7 +184,8 @@ Integration tests are device tests. They require a physical AMD GPU matching the
 | Contraction — trinary workspace | `trinary_contraction_workspace_test` | FP32 trinary contractions (with and without D, DEFAULT and ACTOR_CRITIC, with a unary operator on A) executed twice on a workspace filled with NaN before each call; the result must match a host reference bit for bit |
 | Contraction — kernel selection | `contraction_runnable_selection_test` | FP32 contractions and trinary contractions planned with DEFAULT and ACTOR_CRITIC where some kernels can't run the problem (or a trinary step); the selected kernel must run it and match a host loop bit for bit. Contractions (or a trinary step) whose output has no mode of A or no mode of B alone, with seven contracted modes, or (trinary) with a C of another type than B return `NOT_SUPPORTED` at plan creation |
 | Contraction — unary ops | `bilinear_contraction_with_unary_ops_test`, `scale_contraction_with_unary_ops_test` | Fused unary activation ops |
-| Contraction — padded strides | `contraction_padded_strides_test` | FP32 bilinear contraction whose tensors have padded (non-packed) strides spanning several MB, planned with `HIPTENSOR_ALGO_DEFAULT` and `HIPTENSOR_ALGO_DEFAULT_PATIENT` (which time every candidate kernel during plan creation) and checked against a host reference |
+| Contraction — padded strides | `contraction_padded_strides_test` | Contractions whose tensors have padded (non-packed) strides, checked against a host reference with the padding of the output left untouched: an FP32 bilinear contraction whose tensors span several MB, planned with `HIPTENSOR_ALGO_DEFAULT` and `HIPTENSOR_ALGO_DEFAULT_PATIENT` (which time every candidate kernel during plan creation); and CF32/CF64 bilinear and scale contractions (padded, non-unit-stride, row-major, and 1M-stride layouts, C laid out differently from D, and rank-4 tensors with two padded modes per mode group and modes in different orders) and CF32/CF64 trinary contractions with and without D (D laid out differently from E included), planned with `HIPTENSOR_ALGO_DEFAULT` and `HIPTENSOR_ALGO_ACTOR_CRITIC`. Complex cases skip only on `ARCH_MISMATCH` |
+| Contraction — any mode order | `contraction_bench` | Contractions whose problems pair `Lengths` and `Modes` entries, so mode counts and orders differ from one problem to the next: canonical, transposed-GEMM, interleaved and stride-1-conflict mode orders (TCCG index strings) in FP16 and BF16 (with a compute type of the same width, and with FP32), FP32, FP64 and CF32 bilinear, and FP32 and CF64 scale. The client the benchmark problems run on (quick and standard tiers) |
 | Contraction — layouts | `contraction_layout_test` | FP32 bilinear, scale (no C) and trinary contractions whose tensors use permuted mode orders (interleaved mode groups, reversed contracted modes), packed column-major, packed row-major, padded and default layouts, operands in different layouts, and an additive input (C, or D for trinary) laid out differently from the output or carrying its modes in another order; planned with `HIPTENSOR_ALGO_DEFAULT` and compared bit for bit, padding gaps included, with a loop reference independent of the library |
 | Plan cache | `plan_cache_test` | Cache write/read round-trip on device |
 | Plan cache — file and LRU | `plan_cache_lru_test` | Write/read of plan cache files, handle destruction after a write, LRU eviction when full (launches a permute kernel) |
@@ -196,7 +200,7 @@ Integration tests are device tests. They require a physical AMD GPU matching the
 | Plan cache — key collisions | `plan_cache_collision_test` | Permutations differing only in a unary operator, and elementwise binary problems differing only in operand ranks, each get their own cache line (launches small kernels) |
 | Backend selection | `backend_seam_test` | Backend selection, fallback and A/B comparison for every operation (launches kernels) |
 | Contraction mode | `contraction_mode_test` | CPU-side mode validation (host test) |
-| Contraction mode validation | `contraction_mode_validation_test` | Modes and extents refused when a contraction is created, and modes or layouts the contraction kernels cannot address refused when its plan is created (plan creation of the accepted cases times kernels) |
+| Contraction mode validation | `contraction_mode_validation_test` | Modes and extents refused when a contraction is created, and modes the contraction kernels cannot address refused when its plan is created (plan creation of the accepted cases times kernels) |
 | Elementwise — permute | `rank{2-6}_elementwise_permute_test` | FP16/BF16/FP32/FP64; FP16 and BF16 also with an FP32 scalar; ranks 2–6 |
 | Elementwise — binary op | `rank{2-6}_elementwise_binary_op_test` | FP16/BF16/FP32/FP64; FP16 and BF16 also with an FP32 scalar; ranks 2–6 |
 | Elementwise — trinary op | `rank{2-6}_elementwise_trinary_op_test` | FP16/BF16/FP32/FP64; FP16 and BF16 also with an FP32 scalar; ranks 2–6 |
@@ -225,6 +229,8 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 | `ffm-quick` | `emulation/quick` | Long | FFM simulator PR |
 | `ffm-full` | `emulation/full` | Long | FFM simulator nightly |
 | `bench` | `bench` | Very Long | Manual / nightly perf (own `bench/` subdir; excluded from bare `ctest`) |
+| `bench-quick` | `bench` | Medium | Regression subset of `bench` (about 240 cases) |
+| `bench-sweep` | `bench` (`sweep_*`) | Very Long | Size sweeps and grids for the performance curves and heatmaps (about 1,950 cases; not selected by the `bench` label) |
 
 > See [test_categories.yaml](test_categories.yaml) for the specific timeouts on each category.
 
@@ -232,7 +238,7 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 
 > **Parallel runs:** append `-j$(nproc)` to any tier command to run test binaries concurrently, e.g. `ctest -L '^standard$' -j$(nproc)`. The `bench` tier is the exception — run it serially so concurrent binaries do not contend for the GPU and skew timings.
 
-**Test shape scale:** The `quick` tier runs a minimal representative shape per rank (e.g., one small tensor shape). The `standard` tier adds more data-type coverage. `comprehensive` and `full` expand both type coverage and tensor shapes. Bench configs use larger, production-representative shapes (e.g., `[256,20,128,128]`) with 5 hot runs and 1 cold run for stable timing.
+**Test shape scale:** The `quick` tier runs a minimal representative shape per rank (e.g., one small tensor shape). The `standard` tier adds more data-type coverage. `comprehensive` and `full` expand both type coverage and tensor shapes. Bench configs use the published problem sets and size sweeps described under Performance and Benchmarking Testing, with 5 hot runs and 1 cold run for stable timing.
 
 **Test duration expectations:**
 - Individual `quick` test case: seconds.
@@ -254,13 +260,40 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 | Item | Detail |
 |---|---|
 | Stack layer | Expansion SDK |
-| Metrics measured | GFLOP/s per operation type; wall-clock time (hot-run average) |
-| How benchmarks are run | `ctest -V -O bench.log` from `<prefix>/bin/hiptensor/bench` (5 hot runs, 1 cold run per config, validation off via `-v OFF`; `-V` prints GFLOP/s output, `-O` saves it to a file); alternatively via `scripts/performance/Benchmark{Contraction,Permutation,Reduction}.sh` |
+| Metrics measured | TFLOP/s and GB/s per problem; mean, median, minimum, maximum and standard deviation of the per-call times (an event is recorded between consecutive calls, so each call is timed from the end of the previous one; at most 10000 calls are timed); plan creation time; the backend and kernel that serve the plan (the Composable Kernel backend selects elementwise and reduction kernels at the first execution and reports `selected at the first execution` for them); device bytes of the operands; problem class (`canonical`, `gemm-transposed`, `interleaved` or `stride1-conflict` for contractions; `identity`, `stride1-kept`, `reversed` or `general` for elementwise; `full`, `fastest-kept` or `fastest-reduced` for reductions). FLOPs and bytes of contractions are found from the modes, and complex contractions count 8 FLOPs per multiply-add. `--min_bench_ms` keeps the timed loop running until it reaches a minimum time. `--flush_batch_count <n>` or `--flush_memory_size <bytes>` make the loop cycle through copies of the operands so they are evicted from the caches between uses (as in rocblas-bench and hipblas-bench). The copies are capped to nine tenths of the free device memory, less the memory complex contractions allocate on each call; `OperandCopies` reports the copies used. With `HIPTENSOR_BENCH_FREQ` (or `HIPTENSOR_BENCH_FREQ_ALL`, per XCD), the engine and memory clocks sampled with AMD SMI during the timed calls are added in MHz, with the column names of rocblas-bench, hipblas-bench and hipblaslt-bench, so results can be scaled to the clocks they ran at (the first sample is taken 5 ms into the timed calls: shorter loops report 0) |
+| How benchmarks are run | `scripts/performance/hiptensor_bench.py run` (installed to `<prefix>/bin/hiptensor/bench/scripts`), which runs the bench CTest entries with validation off, writes one CSV per entry, keeps the contraction kernel selections in a plan cache file, sets the timing, flushing and clock options, and runs the GEMM baseline of the contractions; `hiptensor_plot.py` plots the results against the theoretical ceilings and compares two result sets (see `scripts/performance/README.md`). `ctest -V -O bench.log` from `<prefix>/bin/hiptensor/bench` also runs the entries (5 hot runs, 1 cold run per config, `-v OFF`), but writes no CSV, sets no `--min_bench_ms` (so `HIPTENSOR_BENCH_FREQ` mostly reports 0), and with no plan cache file the contraction configs, which select kernels with `HIPTENSOR_ALGO_DEFAULT`, time every candidate kernel on every run |
 | Baseline stored per architecture | Yes — baselines must not be aggregated across GFX targets |
 | Where results are stored | Log files written by the benchmark scripts; no centralized DB currently (known gap) |
 | Regression threshold | Not automated — manual review (known gap) |
 | Gating approach | Manual nightly review |
 | GPU profiling | Not currently integrated |
+
+**Problem set** (`test/{01_contraction,02_elementwise,03_reduction}/configs/bench/`, one config per suite, about 1,360 cases):
+
+| Suite | Configs | Problems |
+|---|---|---|
+| Canonical contractions | `canonical`, `canonical_fp64` | A GEMM size sweep across the caches, skinny shapes (mn ≫ k, k ≫ mn), 1 to 4 modes per M, N and K, odd extents; scale contractions (no C) for f32 and f16 |
+| GEMM-transposed contractions | `gemm_transposed`, `gemm_transposed_fp64` | Contractions that flatten to one GEMM with K stride-1 in A, in B or in both, or N stride-1 in D |
+| TCCG | `tccg`, `tccg_fp64` | The 48 contractions of the TCCG benchmark (CCSD(T), CCSD, AO-MO, TTM-like) |
+| Random contractions | `rand`, `rand_fp64` | 24 of the rand1000 contractions (tensornetwork.org), at evenly spaced ranks of arithmetic intensity |
+| CCSD(T) triples | `ccsdt`, `ccsdt_outer` | The 27 NWChem triples contractions, f64 and cf64: the 18 that contract a mode (d1, d2), and the 9 outer products (s1) |
+| Small extents | `small_extent` | Many modes of extent 2 to 12 per M, N and K, as in quantum chemistry |
+| Unary operators | `unary_ops` | Canonical and TCCG contractions with unary operators |
+| Permutations | `permute_rank<r>_<permutation>` | The 19 HPTT permutations (ranks 2 to 6), each at its 3 HPTT sizes |
+| Elementwise binary and trinary | `binary_rank{3,5}`, `trinary_rank{3,5}` | Identity, stride-1-kept, reversed and general output permutations, at a size larger than the L2 cache and one that fits in it |
+| Reductions | `reduction_rank{2,3,4,6}` | Of the fastest, slowest, middle or several modes, and of all modes, at two sizes; sums (and maxima at rank 3) |
+
+- Every contraction suite runs with the generic `contraction_bench` client, whose problems pair `Lengths` with explicit `Modes`, so tensor-benchmark runs the same problems on cuTENSOR (those cuTENSOR supports). Config comments give each problem's index string and source.
+- Types: f16, bf16 and f32 (canonical and TCCG also f16 and bf16 with f32 compute) in a config; f64, cf32 and cf64 in its `_fp64` config. Elementwise operations and reductions: f16, f16 with f32 compute, f32 and f64.
+- Sizes are capped per call: at most 140 GFLOP and 64 Mi elements in the largest tensor in the f16/bf16/f32 configs, and 16 GFLOP (real) and 32 Mi elements in the `_fp64` configs. A published problem over a cap has all its extents multiplied by the largest factor that fits, then stride-1 extents of 64 or more rounded down to a multiple of 16; this keeps its index structure and, nearly, its extent ratios. The 24 random contractions are those at evenly spaced ranks of arithmetic intensity (FLOPs per element moved) among the 1,000. Problems that fit in the caches need cache flushing (`hiptensor_bench.py --flush-mb`) to measure memory bandwidth; so do 16-bit elementwise operations and reductions on GPUs with a large memory-side cache.
+- A GPU skips the cases it does not support, so a run reports fewer: the contraction clients run f16 and bf16 with 16-bit compute only on RDNA GPUs, and RDNA GPUs run no f32, f64 or complex contractions. On gfx90a the full set reports about 1,150 results, in about 15 minutes with kernel selection and 2 more for a rerun of the contractions with the plan cache file.
+- `bench-quick` labels a regression subset (about 240 cases: the `canonical` and `gemm_transposed` contractions in f16, bf16 and f32, the `ccsdt` contractions in f64 and cf64, `permute_rank3_021`, `binary_rank3` and `reduction_rank2`). Run it with `ctest -L '^bench-quick$'` from `<prefix>/bin/hiptensor/bench`, or `hiptensor_bench.py run --label bench-quick`.
+- `bench-sweep` labels the size sweeps and grids (`sweep_*` configs, entries named `<binary> <config> bench-sweep`, about 1,950 cases), which the published suites have too few sizes for. They feed the performance curves and heatmaps of `hiptensor_plot.py`:
+  - `sweep_gemm` (f16 and bf16, with a 16-bit and an f32 compute type), `sweep_gemm_f32` (f32 and cf32) and `sweep_gemm_fp64` (f64 and cf64): M = N = K = s from 128 up to 16,384, 8,192 and 4,096, in about sqrt(2) steps. Each size is in five layouts: canonical with one and with two modes per M, N and K (`ab-ac-bc`, `abcd-abef-cdef`), gemm-transposed (`ab-ca-cb`), interleaved (`abc-dca-bd`) and stride1-conflict (`abc-bda-dc`).
+  - `sweep_gemm_grid` (f16, with f16 and f32 compute) and `sweep_gemm_grid_f32`: canonical `ab-ac-bc` over M = N from 256 to 16,384 (8,192 in f32) and K from 64, by powers of two.
+  - `sweep_permute_rank2_grid`, `sweep_binary_rank2_grid` and `sweep_reduction_rank2_grid`: a x b from 256 to 16,384 by powers of two, up to 2^26 elements. Identity and transposed output orders; sums of either mode.
+  - `sweep_permute_rank3`, `sweep_binary_rank3`, `sweep_trinary_rank3` and `sweep_reduction_rank3`: n x n x n for n from 32 to 512, with the identity, stride-1-kept, reversed and general output orders, and the fastest-reduced, fastest-kept and full reductions.
+  - Memory-bound sweeps run f16, f32 and f64. f64 and complex contractions are skipped on GPUs without them (for example gfx1250).
 
 **Gating:**
 
@@ -275,7 +308,7 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 
 - No per-architecture performance baseline stored in a queryable format (SQLite, dashboard, etc.).
 - No automated regression threshold enforced in CI.
-- Trinary contraction and unary-ops contraction variants are not in the bench tier: trinary contraction has bench configs (`test/01_contraction/configs/bench/trinary_*_test_params.yaml`) that are not registered in `_HIPTENSOR_BENCH_TESTS` (`test/CMakeLists.txt`), and unary-ops has no bench configs.
+- Trinary contraction is not in the bench tier: `contraction_bench` runs bilinear and scale contractions only.
 
 ---
 
@@ -305,6 +338,7 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 | `elementwise_op_test` | Trusted gate | CPU-only, reliable |
 | `util_test` | Trusted gate | CPU-only, reliable |
 | `hiptensor_options_test` | Trusted gate | CPU-only, reliable |
+| `check_error_test` | Trusted gate | CPU-only, reliable |
 | `elementwise_instance_selection_test` | Trusted gate | CPU-only, reliable |
 | `abi_exported_symbols` | Trusted gate | Host-only ABI allowlist check (Linux/ELF); no GPU |
 | `plan_lifetime_test` | Trusted gate | Device test (launches a permute kernel); runs on GPU runners |
@@ -373,7 +407,7 @@ hipTensor's test coverage surface is wide: 6 tensor ranks × multiple data types
 Beyond PR validation, nightly runs add:
 
 - `comprehensive` and `full` tier validation on all supported ASIC targets (gfx908, gfx90a, gfx942, gfx950, gfx11xx, gfx12xx).
-- Benchmark runs (`ctest` from `<prefix>/bin/hiptensor/bench`) with 5 hot runs and validation off (`-v OFF`); results retained for manual comparison. The `scripts/performance/Benchmark*.sh` scripts are an alternative for running benchmarks outside CTest.
+- Benchmark runs (`hiptensor_bench.py run` from `<prefix>/bin/hiptensor/bench/scripts`, or `ctest` from `<prefix>/bin/hiptensor/bench`) with validation off (`-v OFF`); results retained for manual comparison, and `hiptensor_plot.py compare` compares two result sets.
 - FFM simulator full suite (`ffm-full`) for pre-silicon targets.
 - Cross-component smoke: downstream consumers (e.g., libraries built on top of hipTensor) are validated separately by those components' nightly suites.
 
@@ -440,7 +474,7 @@ There is no client-side known-bug list (analogous to `known_bugs.yaml` in other 
 | Change to shared state (solution registries and `*Solution` classes, plan cache, autotune manager, plan objects) | Run `concurrency_test`; if the change adds a new execute path or operation, add a case to it |
 | Bug fix | A regression test (unit if CPU-side, integration config entry if GPU-side) that fails before the fix |
 | New data type or tensor rank | Config entries across all relevant validation tiers; empty config file for tiers where the test is already covered. Also add entries to `emulation/quick` **and** `emulation/full` (the FFM tiers do not nest, so `ffm-full` does not inherit `ffm-quick`), to `bench`, and a case in the op's host CPU-reference test (e.g. `elementwise_cpu_test`) where one exists |
-| Performance-sensitive change | Run `ctest -V -O bench.log` from `<prefix>/bin/hiptensor/bench` before and after; include the comparison in the PR description. The `scripts/performance/Benchmark*.sh` scripts are an alternative. |
+| Performance-sensitive change | Run `hiptensor_bench.py run` from `<prefix>/bin/hiptensor/bench/scripts` before and after, into two output directories, and include the `hiptensor_plot.py compare` result in the PR description. |
 | New GPU architecture | Validate on that target; update the Supported Configurations table |
 
 ---
@@ -455,11 +489,10 @@ There is no client-side known-bug list (analogous to `known_bugs.yaml` in other 
 | Kernel selection (ActorCritic/DefaultPatient) has no unit test — requires a live device | Medium | Medium | Covered by integration tests; slow feedback |
 | Code coverage not measured in CI | Medium | Medium | None |
 | `interface_test` commented out and not built | Low | Medium | None |
-| Trinary and unary-ops contraction variants are not in the bench tier (trinary configs exist but are unregistered; unary-ops has none) | Low | Low | Not performance-gated |
+| Trinary contraction is not in the bench tier | Low | Low | Not performance-gated |
 | `clang-format` and static analysis not enforced in CI | Low | Low | Manual enforcement in code review |
 | No sanitizer (ASAN/TSAN) gate in CI | Low | High if hit | None; ASAN can be built manually |
 | Thread-safety coverage is one FP32 problem per operation at four threads; no TSAN run of the host code | Low | High if hit | `concurrency_test` catches races that crash or corrupt a result |
-| Permute `bench` configs exceed device memory on smaller GPUs: the binary aborts with a HIP out-of-memory error partway through (gfx908 and gfx1100 already in the FP32 entries; gfx90a in the FP64 entries at ranks 2 and 4, which are listed last so the other types complete) | Low | Medium | Bench results on those targets are incomplete; run bench on MI300-class GPUs |
 | `test/02_elementwise/configs/code_coverage/` is unused (elementwise coverage reads `emulation/quick`) | Low | Low | Documented in the Coverage section |
 
 ---

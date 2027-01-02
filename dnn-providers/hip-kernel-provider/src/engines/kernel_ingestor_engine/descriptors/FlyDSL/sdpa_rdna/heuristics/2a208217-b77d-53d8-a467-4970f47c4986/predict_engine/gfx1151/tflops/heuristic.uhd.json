@@ -1045,9 +1045,29 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/34ec0a135fa4871016d2a80d2d5b175bede7b634fedcb9c668ddeff938e8f0db",
+    "selector_revision": "generic-untuned-v1/72fba0bd4ab6722e7bec13e2957f9a4919be93e4dc297fab67120eaa73b15769",
     "codegen_revision": "generic-codegen-v1/0660bb3843a0de5eee22719ac263d00b24e7700dc48b12f0d4298d63d61f954e",
-    "feature_semantics_revision": 2
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/34ec0a135fa4871016d2a80d2d5b175bede7b634fedcb9c668ddeff938e8f0db",
+        "to": "generic-untuned-v1/72fba0bd4ab6722e7bec13e2957f9a4919be93e4dc297fab67120eaa73b15769",
+        "proof": "forced",
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "kernel code object changed",
+            "rule": null,
+            "count": 352
+          }
+        ],
+        "reason": "ALMIOPEN-3836 correctness fix: per-lane causal lazy rescale (0 VGPR spill regressions, same catalog/knobs/dispatch; rebased on #18170 retrained L1 heuristics; kernel timing delta unmeasured).",
+        "unproven": [
+          "352 change(s) in 1 group(s) are not covered by a rule of this tool"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {
