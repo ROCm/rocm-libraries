@@ -162,6 +162,9 @@ namespace
         if(format != static_cast<int>(F::NoSwizzle)
            && format != static_cast<int>(F::InMemorySwizzle))
             return std::nullopt;
+        if(block == 128)
+            return scaleType == rocisa::DataType::E8 ? std::optional{S::Block_128_UE8M0}
+                                                     : std::nullopt;
         bool const b32 = block == 32;
         if(block != 32 && block != 16)
             return std::nullopt;
