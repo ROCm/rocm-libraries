@@ -518,6 +518,155 @@ TEST_F(data_set_test, continuous_chunk)
     }
 }
 
+// Two data sets colocate their common elements iff each element of their logical
+// intersection has the same in-buffer position (offset included) in both, in every plane.
+TEST_F(data_set_test, colocated_common_elements)
+{
+    // element-by-element reference
+    const auto brute_force = [](const data_set_t& a, const data_set_t& b) {
+        const auto          rank  = a.get_full_rank();
+        const auto          a_lo  = a.lower();
+        const auto          b_lo  = b.lower();
+        const auto          a_hi  = a.upper();
+        const auto          b_hi  = b.upper();
+        const auto          a_str = a.strides_and_distances();
+        const auto          b_str = b.strides_and_distances();
+        const auto          a_off = a.get_offsets();
+        const auto          b_off = b.get_offsets();
+        std::vector<size_t> lo(rank), hi(rank);
+        for(size_t d = 0; d < rank; d++)
+        {
+            lo[d] = std::max(a_lo[d], b_lo[d]);
+            hi[d] = std::min(a_hi[d], b_hi[d]);
+            if(lo[d] >= hi[d])
+                return true;
+        }
+        size_t count = 1;
+        for(size_t d = 0; d < rank; d++)
+            count *= hi[d] - lo[d];
+        for(size_t n = 0; n < count; n++)
+        {
+            // n-th common element, axis 0 varying fastest
+            size_t a_pos = 0;
+            size_t b_pos = 0;
+            for(size_t d = 0, rem = n; d < rank; d++)
+            {
+                const auto idx = lo[d] + rem % (hi[d] - lo[d]);
+                rem /= hi[d] - lo[d];
+                a_pos += a_str[d] * (idx - a_lo[d]);
+                b_pos += b_str[d] * (idx - b_lo[d]);
+            }
+            for(size_t p = 0; p < a.num_planes(); p++)
+            {
+                if(a_off[p] + a_pos != b_off[p] + b_pos)
+                    return false;
+            }
+        }
+        return true;
+    };
+
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        // two random sub-ranges (possibly empty or disjoint) of a random full-range data set,
+        // whose offsets are the in-buffer positions of their lower corners in that data set:
+        // their common elements coincide unless the second one is perturbed below
+        const auto            full       = random_full_range();
+        const auto            rank       = full.get_full_rank();
+        const auto            batch_rank = full.get_batch_rank();
+        const auto            upper      = full.upper();
+        const auto            array_type = random_set_array_type();
+        const auto            precision  = random_precision();
+        const auto            base       = random_offsets(array_type);
+        const size_t          planes     = array_type_is_planar(array_type) ? 2 : 1;
+        std::vector<size_t>   lo[2], hi[2], strides[2];
+        std::array<size_t, 2> offsets[2];
+        for(size_t k = 0; k < 2; k++)
+        {
+            lo[k].resize(rank);
+            hi[k].resize(rank);
+            strides[k]    = full.strides_and_distances();
+            size_t corner = 0;
+            for(size_t d = 0; d < rank; d++)
+            {
+                lo[k][d] = uniform(0, upper[d]);
+                hi[k][d] = uniform(lo[k][d], upper[d]);
+                corner += strides[k][d] * lo[k][d];
+            }
+            offsets[k] = {0, 0};
+            for(size_t p = 0; p < planes; p++)
+                offsets[k][p] = base[p] + corner;
+        }
+        // perturbation of the second sub-range: 0 = none, 1 = one of its in-buffer strides
+        // increased, 2 = one plane's offset increased, 3 = all strides and offsets random
+        // (cases 1-3 may still colocate, e.g., if the intersection is empty or the restrided
+        // axis spans a single common index; the brute force decides)
+        const auto perturbation = uniform(0, 3);
+        if(perturbation == 1)
+            strides[1][uniform(0, rank - 1)] += uniform(1, 3);
+        else if(perturbation == 2)
+            offsets[1][uniform(0, planes - 1)] += uniform(1, 3);
+        else if(perturbation == 3)
+        {
+            strides[1] = random_vec(rank, 1, 100);
+            offsets[1] = random_offsets(array_type);
+        }
+        const auto a = with_type(
+            data_set_t(lo[0], hi[0], strides[0], batch_rank), array_type, precision, offsets[0]);
+        const auto b = with_type(
+            data_set_t(lo[1], hi[1], strides[1], batch_rank), array_type, precision, offsets[1]);
+        SCOPED_TRACE("a " + a.str() + " / b " + b.str());
+
+        const bool expected = brute_force(a, b);
+        if(perturbation == 0)
+            EXPECT_TRUE(expected);
+        EXPECT_EQ(a.colocates_common_elements_with(b), expected);
+        EXPECT_EQ(b.colocates_common_elements_with(a), expected);
+    }
+
+    // two rows of 8 elements and the first half of each row: colocated with the rows'
+    // distance, not when packed (the second half-row moves)
+    const auto ci     = rocfft_array_type_complex_interleaved;
+    const auto cp     = rocfft_array_type_complex_planar;
+    const auto sp     = rocfft_precision_single;
+    const auto rows   = with_type(data_set_t({0, 0}, {8, 2}, {1, 8}), ci, sp);
+    const auto halves = with_type(data_set_t({0, 0}, {4, 2}, {1, 8}), ci, sp);
+    const auto packed = with_type(data_set_t({0, 0}, {4, 2}, {1, 4}), ci, sp);
+    EXPECT_TRUE(halves.colocates_common_elements_with(rows));
+    EXPECT_FALSE(packed.colocates_common_elements_with(rows));
+    // the distance is irrelevant with a single common row
+    const auto first_half = with_type(data_set_t({0, 0}, {4, 1}, {1, 4}), ci, sp);
+    EXPECT_TRUE(first_half.colocates_common_elements_with(rows));
+    // the second row alone is colocated iff offset by the rows' distance
+    const auto second_row = data_set_t({0, 1}, {8, 2}, {1, 8});
+    EXPECT_FALSE(with_type(second_row, ci, sp).colocates_common_elements_with(rows));
+    EXPECT_TRUE(with_type(second_row, ci, sp, {8, 0}).colocates_common_elements_with(rows));
+    // no common element
+    const auto next_rows = with_type(data_set_t({0, 2}, {8, 4}, {1, 4}), ci, sp);
+    EXPECT_TRUE(next_rows.colocates_common_elements_with(rows));
+    // planar data: both planes' offsets must match
+    const auto planar = with_type(rows, cp, sp, {0, 16});
+    EXPECT_TRUE(with_type(rows, cp, sp, {0, 16}).colocates_common_elements_with(planar));
+    EXPECT_FALSE(with_type(rows, cp, sp, {0, 17}).colocates_common_elements_with(planar));
+    EXPECT_FALSE(with_type(rows, cp, sp, {1, 16}).colocates_common_elements_with(planar));
+
+    // unset array type
+    const auto untyped = data_set_t::full_range({8, 8}, {1, 8}, 1, 64);
+    EXPECT_THROW(untyped.colocates_common_elements_with(untyped), std::logic_error);
+    // different array types or precisions
+    EXPECT_THROW(rows.colocates_common_elements_with(planar), std::invalid_argument);
+    EXPECT_THROW(rows.colocates_common_elements_with(with_type(rows, ci, rocfft_precision_double)),
+                 std::invalid_argument);
+    // different numbers of length and batch axes
+    const auto one_batch   = with_type(data_set_t({0, 0, 0}, {4, 8, 3}, {1, 4, 32}, 1), ci, sp);
+    const auto two_batches = with_type(data_set_t({0, 0, 0}, {4, 8, 3}, {1, 4, 32}, 2), ci, sp);
+    EXPECT_THROW(one_batch.colocates_common_elements_with(two_batches), std::invalid_argument);
+    // different embeddings
+    const auto full_3d = with_type(data_set_test_access::default_full_range({4, 8, 2}, 3), ci, sp);
+    EXPECT_THROW(full_3d.get_data_set_for_len_axes({0}).colocates_common_elements_with(
+                     full_3d.get_data_set_for_len_axes({1})),
+                 std::invalid_argument);
+}
+
 TEST_F(data_set_test, same_logical_range)
 {
     for(size_t i = 0; i < num_random_cases; i++)

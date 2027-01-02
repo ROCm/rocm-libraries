@@ -456,20 +456,52 @@ The workflow for using fields is as follows:
    for either of them. The input and output fields are not required to have
    the same number of bricks.
 
+   For in-place real transforms, a brick in the real domain that spans the
+   entire innermost length dimension must have a unit stride and padding along
+   that dimension, and a brick in the Hermitian domain that spans all the
+   length dimensions must have a unit stride along the innermost one, as for
+   single-device in-place transforms (see :doc:`Real data <./real-data>`).
+
+   The data buffer associated with a brick must also be large enough for the
+   data on the other side of the transforms along the length dimensions that
+   the brick spans entirely. For a brick in the real domain that spans the
+   entire innermost length dimension, this includes the padding of its last
+   row, which receives Hermitian data too.
+
+   A brick that spans all the length dimensions holds complete transforms,
+   which can be computed in the data buffer associated with it without moving
+   any data. For in-place transforms, the data that such a brick has in common
+   with the other brick associated with that data buffer must not have to move
+   within it: the other brick must place each element they have in common
+   where a single-device in-place transform of the brick spanning all the
+   length dimensions reads or writes it. This requirement does not apply if
+   the two bricks have no common element (no common batch index, for example).
+
    If a field is set for only the input or only the output of an in-place
-   transform, the single buffer of the other side is the buffer passed for
-   the first brick of that field. In that case:
+   transform, the side without a field counts as a single brick that spans
+   all of its data and is associated with the same data buffer as the first
+   brick of that field. The requirements above apply to it. In particular:
 
    * The first brick of the field must reside on the device that is current
      when the plan is created.
-   * The buffer passed for that brick must be large enough for the entire
+   * The buffer associated with that brick must be large enough for the entire
      data of the side without a field, and not only for the brick itself.
+   * Unless it is empty, the first brick of the field must hold its elements
+     where a single-device in-place transform of the side without a field
+     reads or writes them: it must start at the first element of the field's
+     data and, along any dimension in which it has more than one element, use
+     the stride of that transform's data on the field's side.
+
+   :cpp:func:`rocfft_plan_create` fails if the requirements above on devices,
+   strides, padding, and the placement of common elements are not met. The
+   requirements on buffer sizes cannot be checked, because rocFFT is never
+   given the sizes of the buffers: if they are not met, the results are
+   undefined.
 
    .. note::
 
-      In future releases, additional requirements might apply to the layouts
-      of bricks for in-place transforms that use fields, for example to the
-      layouts of the input and output bricks that share a buffer.
+      In future releases, additional requirements might apply to in-place
+      transforms that use fields.
 
 #. Deallocate the field by calling :cpp:func:`rocfft_field_destroy`.
 
