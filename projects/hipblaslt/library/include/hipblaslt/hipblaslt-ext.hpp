@@ -815,7 +815,8 @@ namespace hipblaslt_ext
         *  @param[in]
         *  batch_count                      The batch count.
         *  @param[in]
-        *  lda,ldb,ldc,ldd                  The leading dimensions of the matrix.
+        *  lda,ldb,ldc,ldd                  The leading dimensions of the matrix. See
+        * ``HIPBLASLT_MATRIX_LAYOUT_LD`` for the accepted values.
         *  @param[in]
         *  strideA,strideB,strideC,strideD  The batch stride of the matrix.
         *  @param[in]
@@ -1034,7 +1035,8 @@ namespace hipblaslt_ext
         *  @param[in]
         *  batch_count                      The batch count vector.
         *  @param[in]
-        *  lda,ldb,ldc,ldd                  The leading dimensions vector of the matrix.
+        *  lda,ldb,ldc,ldd                  The leading dimensions vector of the matrix. See
+        * ``HIPBLASLT_MATRIX_LAYOUT_LD`` for the accepted values.
         *  @param[in]
         *  strideA,strideB,strideC,strideD  The batch stride vector of the matrix.
         *  @param[in]

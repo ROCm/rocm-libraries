@@ -19,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace
@@ -54,6 +55,29 @@ namespace
         *reinterpret_cast<int*>(algo.data) = kUnknownIndex;
         return algo;
     }
+
+    struct LayoutDims
+    {
+        uint64_t rows, cols;
+        int64_t  ld;
+    };
+
+    // Runs: the matmul succeeds and the heuristic finds an algorithm. Accepted: validation lets
+    // it through, whether or not the library has a kernel for it. Refused: INVALID_VALUE.
+    enum class Want
+    {
+        Runs,
+        Accepted,
+        Refused
+    };
+
+    struct LayoutCase
+    {
+        const char*        name;
+        Want               want;
+        hipblasOperation_t opA;
+        LayoutDims         a, b, c, d;
+    };
 
     // One FP16 NN problem. Tests that launch a kernel fill the buffers it reads.
     class AlgoErrors : public ::testing::Test
@@ -109,6 +133,189 @@ namespace
         }
 
         void checkFp8FnuzRejection(bool forceRocRoller);
+
+        // Each case goes through hipblasLtMatmul (null algo), the heuristic and the layout-based
+        // Gemm and GroupedGemm setProblem, with the fixture's kSize x kSize buffers. A case whose
+        // layouts form a GEMM also goes through the setProblem overloads that take sizes and
+        // leading dimensions; the others cannot be expressed there.
+        void checkLayouts(const std::vector<LayoutCase>& cases)
+        {
+            constexpr size_t kWorkspace = size_t(32) << 20;
+            void*            workspace  = nullptr;
+            ASSERT_EQ(hipMalloc(&workspace, kWorkspace), hipSuccess);
+            auto freeBuffer = [](void* p) { static_cast<void>(hipFree(p)); };
+            const std::unique_ptr<void, decltype(freeBuffer)> workspaceOwner(workspace, freeBuffer);
+            ASSERT_EQ(
+                hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                      HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                      &kWorkspace,
+                                                      sizeof(kWorkspace)),
+                HIPBLAS_STATUS_SUCCESS);
+
+            auto make = [](const LayoutDims& dims) {
+                hipblasLtMatrixLayout_t l = nullptr;
+                EXPECT_EQ(hipblasLtMatrixLayoutCreate(&l, kType, dims.rows, dims.cols, dims.ld),
+                          HIPBLAS_STATUS_SUCCESS);
+                return LayoutPtr(l, &hipblasLtMatrixLayoutDestroy);
+            };
+            using DescPtr     = std::unique_ptr<hipblasLtMatmulDescOpaque_t,
+                                            decltype(&hipblasLtMatmulDescDestroy)>;
+            auto expectStatus = [](Want want, hipblasStatus_t status, const char* what) {
+                if(want == Want::Runs)
+                    EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS) << what;
+                else if(want == Want::Accepted)
+                    EXPECT_NE(status, HIPBLAS_STATUS_INVALID_VALUE) << what;
+                else
+                    EXPECT_EQ(status, HIPBLAS_STATUS_INVALID_VALUE) << what;
+            };
+
+            for(const LayoutCase& call : cases)
+            {
+                SCOPED_TRACE(call.name);
+                hipblasLtMatmulDesc_t opDesc = nullptr;
+                ASSERT_EQ(hipblasLtMatmulDescCreate(&opDesc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                          HIPBLAS_STATUS_SUCCESS);
+                const DescPtr descOwner(opDesc, &hipblasLtMatmulDescDestroy);
+                const int32_t opA = call.opA;
+                ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                              opDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+                          HIPBLAS_STATUS_SUCCESS);
+                const LayoutPtr la = make(call.a), lb = make(call.b), lc = make(call.c),
+                                ld = make(call.d);
+
+                expectStatus(call.want,
+                             hipblasLtMatmul(handle,
+                                             opDesc,
+                                             &alpha,
+                                             a,
+                                             la.get(),
+                                             b,
+                                             lb.get(),
+                                             &beta,
+                                             c,
+                                             lc.get(),
+                                             d,
+                                             ld.get(),
+                                             nullptr,
+                                             workspace,
+                                             kWorkspace,
+                                             nullptr),
+                             "hipblasLtMatmul");
+                EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+                hipblasLtMatmulHeuristicResult_t result{};
+                int                              returned = -1;
+                EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(handle,
+                                                          opDesc,
+                                                          la.get(),
+                                                          lb.get(),
+                                                          lc.get(),
+                                                          ld.get(),
+                                                          pref,
+                                                          1,
+                                                          &result,
+                                                          &returned),
+                          HIPBLAS_STATUS_SUCCESS);
+                if(call.want == Want::Runs)
+                    EXPECT_GT(returned, 0) << "heuristic";
+                else if(call.want == Want::Refused)
+                    EXPECT_EQ(returned, 0) << "heuristic";
+
+                hipblaslt_ext::Gemm gemm(handle,
+                                         call.opA,
+                                         HIPBLAS_OP_N,
+                                         kType,
+                                         kType,
+                                         kType,
+                                         kType,
+                                         HIPBLAS_COMPUTE_32F);
+                expectStatus(
+                    call.want,
+                    gemm.setProblem(
+                        opDesc, &alpha, a, la.get(), b, lb.get(), &beta, c, lc.get(), d, ld.get()),
+                    "Gemm::setProblem from layouts");
+
+                // The case is the second of two problems; the first is valid.
+                hipblaslt_ext::GroupedGemm         grouped(handle,
+                                                   call.opA,
+                                                   HIPBLAS_OP_N,
+                                                   kType,
+                                                   kType,
+                                                   kType,
+                                                   kType,
+                                                   HIPBLAS_COMPUTE_32F);
+                std::vector<hipblasLtMatmulDesc_t> descs(2, opDesc);
+                std::vector<void*> alphas(2, &alpha), betas(2, &beta), as(2, a), bs(2, b), cs(2, c),
+                    ds(2, d);
+                std::vector<hipblasLtMatrixLayout_t> las{layout, la.get()}, lbs{layout, lb.get()},
+                    lcs{layout, lc.get()}, lds{layout, ld.get()};
+                expectStatus(
+                    call.want,
+                    grouped.setProblem(descs, alphas, as, las, bs, lbs, betas, cs, lcs, ds, lds),
+                    "GroupedGemm::setProblem from layouts");
+
+                const bool    transA = call.opA != HIPBLAS_OP_N;
+                const int64_t m = call.d.rows, n = call.d.cols;
+                const int64_t k = transA ? call.a.rows : call.a.cols;
+                if((transA ? call.a.cols : call.a.rows) != call.d.rows || call.b.rows != uint64_t(k)
+                   || call.b.cols != call.d.cols || call.c.rows != call.d.rows
+                   || call.c.cols != call.d.cols)
+                    continue;
+                hipblaslt_ext::GemmProblemType type = gemm.getProblemTypes();
+                hipblaslt_ext::GemmEpilogue    epilogue;
+                hipblaslt_ext::GemmInputs      in = inputs();
+                expectStatus(call.want,
+                             gemm.setProblem(m,
+                                             n,
+                                             k,
+                                             1,
+                                             call.a.ld,
+                                             call.b.ld,
+                                             call.c.ld,
+                                             call.d.ld,
+                                             0,
+                                             0,
+                                             0,
+                                             0,
+                                             epilogue,
+                                             in,
+                                             type),
+                             "Gemm::setProblem from sizes");
+
+                hipblaslt_ext::GroupedGemm     groupedSizes(handle,
+                                                        call.opA,
+                                                        HIPBLAS_OP_N,
+                                                        kType,
+                                                        kType,
+                                                        kType,
+                                                        kType,
+                                                        HIPBLAS_COMPUTE_32F);
+                hipblaslt_ext::GemmProblemType groupedType = groupedSizes.getProblemTypes()[0];
+                std::vector<int64_t>           ms{kSize, m}, ns{kSize, n}, ks{kSize, k};
+                std::vector<int64_t>           batches(2, 1), strides(2, 0);
+                std::vector<int64_t>           ldas{kSize, call.a.ld}, ldbs{kSize, call.b.ld};
+                std::vector<int64_t>           ldcs{kSize, call.c.ld}, ldds{kSize, call.d.ld};
+                std::vector<hipblaslt_ext::GemmEpilogue> epilogues(2);
+                std::vector<hipblaslt_ext::GemmInputs>   ins(2, inputs());
+                expectStatus(call.want,
+                             groupedSizes.setProblem(ms,
+                                                     ns,
+                                                     ks,
+                                                     batches,
+                                                     ldas,
+                                                     ldbs,
+                                                     ldcs,
+                                                     ldds,
+                                                     strides,
+                                                     strides,
+                                                     strides,
+                                                     strides,
+                                                     epilogues,
+                                                     ins,
+                                                     groupedType),
+                             "GroupedGemm::setProblem from sizes");
+            }
+        }
 
         hipblasStatus_t matmulWithUnknownIndex()
         {
@@ -574,6 +781,118 @@ namespace
                                       nullptr),
                       call.expected)
                 << "M = 0, " << call.name;
+    }
+
+    // M and N come from D and K from op(A), so a B, C or op(A) that disagrees with them would
+    // run with the wrong shape and read past a matrix or compute a different problem, with a
+    // success status. Each refused case breaks one rule, and every operand it reads or writes
+    // fits in a kSize x kSize buffer, so a library without the checks runs these without a
+    // fault.
+    TEST_F(AlgoErrors, smoke_MatmulRefusesInconsistentLayouts)
+    {
+        // M = N = s and K = h. With opA = T, A is stored K x M.
+        constexpr uint64_t s = kSize, h = kSize / 2, q = kSize / 4;
+        constexpr auto     N = HIPBLAS_OP_N, T = HIPBLAS_OP_T;
+        constexpr auto     ok = Want::Runs, refused = Want::Refused;
+        checkLayouts({
+            {"control NN", ok, N, {s, h, s}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"control TN", ok, T, {h, s, h}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"rows of B differ from K", refused, N, {s, h, s}, {q, s, h}, {s, s, s}, {s, s, s}},
+            {"cols of B differ from N", refused, N, {s, h, s}, {h, h, h}, {s, s, s}, {s, s, s}},
+            {"rows of A differ from M", refused, N, {h, h, s}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"TN, cols of A differ from M", refused, T, {h, h, h}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"TN, rows of B differ from K", refused, T, {s, s, s}, {h, s, s}, {s, s, s}, {s, s, s}},
+            {"rows of C differ from M", refused, N, {s, h, s}, {h, s, h}, {h, s, s}, {s, s, s}},
+            {"cols of C differ from N", refused, N, {s, h, s}, {h, s, h}, {s, h, s}, {s, s, s}},
+        });
+    }
+
+    // A column-major leading dimension below the rows overlaps the columns of the matrix, so the
+    // kernel would read or write the wrong elements with a success status. A leading dimension
+    // of 0 on A, B or C reads every column from the same storage (a broadcast), and a matrix with
+    // one column does not use its leading dimension, so those are accepted. Every operand fits
+    // in a kSize x kSize buffer, so a library without the check runs these without a fault.
+    TEST_F(AlgoErrors, smoke_MatmulRefusesOverlappingLeadingDimensions)
+    {
+        // M = N = s and K = h. With opA = T, A is stored K x M.
+        constexpr uint64_t s = kSize, h = kSize / 2, q = kSize / 4;
+        constexpr auto     N = HIPBLAS_OP_N, T = HIPBLAS_OP_T;
+        constexpr auto     ok = Want::Runs, accepted = Want::Accepted, refused = Want::Refused;
+        checkLayouts({
+            {"control NN", ok, N, {s, h, s}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"lda 0", accepted, N, {s, h, 0}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"ldb 0", accepted, N, {s, h, s}, {h, s, 0}, {s, s, s}, {s, s, s}},
+            {"ldc 0", accepted, N, {s, h, s}, {h, s, h}, {s, s, 0}, {s, s, s}},
+            {"one column, ldb below rows", accepted, N, {s, h, s}, {h, 1, 1}, {s, 1, s}, {s, 1, s}},
+            {"lda 1", refused, N, {s, h, 1}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"lda one below rows", refused, N, {s, h, s - 1}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"TN, lda below rows", refused, T, {h, s, q}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"ldb below rows", refused, N, {s, h, s}, {h, s, q}, {s, s, s}, {s, s, s}},
+            {"ldc below rows", refused, N, {s, h, s}, {h, s, h}, {s, s, h}, {s, s, s}},
+            {"ldd 0", refused, N, {s, h, s}, {h, s, h}, {s, s, s}, {s, s, 0}},
+            {"ldd below rows", refused, N, {s, h, s}, {h, s, h}, {s, s, s}, {s, s, h}},
+        });
+    }
+
+    // Every TRANSA or TRANSB value other than HIPBLAS_OP_N ran as HIPBLAS_OP_T with a success
+    // status. The descriptor refuses a value that is not a hipblasOperation_t and keeps the one it
+    // had; HIPBLASLT_OPERATION_INVALID is still accepted there, and refused by the matmul. The
+    // extension API takes the operations directly, so its problem creation refuses them too.
+    TEST_F(AlgoErrors, smoke_TransposeMustBeAHipblasOperation)
+    {
+        using DescPtr
+            = std::unique_ptr<hipblasLtMatmulDescOpaque_t, decltype(&hipblasLtMatmulDescDestroy)>;
+        const int32_t unknown[] = {999, -1, 0x7fffffff, 7, HIPBLAS_OP_N - 1, HIPBLAS_OP_C + 1};
+        const int32_t known[]
+            = {HIPBLAS_OP_N, HIPBLAS_OP_T, HIPBLAS_OP_C, HIPBLASLT_OPERATION_INVALID};
+        for(const auto attr : {HIPBLASLT_MATMUL_DESC_TRANSA, HIPBLASLT_MATMUL_DESC_TRANSB})
+        {
+            SCOPED_TRACE(attr == HIPBLASLT_MATMUL_DESC_TRANSA ? "TRANSA" : "TRANSB");
+            hipblasLtMatmulDesc_t opDesc = nullptr;
+            ASSERT_EQ(hipblasLtMatmulDescCreate(&opDesc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            const DescPtr descOwner(opDesc, &hipblasLtMatmulDescDestroy);
+            for(const int32_t value : unknown)
+            {
+                EXPECT_EQ(hipblasLtMatmulDescSetAttribute(opDesc, attr, &value, sizeof(value)),
+                          HIPBLAS_STATUS_INVALID_VALUE)
+                    << value;
+                int32_t kept    = -1;
+                size_t  written = 0;
+                EXPECT_EQ(
+                    hipblasLtMatmulDescGetAttribute(opDesc, attr, &kept, sizeof(kept), &written),
+                    HIPBLAS_STATUS_SUCCESS);
+                EXPECT_EQ(kept, HIPBLAS_OP_N) << value;
+            }
+            for(const int32_t value : known)
+                EXPECT_EQ(hipblasLtMatmulDescSetAttribute(opDesc, attr, &value, sizeof(value)),
+                          HIPBLAS_STATUS_SUCCESS)
+                    << value;
+        }
+
+        const auto bad = static_cast<hipblasOperation_t>(999);
+        for(const auto& ops : {std::make_pair(HIPBLAS_OP_N, HIPBLAS_OP_N),
+                               std::make_pair(bad, HIPBLAS_OP_N),
+                               std::make_pair(HIPBLAS_OP_N, bad)})
+        {
+            hipblaslt_ext::Gemm gemm(
+                handle, ops.first, ops.second, kType, kType, kType, kType, HIPBLAS_COMPUTE_32F);
+            hipblaslt_ext::GemmEpilogue epilogue;
+            hipblaslt_ext::GemmInputs   in       = inputs();
+            const auto                  expected = ops.first == bad || ops.second == bad
+                                                       ? HIPBLAS_STATUS_INVALID_VALUE
+                                                       : HIPBLAS_STATUS_SUCCESS;
+            EXPECT_EQ(gemm.setProblem(kSize, kSize, kSize, 1, epilogue, in), expected)
+                << "Gemm::setProblem, opA " << ops.first << ", opB " << ops.second;
+
+            hipblaslt_ext::GroupedGemm grouped(
+                handle, ops.first, ops.second, kType, kType, kType, kType, HIPBLAS_COMPUTE_32F);
+            std::vector<int64_t>                     size(2, kSize), batch(2, 1);
+            std::vector<hipblaslt_ext::GemmEpilogue> epilogues(2);
+            std::vector<hipblaslt_ext::GemmInputs>   ins(2, inputs());
+            EXPECT_EQ(grouped.setProblem(size, size, size, batch, epilogues, ins), expected)
+                << "GroupedGemm::setProblem, opA " << ops.first << ", opB " << ops.second;
+        }
     }
 
     // Before the fix the search ran on these anyway: minutes on gfx942, SIGFPE on gfx950.

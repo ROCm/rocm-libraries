@@ -687,15 +687,11 @@ rocblaslt_status
         int     num_batches_a  = matA[i]->batch_count;
 
         // matrix B
-        // int64_t num_rows_b = matB[i]->m;
-        // int64_t num_cols_b = matB[i]->n;
         int64_t ldb            = matB[i]->ld;
         int64_t batch_stride_b = matB[i]->batch_stride;
         int     num_batches_b  = matB[i]->batch_count;
 
         // matrix C
-        // int64_t num_rows_c = matC[i]->m;
-        // int64_t num_cols_c = matC[i]->n;
         int64_t ldc            = matC[i]->ld;
         int64_t batch_stride_c = matC[i]->batch_stride;
         int     num_batches_c  = matC[i]->batch_count;
@@ -745,6 +741,27 @@ rocblaslt_status
                                             0,
                                             matmul_descr[i]->pointermode,
                                             matmul_descr[i]->scale_type);
+        // Bypasses rocblaslt_matmul_valid_args; apply the shape and leading dimension checks here.
+        if(validArgs == rocblaslt_status_continue || validArgs == rocblaslt_status_success)
+        {
+            auto layoutStatus = validateMatmulShapes(opA, opB, m, n, k, matA[i], matB[i], matC[i]);
+            if(layoutStatus == rocblaslt_status_continue)
+                layoutStatus = validateLeadingDimensions(opA,
+                                                         opB,
+                                                         m,
+                                                         n,
+                                                         k,
+                                                         lda,
+                                                         ldb,
+                                                         ldc,
+                                                         ldd,
+                                                         matA[i]->order,
+                                                         matB[i]->order,
+                                                         matC[i]->order,
+                                                         matD[i]->order);
+            if(layoutStatus != rocblaslt_status_continue)
+                return layoutStatus;
+        }
         if(validArgs == rocblaslt_status_success)
             continue;
 
@@ -1237,7 +1254,12 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
                                      batch_stride_c,
                                      batch_stride_d);
 
-    // Bypasses rocblaslt_matmul_valid_args; apply the w4a16 checks here.
+    // Bypasses rocblaslt_matmul_valid_args; apply the leading dimension and w4a16 checks here.
+    if(status == rocblaslt_status_continue || status == rocblaslt_status_success)
+        if(auto ldStatus = validateLeadingDimensions(
+               opA, opB, m, n, k, lda, ldb, ldc, ldd, problemtype.order_a, problemtype.order_b);
+           ldStatus != rocblaslt_status_continue)
+            status = ldStatus;
     if(status == rocblaslt_status_continue)
         status = validateW4A16Args(
             type_a,
@@ -1572,6 +1594,12 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
                                             strideB[i],
                                             strideC[i],
                                             strideD[i]);
+        // Bypasses rocblaslt_matmul_valid_args; apply the leading dimension check here.
+        if(validArgs == rocblaslt_status_continue || validArgs == rocblaslt_status_success)
+            if(auto ldStatus = validateLeadingDimensions(
+                   opA, opB, m[i], n[i], k[i], lda[i], ldb[i], ldc[i], ldd[i], orderA, orderB);
+               ldStatus != rocblaslt_status_continue)
+                return ldStatus;
         if(validArgs == rocblaslt_status_success)
             continue;
 
