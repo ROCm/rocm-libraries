@@ -26,6 +26,7 @@
 #ifndef ROCWMMA_MAPPING_UTIL_HPP
 #define ROCWMMA_MAPPING_UTIL_HPP
 
+#include "constants.hpp"
 #include "types.hpp"
 #include "utility/type_traits.hpp"
 #include "vector.hpp"
@@ -39,9 +40,19 @@ namespace rocwmma
     {
         // TBlockX, TBlockY default to runtime variable query of blockDim.x, blockDim.y
         // if not known at compile time.
+        // A kernel that uses non-zero TBlockX, TBlockY must be launched with
+        // blockDim = (TBlockX, TBlockY, 1). ROCWMMA_DEVICE_ASSERTS checks this at run time.
         template <uint32_t TBlockX = 0u, uint32_t TBlockY = 0u>
         struct WaveSpace
         {
+            // The wave size is only known in the device pass. The host pass assumes wave64.
+#if ROCWMMA_WAVE64_MODE || ROCWMMA_WAVE32_MODE
+            static_assert(TBlockX % Constants::AMDGCN_WAVE_SIZE == 0u,
+                          "rocWMMA: TBlockX of a cooperative fragment scheduler must be a multiple "
+                          "of the wave size of the target: 64 on gfx9, 32 on gfx11 and gfx12. "
+                          "Launch the kernel with blockDim = (TBlockX, TBlockY, 1).");
+#endif // ROCWMMA_WAVE64_MODE || ROCWMMA_WAVE32_MODE
+
             using WaveCoordT      = Coord2d;
             using WorkgroupCoordT = Coord2d;
             using WorkgroupDimT   = Coord2d;

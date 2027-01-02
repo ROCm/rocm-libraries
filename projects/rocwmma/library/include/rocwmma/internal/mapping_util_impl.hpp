@@ -35,6 +35,10 @@
 #include "types.hpp"
 #include "utils.hpp"
 
+#if ROCWMMA_DEVICE_ASSERTS && !defined(__HIPCC_RTC__)
+#include <cassert>
+#endif // ROCWMMA_DEVICE_ASSERTS && !defined(__HIPCC_RTC__)
+
 namespace rocwmma
 {
 
@@ -77,6 +81,18 @@ namespace rocwmma
         ROCWMMA_DEVICE constexpr inline auto WaveSpace<TBlockX, TBlockY>::localWaveCoord()
             -> WaveCoordT
         {
+#if ROCWMMA_DEVICE_ASSERTS && !defined(__HIPCC_RTC__)
+            // Waves outside TBlockX, TBlockY would get out of range indices and
+            // access memory outside of the fragment. threadIdx.z is ignored, so
+            // every extra Z plane would repeat the same wave indices and store
+            // the same elements.
+            if constexpr(TBlockX > 0u && TBlockY > 0u)
+            {
+                assert(blockDim.x == TBlockX && blockDim.y == TBlockY && blockDim.z == 1u
+                       && "rocWMMA: the kernel must be launched with blockDim = (TBlockX, TBlockY, "
+                          "1) of its cooperative fragment scheduler");
+            }
+#endif // ROCWMMA_DEVICE_ASSERTS && !defined(__HIPCC_RTC__)
             return waveCount(make_coord2d(static_cast<uint32_t>(threadIdx.x),
                                           static_cast<uint32_t>(threadIdx.y)));
         }
