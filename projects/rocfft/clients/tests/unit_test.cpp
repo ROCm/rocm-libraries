@@ -1550,6 +1550,45 @@ TEST(rocfft_UnitTest, DISABLED_plan_capacity_1m)
 
 #endif
 
+TEST(rocfft_UnitTest, set_comm_failure_preserves_description)
+{
+    PROB_SKIP_UNITTEST();
+
+    try
+    {
+        int dummy_handle = 0;
+        // Check invalid enum value and (on non-MPI builds) unsupported MPI comm
+        const std::vector<std::pair<rocfft_comm_type, void*>> failing_calls = {
+            {static_cast<rocfft_comm_type>(7), &dummy_handle},
+            {rocfft_comm_mpi, nullptr},
+#ifndef ROCFFT_MPI_ENABLE
+            {rocfft_comm_mpi, &dummy_handle},
+#endif
+        };
+
+        const size_t length = 64;
+        for(const auto& [bad_type, handle] : failing_calls)
+        {
+            rocfft_plan_description_wrapper_t desc;
+            ASSERT_EQ(desc.alloc_with_err(), rocfft_status_success);
+
+            EXPECT_NE(rocfft_plan_description_set_comm(desc, bad_type, handle),
+                      rocfft_status_success);
+
+            rocfft_plan_wrapper_t plan;
+            EXPECT_EQ(plan.alloc_with_err(rocfft_placement_inplace,
+                                          rocfft_transform_type_complex_forward,
+                                          rocfft_precision_single,
+                                          1,
+                                          &length,
+                                          1,
+                                          desc),
+                      rocfft_status_success);
+        }
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
 // Test calling rocfft_destroy after any library singletons are torn down
 TEST(rocfft_DeathTest, plan_destroyed_at_exit)
 {
