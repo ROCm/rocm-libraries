@@ -311,7 +311,8 @@ static int parse_arguments(int                          argc,
                     if(*parsed == hipblaslt_initialization::inf_neg_inf
                        || *parsed == hipblaslt_initialization::maf1_0
                        || *parsed == hipblaslt_initialization::maf2_0
-                       || *parsed == hipblaslt_initialization::maf2_0_unit_scale)
+                       || *parsed == hipblaslt_initialization::maf2_0_unit_scale
+                       || *parsed == hipblaslt_initialization::maf2_1)
                     {
                         std::cerr << "Initialization " << initializationStr
                                   << " is not supported by this client; use hipblaslt-bench\n";
