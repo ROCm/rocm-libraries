@@ -5,10 +5,10 @@
 
 Covers the SPEC / VALIDATION / PUBLIC-SURFACE layer and the IR build. No GPU and
 no comgr: ``build_attention_dense`` is exercised for its ``KernelDef``, not
-compiled or launched. The GPU numeric lane lives in the live benchmark
-(``benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py``) --
-mirroring the gfx950 precedent, where numeric correctness is a bench gate rather
-than a CI pytest.
+compiled or launched. The GPU numeric lane is
+``tests/dispatch/attention_spec/test_run_numeric.py`` and the dense benchmark
+with ``--bench-arg=--check``
+(``benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py``).
 
 The central invariant asserted here is the **supports/build contract**:
 ``supports_attention_dense(spec)[0] is True`` must imply

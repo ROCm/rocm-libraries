@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "sliding_window",
+  "label": "Mistral-style sliding window of 4096 keys",
+  "dtype": "bf16",
+  "batch": 2,
+  "heads": {"q": 32, "kv": 8},
+  "seq_len": {"q": 8192},
+  "head_dim": 128,
+  "mask": {"type": "sliding_window", "left": 4096},
+  "fwd": {}
+}

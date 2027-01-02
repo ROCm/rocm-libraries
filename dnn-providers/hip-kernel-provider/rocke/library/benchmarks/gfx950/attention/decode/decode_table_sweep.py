@@ -4,8 +4,8 @@
 Per published (model, kv_len) decode shape (seqlen_q=1) this walks
 ``iter_dispatch_attention_all`` and launches each admitted candidate through
 ``DispatchResult.bind_torch``. Candidates whose spec reads ``num_cus`` (the
-heuristic split-KV paths) also sweep it the same way ``benchmark_decode_live``
-does; tuning specs fix their segment count, so they run once.
+heuristic split-KV paths) also sweep it, as ``benchmark_decode_live``'s
+``--num-cus-sweep`` does; tuning specs fix their segment count, so they run once.
 
     python -m benchmarks.gfx950.attention.decode.decode_table_sweep --list-only
     rocke-decode-table-sweep --dtype bf16 --output-json results.json

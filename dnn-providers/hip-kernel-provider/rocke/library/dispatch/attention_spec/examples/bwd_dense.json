@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "bwd_dense",
+  "label": "Dense backward, causal",
+  "dtype": "bf16",
+  "batch": 2,
+  "heads": {"q": 16},
+  "seq_len": {"q": 2048},
+  "head_dim": 128,
+  "mask": "causal",
+  "bwd": {}
+}

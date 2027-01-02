@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "decode_paged",
+  "label": "Paged decode, one query token, 8K cached keys",
+  "dtype": "bf16",
+  "batch": 16,
+  "heads": {"q": 32, "kv": 8},
+  "seq_len": {"q": 1, "kv": 8192},
+  "head_dim": 128,
+  "mask": "causal",
+  "kv_cache": {"paged": true, "page_size": 16},
+  "fwd": {}
+}

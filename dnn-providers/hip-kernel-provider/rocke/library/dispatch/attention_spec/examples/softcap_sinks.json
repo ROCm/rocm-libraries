@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "softcap_sinks",
+  "label": "Gemma-style logit softcap with attention sinks",
+  "dtype": "bf16",
+  "batch": 1,
+  "heads": {"q": 16, "kv": 8},
+  "seq_len": {"q": 2048},
+  "head_dim": 256,
+  "mask": "causal",
+  "softcap": 50.0,
+  "sinks": true,
+  "fwd": {}
+}

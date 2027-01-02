@@ -9,22 +9,14 @@ library/benchmarks/common/attention_bwd_bench.py: import=9 torch_api=7 torch_obj
 library/benchmarks/common/attention_bwd_rocke_arm.py: import=1 torch_api=1 torch_object=17
 library/benchmarks/common/attention_bwd_unified_bench.py: import=1 torch_api=4 torch_object=50
 library/benchmarks/common/attention_combo_sweep.py: import=7 torch_api=4 torch_object=24
-library/benchmarks/common/attention_sweep.py: import=1 torch_object=1
 library/benchmarks/common/benchmark_rocke_unified_attention.py: import=1 torch_api=1
 library/benchmarks/common/benchmark_winograd_conv.py: import=2 torch_api=12
-library/benchmarks/gfx1250/attention/prefill/benchmark_prefill2d_live.py: import=5 torch_api=3 torch_object=11
-library/benchmarks/gfx942/attention/decode/benchmark_decode_live.py: import=9 torch_api=4 torch_object=29
-library/benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py: import=3 torch_api=4 torch_object=7
 library/benchmarks/gfx942/attention/prefill/benchmark_mla_prefill_live.py: import=5 torch_api=3 torch_object=35
-library/benchmarks/gfx942/attention/prefill/benchmark_prefill2d_live.py: import=9 torch_api=5 torch_object=24
-library/benchmarks/gfx950/attention/decode/benchmark_decode_live.py: import=9 torch_api=4 torch_object=35
 library/benchmarks/gfx950/attention/decode/decode_dispatch_diagnose.py: import=1 torch_api=11 torch_object=11
 library/benchmarks/gfx950/attention/decode/decode_table_sweep.py: import=3 torch_api=8 torch_object=1
 library/benchmarks/gfx950/attention/decode/fp8_decode_vs_baselines.py: import=4 torch_api=3 torch_object=27
 library/benchmarks/gfx950/attention/decode/fp8_decode_wpe3_ab.py: import=3 torch_api=3 torch_object=27
-library/benchmarks/gfx950/attention/prefill/benchmark_dense_prefill_live.py: import=4 torch_api=4 torch_object=20
 library/benchmarks/gfx950/attention/prefill/benchmark_prefill2d_fastkv_regp.py: import=2 torch_api=3
-library/benchmarks/gfx950/attention/prefill/benchmark_prefill2d_live.py: import=9 torch_api=5 torch_object=24
 library/benchmarks/gfx950/attention/prefill/benchmark_prefill2d_traces.py: import=2 torch_api=3
 library/benchmarks/gfx950/attention/prefill/dense_prefill_table_sweep.py: import=2 torch_api=2 torch_object=1
 library/benchmarks/gfx950/conv_dgrad/run_one_dgrad.py: import=1 torch_object=8

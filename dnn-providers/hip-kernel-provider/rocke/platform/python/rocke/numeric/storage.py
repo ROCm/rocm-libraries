@@ -16,7 +16,13 @@ host representation, so harnesses do not each grow their own copy:
 ``"bf16"``     ``uint16`` raw bits  round-to-nearest-even (:mod:`rocke.numeric.bf16`)
 ``"fp8e4m3"``  ``uint8`` raw bits   OCP e4m3, round-to-nearest-even, saturating
                                     at 448; NaN refused (:mod:`rocke.numeric.fp8`)
+``"fp8e4m3fnuz"`` ``uint8`` raw bits  e4m3 FNUZ (gfx942's FP8), round-to-nearest-
+                                    even, saturating at 240; NaN refused
 =============  ===================  ============================================
+
+``"fp8e4m3fnuz"`` is a storage encoding, not a
+:func:`rocke.core.dtypes.dtype_info` element type: the IR has no type for it
+and the kernels read its bytes (:class:`rocke.runtime.device_array.ArrayInfo`).
 
 numpy has no ``bfloat16`` or fp8, so those travel as their raw bit patterns; the
 bit codecs themselves live in :mod:`rocke.numeric.bf16` and
@@ -39,9 +45,15 @@ import numpy.typing as npt
 from ..core.dtypes import dtype_info
 from ..core.storage import element_bytes
 from .bf16 import bf16_to_f32, f32_to_bf16
-from .fp8 import fp8e4m3_decode_table, fp8e4m3_round
+from .fp8 import (
+    fp8e4m3_decode_table,
+    fp8e4m3_round,
+    fp8e4m3fnuz_decode_table,
+    fp8e4m3fnuz_round,
+)
 
 __all__ = [
+    "FNUZ_STORAGE_DTYPES",
     "STORAGE_DTYPES",
     "decode",
     "element_type_of",
@@ -63,8 +75,12 @@ _NUMPY_NATIVE = {
     "u8": np.dtype(np.uint8),
 }
 
+#: FNUZ fp8 storage encodings: one raw byte each, with no
+#: :func:`rocke.core.dtypes.dtype_info` element type of their own.
+FNUZ_STORAGE_DTYPES = ("fp8e4m3fnuz", "bf8e5m2fnuz")
+
 #: Every storage dtype name the value codec (encode / decode / round_to) accepts.
-STORAGE_DTYPES = ("fp32", "fp16", "bf16", "fp8e4m3")
+STORAGE_DTYPES = ("fp32", "fp16", "bf16", "fp8e4m3", "fp8e4m3fnuz")
 
 #: An fp32 bit pattern with the 13 mantissa bits a native XF32 MMA ignores cleared.
 _XF32_MASK = np.uint32(0xFFFFE000)
@@ -72,7 +88,10 @@ _XF32_MASK = np.uint32(0xFFFFE000)
 
 def host_dtype(dtype: str) -> np.dtype:
     """The numpy dtype of a ``dtype`` host array (``uint16`` for ``"bf16"``,
-    ``uint8`` for the fp8 types). A sub-byte type raises ``ValueError``."""
+    ``uint8`` for the fp8 types, the FNUZ encodings included). A sub-byte type
+    raises ``ValueError``."""
+    if dtype in FNUZ_STORAGE_DTYPES:
+        return np.dtype(np.uint8)
     name = dtype_info(dtype).name
     return _NUMPY_NATIVE.get(name, np.dtype(f"u{element_bytes(name)}"))
 
@@ -115,6 +134,8 @@ def encode(values: npt.ArrayLike, dtype: str) -> np.ndarray:
         encoded = f32_to_bf16(fp32)
     elif dtype == "fp8e4m3":
         encoded = fp8e4m3_round(fp32)
+    elif dtype == "fp8e4m3fnuz":
+        encoded = fp8e4m3fnuz_round(fp32)
     else:
         encoded = fp32.astype(array_dtype)
     return encoded.reshape(fp32.shape)
@@ -135,6 +156,8 @@ def decode(stored: np.ndarray, dtype: str) -> np.ndarray:
         decoded = bf16_to_f32(stored)
     elif dtype == "fp8e4m3":
         decoded = fp8e4m3_decode_table()[stored]
+    elif dtype == "fp8e4m3fnuz":
+        decoded = fp8e4m3fnuz_decode_table()[stored]
     else:
         decoded = stored.astype(np.float32)
     return decoded.reshape(stored.shape)

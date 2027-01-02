@@ -60,6 +60,17 @@ def library_root() -> Path:
     return Path(override) if override else platform_root().parent / "library"
 
 
+def provider_scripts_dir() -> Path:
+    """The hip-kernel-provider ``scripts`` tree (beside ``rocke/``), home of
+    the ``attention_baselines`` package the attention benchmark harness can
+    put on its children's path.
+
+    Override with ``ROCKE_PROVIDER_SCRIPTS_DIR``.
+    """
+    override = os.environ.get("ROCKE_PROVIDER_SCRIPTS_DIR")
+    return Path(override) if override else platform_root().parent.parent / "scripts"
+
+
 def dsl_docs_dir() -> Path:
     """The ``dsl_docs`` documentation + utilities tree.
 

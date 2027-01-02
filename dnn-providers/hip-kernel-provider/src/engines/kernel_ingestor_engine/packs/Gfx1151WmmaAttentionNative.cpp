@@ -564,8 +564,18 @@ struct MaskParameters
     int32_t right = -1;
 };
 
-std::optional<MaskParameters> maskFor(const data_objects::SdpaAttributes& attributes)
+std::optional<MaskParameters>
+    maskFor(const data_objects::SdpaAttributes& attributes, int64_t seqLenQ, int64_t seqLenK)
 {
+    // The kernels add a window bound to a query index and the alignment offset in
+    // int32; below this length sum, clamping bounds >= seqLenQ + seqLenK to -1
+    // keeps every index within int32 without changing the visible keys.
+    constexpr int64_t MAX_LENGTH_SUM = int64_t{1} << 30;
+    if(seqLenQ <= 0 || seqLenK <= 0 || seqLenQ + seqLenK >= MAX_LENGTH_SUM)
+    {
+        return std::nullopt;
+    }
+
     const bool topLeftDeprecated = attributes.causal_mask();
     const bool bottomRightDeprecated = attributes.causal_mask_bottom_right();
     if(topLeftDeprecated && bottomRightDeprecated)
@@ -593,15 +603,27 @@ std::optional<MaskParameters> maskFor(const data_objects::SdpaAttributes& attrib
         = bottomRightDeprecated
           || attributes.diagonal_alignment() == data_objects::DiagonalAlignment::BOTTOM_RIGHT;
 
-    MaskParameters result;
-    result.bottomRight = static_cast<int32_t>(bottomRight);
+    const int64_t pastEveryKey = seqLenQ + seqLenK;
     // The kernel's window_left counts the keys left of the diagonal; cuDNN's left_bound
     // counts the diagonal too (SdpaSemanticsRegister SEM-001).
-    result.left = left == UNBOUNDED ? -1 : static_cast<int32_t>(left - 1);
-    result.right = static_cast<int32_t>(resolvedRight);
-    if(left != UNBOUNDED || resolvedRight != UNBOUNDED)
+    int64_t windowLeft = left == UNBOUNDED ? -1 : left - 1;
+    int64_t windowRight = resolvedRight;
+    if(windowLeft >= pastEveryKey)
     {
-        result.kind = left == UNBOUNDED && resolvedRight == 0 ? MaskKind::CAUSAL : MaskKind::WINDOW;
+        windowLeft = -1;
+    }
+    if(windowRight >= pastEveryKey)
+    {
+        windowRight = -1;
+    }
+
+    MaskParameters result;
+    result.bottomRight = static_cast<int32_t>(bottomRight);
+    result.left = static_cast<int32_t>(windowLeft);
+    result.right = static_cast<int32_t>(windowRight);
+    if(result.left != -1 || result.right != -1)
+    {
+        result.kind = result.left == -1 && result.right == 0 ? MaskKind::CAUSAL : MaskKind::WINDOW;
     }
     return result;
 }
@@ -1071,9 +1093,11 @@ bool bindCommon(std::string_view engine,
                 const MatchContext& context,
                 const data_objects::SdpaAttributes& attributes,
                 const std::pair<bool, int64_t>& lse,
+                int64_t seqLenQ,
+                int64_t seqLenK,
                 BoundTokens& bound)
 {
-    const auto mask = maskFor(attributes);
+    const auto mask = maskFor(attributes, seqLenQ, seqLenK);
     const auto scale = scaleFor(context, attributes);
     // The kernels always accumulate in FP32. UNSET and FLOAT therefore describe
     // the same execution; HALF/BFLOAT16 are accepted for cuDNN-compat graphs.
@@ -1482,7 +1506,7 @@ std::optional<BoundTokens>
     {
         return std::nullopt;
     }
-    if(!bindCommon(engine, context, attributes, *lse, bound))
+    if(!bindCommon(engine, context, attributes, *lse, p.seqLenQ, maxSeqLenKv, bound))
     {
         return std::nullopt;
     }
@@ -1599,7 +1623,7 @@ std::optional<BoundTokens> graphMatchesFor(std::string_view engine, const MatchC
     const auto bias = biasFor(engine, context, attributes, p, p.seqLenK);
     BoundTokens bound;
     if(!lse.has_value() || !bias.has_value()
-       || !bindCommon(engine, context, attributes, *lse, bound))
+       || !bindCommon(engine, context, attributes, *lse, p.seqLenQ, p.seqLenK, bound))
     {
         return std::nullopt;
     }

@@ -512,12 +512,10 @@ family wraps those methods (`registered_*_combos`, `*_sweep_space`,
 unified path labels.
 
 `attention_sweep_space(req)` is the unified 2D/3D slice of that primitive: the
-deduped spec of every candidate that supports `req` and carries a `path`. The
-prefill benches
-(`benchmarks/gfx{942,950}/attention/prefill/benchmark_prefill2d_live.py`) consume
-it via the opt-in `--variants sweep` lane — a shared helper
-(`benchmarks/common/attention_sweep.py:run_sweep`) that times each launched path
-the registry offers and records which engine names mapped to it. Contract tests:
+deduped spec of every candidate that supports `req` and carries a `path`.
+`rocke-attention-bench --mode sweep` (which the prefill benches'
+`--variants sweep` runs) times every configuration the registry offers through
+`iter_dispatch_attention_all`, one row per configuration. Contract tests:
 `tests/dispatch/attention/test_sweep_space.py`. The same enumeration for GEMM,
 KDA, grouped conv, MoE, and norm is the family `*_sweep_space` /
 `dispatch_*_all` wrappers.
@@ -558,10 +556,8 @@ matches one already validated for the shape is a `duplicate` and is not run.
 resumable.
 
 Framework-phase caveat: because geometry is deferred (see below), engines that
-route to the same launched path collapse to one timed entry. The decode benches
-(`benchmark_decode_live.py`) do **not** yet have a sweep lane — they lack a
-variant-loop; adding one is a mechanical follow-up reusing the same shared
-`run_sweep` helper.
+route to the same launched path collapse to one timed entry. Decode specs sweep
+the same way: `rocke-attention-bench --mode sweep benchmarks/specs/decode_gfx950.json`.
 
 ## DEFERRED — production wiring + heuristic selection
 

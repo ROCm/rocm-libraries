@@ -49,8 +49,9 @@ For the specific shape you are optimizing:
 > **Caveat — the shipped preset bench is NOT this sweep.** The live benchmark
 > most people reach for
 > (`library/benchmarks/gfx{942,950}/attention/prefill/benchmark_prefill2d_live.py`)
-> sweeps a *curated menu of named presets* (`_variant_flags`:
-> `prod`/`combo`/`fallback`/`r4_t32`/…), **not** the full lever space above. That
+> sweeps a *curated menu of named presets* (`--variants`:
+> `prod`/`combo`/`fallback`/…, each pinned to one registered configuration),
+> **not** the full lever space above. That
 > grammar exposes geometry (`num_warps`, `tile_size`, `block_m_per_warp`, MFMA
 > atom, transpose flags) but **cannot express several default-off flags** —
 > notably `use_softmax_mfma_interleave` (+ `softmax_interleave_mode` /

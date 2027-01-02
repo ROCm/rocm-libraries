@@ -68,6 +68,7 @@ __all__ = [
     "as_index",
     "check_hipdnn_band",
     "hipdnn_left_to_window",
+    "window_to_hipdnn_left",
     "resolve_hipdnn_band",
     "sdpa_reference",
     "sdpa_reference_bwd",
@@ -195,6 +196,17 @@ def hipdnn_left_to_window(left_bound):
     left = _hipdnn_bound(left_bound, "left_bound")
     check_hipdnn_band(left, -1)
     return -1 if left == -1 else left - 1
+
+
+def window_to_hipdnn_left(window_left):
+    """The inverse of :func:`hipdnn_left_to_window` (unbounded comes back as
+    ``None``, not ``-1``): a FlashAttention window
+    ``W`` (``W + 1`` keys, ``-1`` unbounded) as hipDNN's ``left_bound = W + 1``,
+    or ``None`` for an unbounded window."""
+    window = operator.index(window_left)
+    if window < -1:
+        raise ValueError(f"window_left must be >= -1 (-1 = unbounded), got {window}")
+    return None if window == -1 else window + 1
 
 
 def keep(q, k, s_q, s_kv, diagonal, left_bound, right_bound):

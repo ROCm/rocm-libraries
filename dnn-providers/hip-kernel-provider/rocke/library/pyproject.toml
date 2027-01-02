@@ -42,10 +42,18 @@ where = ["."]
 include = ["kernels*", "builders*", "dispatch*", "benchmarks*"]
 
 [tool.setuptools.package-data]
-dispatch = ["grouped_convolution_instances/*.json"]
+dispatch = [
+    "grouped_convolution_instances/*.json",
+    "attention_spec/*.json",
+    "attention_spec/*.md",
+    "attention_spec/examples/*.json",
+]
+benchmarks = ["specs/*.json"]
 
 [project.scripts]
 rocke-attention-combo-sweep = "benchmarks.common.attention_combo_sweep:main"
+rocke-attention-spec = "dispatch.attention_spec.cli:main"
+rocke-attention-bench = "benchmarks.common.attention_spec_bench:main"
 rocke-dense-prefill-table-sweep = "benchmarks.gfx950.attention.prefill.dense_prefill_table_sweep:main"
 rocke-decode-table-sweep = "benchmarks.gfx950.attention.decode.decode_table_sweep:main"
 rocke-gdn-decode-table-sweep = "benchmarks.gfx950.gdn.decode_table_sweep:main"

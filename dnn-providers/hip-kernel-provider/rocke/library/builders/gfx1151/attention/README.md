@@ -30,21 +30,22 @@ absorbed-attention or backward benchmark.
 
 - `cases.py` defines the immutable workload and an independent CPU oracle.
   The oracle reads the already-rounded input storage, computes in FP64, and
-  returns FP32. The numerical gates are max-absolute error `2e-2` for FP16 and
-  `4e-2` for BF16; nonfinite or unwritten outputs fail.
-- `candidate.py` uses public `dispatch_attention` and its tensor binding.
-  Real HIP tensor owners exercise the library path without requiring torch;
-  unsupported rows remain required.
-- Correctness is checked before and after timing. Timing uses one HIP stream,
-  graph replays of 32 operations, seven timing batches, and the median batch
-  duration. Compilation, allocation, transfers, and the oracle are not timed.
-- Every run prints a per-case record, a grouped table, provenance, and
-  `METRIC` lines; `coverage_passed` is the primary metric.
+  returns FP32. `tests/dispatch/attention/test_gfx1151_attention_dispatch_numeric.py`
+  gates the dispatcher on it at max-absolute error `2e-2` for FP16 and `4e-2`
+  for BF16; nonfinite or unwritten outputs fail.
+- `benchmarks/specs/gfx1151_sdpa.json` is the same matrix as an attention spec
+  list (`attention_spec_convert gfx1151`). It leaves out the five cases a spec
+  cannot describe: the three FP32 QQ-bias cases and the two with an empty
+  sequence.
+- `benchmark_sdpa.py` runs that list on `rocke-attention-bench` with `--check`
+  (the reference's relative bound): `--graph-count` launches per timing batch,
+  `--repeats` batches, the median batch reported. Compilation, allocation,
+  transfers and the reference are not timed. Unsupported rows are reported as
+  declined.
 
 Run on any gfx11 (RDNA3/3.5) or gfx12 (RDNA4) device with the platform Python
-package and library on `PYTHONPATH`. The benchmark compiles for the device's
-generic target by default; `--arch gfx1151` builds processor-specific objects
-on a gfx1151 device:
+package and library on `PYTHONPATH`; `--arch gfx1151` builds processor-specific
+objects on a gfx1151 device:
 
 ```bash
 python -m benchmarks.gfx1151.attention.benchmark_sdpa [--arch gfx1151]

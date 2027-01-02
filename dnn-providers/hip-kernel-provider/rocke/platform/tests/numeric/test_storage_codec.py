@@ -13,8 +13,14 @@ import numpy as np
 import pytest
 
 from rocke.numeric.bf16 import f32_to_bf16
-from rocke.numeric.fp8 import fp8e4m3_decode_table, fp8e4m3_round
+from rocke.numeric.fp8 import (
+    fp8e4m3_decode_table,
+    fp8e4m3_round,
+    fp8e4m3fnuz_decode_table,
+    fp8e4m3fnuz_round,
+)
 from rocke.numeric.storage import (
+    FNUZ_STORAGE_DTYPES,
     STORAGE_DTYPES,
     decode,
     element_type_of,
@@ -28,11 +34,13 @@ VALUES = np.array([0.0, -0.0, 1.0, -2.5, 1.0 + 2.0**-9, 3.14159265, 65504.0, 1e-
 
 
 def test_host_dtype_is_numpy_native_or_raw_bits_of_the_same_width():
-    assert STORAGE_DTYPES == ("fp32", "fp16", "bf16", "fp8e4m3")
+    assert STORAGE_DTYPES == ("fp32", "fp16", "bf16", "fp8e4m3", "fp8e4m3fnuz")
     assert host_dtype("fp16") == np.float16 and host_dtype("half") == np.float16
     assert host_dtype("i32") == np.int32 and host_dtype("i64") == np.int64
     assert host_dtype("bf16") == np.uint16
     assert host_dtype("fp8e4m3") == np.uint8 and host_dtype("bf8e5m2") == np.uint8
+    # The FNUZ encodings have no IR element type; they travel as raw bytes.
+    assert all(host_dtype(name) == np.uint8 for name in FNUZ_STORAGE_DTYPES)
     with pytest.raises(ValueError, match=r"element_bytes failed - dtype='fp4e2m1'"):
         host_dtype("fp4e2m1")
 
@@ -67,6 +75,16 @@ def test_fp8e4m3_dispatches_to_the_fp8_codec():
     )
 
 
+def test_fp8e4m3fnuz_dispatches_to_the_fnuz_codec():
+    stored = encode(VALUES, "fp8e4m3fnuz")
+    np.testing.assert_array_equal(stored, fp8e4m3fnuz_round(VALUES))
+    np.testing.assert_array_equal(
+        decode(stored, "fp8e4m3fnuz"), fp8e4m3fnuz_decode_table()[stored]
+    )
+    # FNUZ has no negative zero (0x80 is its NaN): -0.0 stores as +0.
+    assert stored[1] == 0x00
+
+
 def test_round_to_is_what_the_kernel_reads():
     np.testing.assert_array_equal(
         round_to(VALUES, "fp16"), VALUES.astype(np.float16).astype(np.float32)
@@ -78,6 +96,10 @@ def test_round_to_is_what_the_kernel_reads():
     # e4m3 keeps 3 mantissa bits: pi rounds to 3.25 and 65504 saturates to 448.
     assert round_to(VALUES, "fp8e4m3")[5] == 3.25
     assert round_to(VALUES, "fp8e4m3")[6] == 448.0
+    # e4m3 FNUZ has OCP's mantissa and one more exponent bias: 65504 saturates
+    # to 240.
+    assert round_to(VALUES, "fp8e4m3fnuz")[5] == 3.25
+    assert round_to(VALUES, "fp8e4m3fnuz")[6] == 240.0
 
 
 def test_decode_refuses_a_buffer_of_another_host_dtype():

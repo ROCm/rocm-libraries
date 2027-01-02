@@ -665,9 +665,12 @@ The scenarios above are the d128 reference set. Real serving traces
 sinks, sliding-window (127,0) or full, bf16 (or bf16-Q + fp8-KV)**, with
 chunked prefill across 1..512 sequences. These all route to the 2D path.
 
-A dedicated live-Triton workbench, `benchmark_prefill2d_live.py`, runs
+A dedicated live-Triton workbench, `benchmark_prefill2d_live.py`, ran
 AITER's Triton `unified_attention` (forced 2D) and the RocKE variants on
-the same stream/timer with a per-shape correctness check against Triton.
+the same stream/timer with a per-shape correctness check against Triton. It
+is now a wrapper over `rocke-attention-bench` with the same command line: each
+variant is a pinned registered configuration, and AITER's forced-2D path is the
+`attention_baselines.aiter_ua:UA_2D` baseline.
 
 **The 2D dispatcher was substantially reworked (2026-05-28)** after this
 workbench showed the production path was leaving ~40% on the table:
@@ -912,7 +915,7 @@ parity + benchmark harnesses and their captured data.
 | [`../../common/attention_3d_decode/CASE_STUDY.md`](../../common/attention_3d_decode/CASE_STUDY.md) | case study of the gfx942/gfx950 3D split-KV decode series: mechanisms, what ships by default, per-lever outcomes, honest losses, the replay recipe |
 | [`../common/README.md`](../../common/README.md) | spec-builder knob reference — dispatch branches, per-knob documentation for `use_fast_paged_kv_desc`, `use_transposed_half_local_pv`, `use_mfma32_skip_legacy_qreg`, `use_register_pv`, `use_agpr_alloc_zero`, etc. |
 | `parity_unified_attention.py` | the canonical parity + benchmark harness: builds AITER paged-KV inputs, runs Triton and RocKE in `auto`/`2d`/`3d` lanes on one shared HIP-event timer/stream, compares both to `ref_paged_attn`, emits the three apples-to-apples tables. Scenario sets: `default` (13 = 11 d128/d256 reference + 2 bf16 d64/b32 combo), `creative` (21, exploratory sweep), `fmha` (26, CK Tile testing-matrix subset), `all` (default + creative) |
-| `benchmark_prefill2d_live.py` | the authoritative prefill-2D workbench: runs **live** Triton (forced 2D) vs a sweep of RocKE 2D kernel variants (`prod`/`combo`/`fallback`/…) on the same stream, checks every variant against the Triton output, reports the best correct variant per shape and per bucket (sw/no-sw, bf16/fp8). Default `--cap-blocks 65536` (production-representative HBM-bound regime) |
+| `benchmark_prefill2d_live.py` | the prefill-2D workbench, a wrapper over `rocke-attention-bench` (`benchmarks/common/attention_legacy_cli.py`): times the RocKE 2D variants (`prod`/`combo`/`fallback`/…, each a pinned registered configuration; `sweep` is `--mode sweep`) against AITER Triton (forced 2D) and torch SDPA on the same inputs, with `--group-by` summaries per label |
 | `benchmark_prefill2d_traces.py` | runs the RocKE 2D combo policy over traced AITER prefill shapes and joins against a pre-profiled Triton CSV by `shape_signature` (the CSV-join workflow; writes `prefill2d_bf16_triton_ckdsl_perf.csv`) |
 | `benchmark_prefill2d_fastkv_regp.py` | benchmarks the experimental `attention_tiled_2d_fastkv_regp` kernel (fast paged-KV + register-resident P) against the R4 / combo 2D baselines; `--smart-dispatch-policy latest` reproduces the measured-best per-shape host policy |
 | `_d128_cktile_bakeoff.py` | per-shape, same-session A/B of RocKE production `unified_attention` vs CK Tile `tile_example_fmha_fwd` (subprocess) and Triton, over a d128/d256 GQA-8 cohort; reports `cktile_ms / rocke_ms` (>1 = RocKE faster) — requires a built `tile_example_fmha_fwd` binary |

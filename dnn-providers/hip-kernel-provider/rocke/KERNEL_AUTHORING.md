@@ -298,6 +298,14 @@ handling of it must stay in step.
       case-table entries that use it, including broadcast and edge cases.
 - [ ] **Case table and support matrix.** A case for the operand exists in the
       case table, and the support matrix lists which families now serve it.
+- [ ] **Attention spec (attention only).** The feature has a spec field and a
+      row in the mapping tables of
+      [dispatch/attention_spec/README.md](library/dispatch/attention_spec/README.md),
+      a row in `attention_spec/features.py`, and the regenerated
+      [FEATURES.md](library/dispatch/attention_spec/FEATURES.md); any new field
+      on `AttentionRequest`, `AttnBwdRequest`, or `AttnBwdUnifiedRequest` is
+      also added to `attention_spec/schema_request_v1.json`; once `run()` can
+      launch it, add an example spec under `attention_spec/examples/`.
 
 ## Local testing matrix (platforms)
 
@@ -457,7 +465,8 @@ algorithm.
    thousands of configs), **correctness-prune against an fp32 reference**, then
    time the survivors against the baseline you must beat. Use the live
    workbenches as the harness:
-   `benchmark_prefill2d_live.py` (best correct variant per shape/bucket) and
+   `rocke-attention-bench --mode sweep` (every registered configuration per
+   shape, `--check` against the reference) and
    `parity_unified_attention.py` for the apples-to-apples auto/2d/3d lanes
    ([library/builders/gfx950/attention/README.md](library/builders/gfx950/attention/README.md)).
 3. **Cover all shape cohorts, not one.** Run the full scenario sets
