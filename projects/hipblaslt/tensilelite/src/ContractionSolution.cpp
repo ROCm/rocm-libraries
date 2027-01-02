@@ -7648,6 +7648,18 @@ namespace TensileLite
                         throw std::runtime_error(
                             "DataParallel cluster padded tile count exceeds the 32-bit scheduling limit");
                     size_t clusters = std::max(grid / geometry.clusterSize, size_t{1});
+                    // A grid with a workgroup per real tile finishes in one pass. Padded
+                    // peers are not real tiles, so launch a cluster per block, up to what
+                    // fits on the usable CUs, instead of leaving blocks for a second pass.
+                    if(pAMDGPU->persistentFixedGrid == 0 && grid >= geometry.totalTiles)
+                    {
+                        size_t limit = cuCount * std::max(self.sizeMapping.CUOccupancy, 1);
+                        for(int cap : {pAMDGPU->persistentMaxCUs,
+                                       problem.getParams().smCountTarget()})
+                            if(cap > 0)
+                                limit = std::min(limit, static_cast<size_t>(cap));
+                        clusters = std::max(clusters, limit / geometry.clusterSize);
+                    }
                     // PAP releases the next tile's LDS bank across the cluster
                     // before prefetching, so it uses the same persistent grid.
                     grid = checkedMultiply(std::max(std::min(clusters, blocks), size_t{1}),
