@@ -1,6 +1,6 @@
 /*
  *  Copyright 2008-2013 NVIDIA Corporation
- *  Modifications Copyright© 2019-2025 Advanced Micro Devices, Inc. All rights reserved.
+ *  Modifications Copyright© 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -19,6 +19,7 @@
 #include <thrust/detail/allocator/allocator_traits.h>
 #include <thrust/iterator/discard_iterator.h>
 #include <thrust/iterator/retag.h>
+#include <thrust/iterator/tabulate_output_iterator.h>
 #include <thrust/sequence.h>
 #include <thrust/sort.h>
 
@@ -614,4 +615,156 @@ TYPED_TEST(BinarySearchVectorIntegerTests, TestVectorBinarySearchDiscardIterator
       ASSERT_EQ_QUIET(reference, d_result);
     }
   }
+}
+
+// tabulate_output_iterator is write-only and its value_type is void. The vectorized binary search
+// algorithms must still compile and write the correct results through it.
+template <class OutputT>
+struct store_at_index_op
+{
+  OutputT* output;
+
+  template <class Index, class Value>
+  THRUST_HOST_DEVICE void operator()(Index index, Value value) const
+  {
+    output[index] = static_cast<OutputT>(value);
+  }
+};
+
+template <class OutputT, class Vector, class Search>
+void check_tabulate_output_iterator(const Vector& haystack, const Vector& needles, Search search)
+{
+  using output_vector = typename vector_like<Vector, OutputT>::type;
+
+  output_vector reference(needles.size());
+  search(haystack, needles, reference.begin());
+
+  output_vector result(needles.size());
+  auto output = thrust::make_tabulate_output_iterator(store_at_index_op<OutputT>{thrust::raw_pointer_cast(result.data())});
+  static_assert(_THRUST_STD::is_void_v<thrust::detail::it_value_t<decltype(output)>>,
+                "test requires an output iterator with a void value_type");
+
+  auto end = search(haystack, needles, output);
+
+  ASSERT_EQ(end - output, static_cast<ptrdiff_t>(needles.size()));
+  ASSERT_EQ(reference, result);
+}
+
+template <class OutputT, class T, class Search>
+void test_tabulate_output_iterator(Search search)
+{
+  for (auto size : get_sizes())
+  {
+    SCOPED_TRACE(testing::Message() << "with size= " << size);
+
+    for (auto seed : get_seeds())
+    {
+      SCOPED_TRACE(testing::Message() << "with seed= " << seed);
+
+      thrust::host_vector<T> h_haystack =
+        get_random_data<T>(size, get_default_limits<T>::min(), get_default_limits<T>::max(), seed);
+      thrust::sort(h_haystack.begin(), h_haystack.end());
+      thrust::host_vector<T> h_needles = get_random_data<T>(
+        2 * size, get_default_limits<T>::min(), get_default_limits<T>::max(), seed + seed_value_addition);
+
+      thrust::device_vector<T> d_haystack = h_haystack;
+      thrust::device_vector<T> d_needles  = h_needles;
+
+      check_tabulate_output_iterator<OutputT>(h_haystack, h_needles, search);
+      check_tabulate_output_iterator<OutputT>(d_haystack, d_needles, search);
+    }
+  }
+}
+
+TYPED_TEST(BinarySearchVectorIntegerTests, TestVectorLowerBoundTabulateOutputIterator)
+{
+  using T = typename TestFixture::input_type;
+
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  test_tabulate_output_iterator<ptrdiff_t, T>([](const auto& haystack, const auto& needles, auto output) {
+    return thrust::lower_bound(haystack.begin(), haystack.end(), needles.begin(), needles.end(), output);
+  });
+}
+
+TYPED_TEST(BinarySearchVectorIntegerTests, TestVectorUpperBoundTabulateOutputIterator)
+{
+  using T = typename TestFixture::input_type;
+
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  test_tabulate_output_iterator<ptrdiff_t, T>([](const auto& haystack, const auto& needles, auto output) {
+    return thrust::upper_bound(haystack.begin(), haystack.end(), needles.begin(), needles.end(), output);
+  });
+}
+
+TYPED_TEST(BinarySearchVectorIntegerTests, TestVectorBinarySearchTabulateOutputIterator)
+{
+  using T = typename TestFixture::input_type;
+
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  test_tabulate_output_iterator<bool, T>([](const auto& haystack, const auto& needles, auto output) {
+    return thrust::binary_search(haystack.begin(), haystack.end(), needles.begin(), needles.end(), output);
+  });
+}
+
+// Calling the algorithms from device code takes the sequential path, which zips the needles with the
+// output iterator.
+template <class T>
+__global__ THRUST_HIP_LAUNCH_BOUNDS_DEFAULT void
+tabulate_output_kernel(size_t n, T* input, ptrdiff_t* lower, ptrdiff_t* upper, bool* found)
+{
+  thrust::counting_iterator<T> values(0);
+  thrust::lower_bound(thrust::device,
+                      input,
+                      input + n,
+                      values,
+                      values + 10,
+                      thrust::make_tabulate_output_iterator(store_at_index_op<ptrdiff_t>{lower}));
+  thrust::upper_bound(thrust::device,
+                      input,
+                      input + n,
+                      values,
+                      values + 10,
+                      thrust::make_tabulate_output_iterator(store_at_index_op<ptrdiff_t>{upper}));
+  thrust::binary_search(thrust::device,
+                        input,
+                        input + n,
+                        values,
+                        values + 10,
+                        thrust::make_tabulate_output_iterator(store_at_index_op<bool>{found}));
+}
+
+TYPED_TEST(BinarySearchVectorTestsInKernel, TestTabulateOutputIterator)
+{
+  using T = typename TestFixture::input_type;
+
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  thrust::device_vector<T> d_input{0, 2, 5, 7, 8};
+
+  thrust::device_vector<ptrdiff_t> d_lower(10);
+  thrust::device_vector<ptrdiff_t> d_upper(10);
+  thrust::device_vector<bool> d_found(10);
+
+  hipLaunchKernelGGL(
+    HIP_KERNEL_NAME(tabulate_output_kernel),
+    dim3(1),
+    dim3(1),
+    0,
+    0,
+    size_t(d_input.size()),
+    thrust::raw_pointer_cast(d_input.data()),
+    thrust::raw_pointer_cast(d_lower.data()),
+    thrust::raw_pointer_cast(d_upper.data()),
+    thrust::raw_pointer_cast(d_found.data()));
+  HIP_CHECK(hipGetLastError());
+
+  thrust::host_vector<ptrdiff_t> lower = d_lower;
+  thrust::host_vector<ptrdiff_t> upper = d_upper;
+  thrust::host_vector<bool> found      = d_found;
+  ASSERT_EQ(lower, (thrust::host_vector<ptrdiff_t>{0, 1, 1, 2, 2, 2, 3, 3, 4, 5}));
+  ASSERT_EQ(upper, (thrust::host_vector<ptrdiff_t>{1, 1, 2, 2, 2, 3, 3, 4, 5, 5}));
+  ASSERT_EQ(found, (thrust::host_vector<bool>{true, false, true, false, false, true, false, true, true, false}));
 }
