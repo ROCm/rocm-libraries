@@ -543,6 +543,10 @@ struct AnySolver
                 MIOPEN_LOG_I2("PerformanceDb: Invalid alternate record: " << value.AltSolverDbId()
                                                                           << ": " << config);
             }
+            else if(LoadDefaultModeSystemConfig(value, ctx, problem, db, config))
+            {
+                return config.ToString();
+            }
 
             MIOPEN_LOG_I2("PerformanceDb: Failed Loading, Using Default: " << value.SolverDbId());
             config = value.GetDefaultPerformanceConfig(ctx, problem);

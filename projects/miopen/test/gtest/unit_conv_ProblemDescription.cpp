@@ -29,6 +29,7 @@
 #include <miopen/db.hpp>
 #include <miopen/db_disable.hpp>
 #include <miopen/db_record.hpp>
+#include <miopen/default_mode_perf_db.hpp>
 #include <miopen/ramdb.hpp>
 #include <miopen/readonlyramdb.hpp>
 #include <miopen/temp_file.hpp>
@@ -556,6 +557,43 @@ struct ScopedDetEnvOverride
     }
 };
 
+struct TestPerfConfig
+{
+    std::string value;
+    void Serialize(std::ostream& s) const { s << value; }
+    bool Deserialize(const std::string& s)
+    {
+        value = s;
+        return true;
+    }
+    friend std::ostream& operator<<(std::ostream& os, const TestPerfConfig& c)
+    {
+        return os << c.value;
+    }
+};
+
+struct ScopedEmbedFsOverride
+{
+    bool saved = std::exchange(miopen::debug::rordb_embed_fs_override(), true);
+    ~ScopedEmbedFsOverride() { miopen::debug::rordb_embed_fs_override() = saved; }
+};
+
+// Rejects configs that start with "atomic" in deterministic mode, as the split-K solvers do.
+struct TestTunableSolver
+{
+    std::string id;
+    std::string alt_id;
+
+    const std::string& SolverDbId() const { return id; }
+    const std::string& AltSolverDbId() const { return alt_id; }
+    bool IsValidPerformanceConfig(int,
+                                  const miopen::conv::ProblemDescription& problem,
+                                  const TestPerfConfig& config) const
+    {
+        return !problem.GetConv().attribute.deterministic || config.value.rfind("atomic", 0) != 0;
+    }
+};
+
 } // namespace
 
 // Deterministic mode appends "DET" to the text perf-db key so deterministic tuning does not
@@ -613,23 +651,6 @@ TEST_P(CPU_ConvProblemDescriptionPerfDbKey_NONE, DeterministicModeIsolatedInMult
         GTEST_SKIP() << "User db is disabled";
 
 #if !MIOPEN_DISABLE_USERDB
-    struct TestPerfConfig
-    {
-        std::string value;
-        void Serialize(std::ostream& s) const { s << value; }
-        bool Deserialize(const std::string& s)
-        {
-            value = s;
-            return true;
-        }
-    };
-
-    struct ScopedEmbedFsOverride
-    {
-        bool saved = std::exchange(miopen::debug::rordb_embed_fs_override(), true);
-        ~ScopedEmbedFsOverride() { miopen::debug::rordb_embed_fs_override() = saved; }
-    };
-
     const ScopedEmbedFsOverride embed_fs_override;
     const auto prob_default = MakeDeterministicPerfDbProblem(false);
     const auto prob_det     = MakeDeterministicPerfDbProblem(true);
@@ -664,6 +685,59 @@ TEST_P(CPU_ConvProblemDescriptionPerfDbKey_NONE, DeterministicModeIsolatedInMult
     EXPECT_FALSE(db.Load(prob_det, solver_id, loaded));
     ASSERT_TRUE(db.Load(prob_default, solver_id, loaded));
     EXPECT_EQ(loaded.value, "sys_default_cfg");
+#endif
+}
+
+// Without a "DET" record, deterministic mode takes the default-mode config from the system db only,
+// and only when the solver accepts it for the deterministic problem.
+TEST_P(CPU_ConvProblemDescriptionPerfDbKey_NONE, DeterministicModeFallsBackToSystemDb)
+{
+    if(static_cast<bool>(MIOPEN_DISABLE_USERDB) || miopen::IsUserDbDisabled())
+        GTEST_SKIP() << "User db is disabled";
+
+#if !MIOPEN_DISABLE_USERDB && !(MIOPEN_ENABLE_SQLITE && MIOPEN_USE_SQLITE_PERFDB)
+    const ScopedEmbedFsOverride embed_fs_override;
+    const miopen::TempFile sys_file{"miopen.test.conv_det_perf_db_fallback.sys"};
+    const miopen::TempFile user_file{"miopen.test.conv_det_perf_db_fallback.user"};
+    const auto prob_default = MakeDeterministicPerfDbProblem(false);
+    const auto prob_det     = MakeDeterministicPerfDbProblem(true);
+
+    const ScopedDetEnvOverride force_default{false};
+    {
+        miopen::PlainTextDb sys_db{miopen::DbKinds::PerfDb, sys_file};
+        for(const auto& [id, value] : {std::pair{"Set", "set_cfg"},
+                                       std::pair{"Atomic", "atomic_cfg"},
+                                       std::pair{"Alt", "alt_cfg"}})
+        {
+            ASSERT_TRUE(sys_db.Update(prob_default, id, TestPerfConfig{value}).has_value());
+        }
+    }
+    miopen::MultiFileDb<miopen::ReadonlyRamDb, miopen::RamDb, true> db{
+        miopen::DbKinds::PerfDb, sys_file, user_file};
+    ASSERT_TRUE(db.Update(prob_default, "Set", TestPerfConfig{"user_cfg"}).has_value());
+    ASSERT_TRUE(db.Update(prob_default, "UserOnly", TestPerfConfig{"user_cfg"}).has_value());
+
+    const auto load = [&](const TestTunableSolver& solver, const auto& problem) {
+        TestPerfConfig config{"unchanged"};
+        const bool loaded = miopen::LoadDefaultModeSystemConfig(solver, 0, problem, db, config);
+        EXPECT_EQ(loaded, config.value != "unchanged");
+        return config.value;
+    };
+
+    // Default mode never needs the fallback.
+    EXPECT_EQ(load({"Set", ""}, prob_default), "unchanged");
+
+    // The variable forces deterministic mode on both descriptors, so the key cannot come from a
+    // descriptor with a cleared attribute.
+    const ScopedDetEnvOverride force_det{true};
+    for(const auto& problem : {prob_default, prob_det})
+    {
+        EXPECT_EQ(load({"Set", ""}, problem), "set_cfg");
+        EXPECT_EQ(load({"UserOnly", ""}, problem), "unchanged");
+        EXPECT_EQ(load({"Atomic", ""}, problem), "unchanged");
+        EXPECT_EQ(load({"Missing", "Alt"}, problem), "alt_cfg");
+        EXPECT_EQ(load({"Atomic", "Alt"}, problem), "alt_cfg");
+    }
 #endif
 }
 

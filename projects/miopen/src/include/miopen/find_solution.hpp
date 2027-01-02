@@ -30,6 +30,7 @@
 #include "miopen/miopen.h"
 #include <miopen/errors.hpp>
 #include <miopen/conv_solution.hpp>
+#include <miopen/default_mode_perf_db.hpp>
 #include <miopen/execution_context.hpp>
 #include <miopen/find_controls.hpp>
 #include <miopen/handle.hpp>
@@ -147,6 +148,10 @@ auto FindSolutionImpl(rank<1>,
                 MIOPEN_LOG_WE("Invalid alternate record loaded from Perf Db: "
                               << s.AltSolverDbId() << ": " << config
                               << ". Performance may degrade.");
+            }
+            else if(LoadDefaultModeSystemConfig(s, context, problem, db(), config))
+            {
+                return s.GetSolution(context, problem, config);
             }
             else
             {

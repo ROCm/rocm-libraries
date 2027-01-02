@@ -136,6 +136,14 @@ public:
         return record->GetValues(id, values);
     }
 
+    /// Counterpart of MultiFileDb::LoadInstalled(). This class cannot be a system database, so
+    /// there is never an installed record.
+    template <class T, class V>
+    bool LoadInstalled(const T&, const std::string&, V&) const
+    {
+        return false;
+    }
+
 protected:
     const DbKinds db_kind;
 
@@ -259,6 +267,13 @@ public:
         return _installed.Load(args...);
     }
 
+    /// Load() from the installed db only.
+    template <typename... U>
+    bool LoadInstalled(U&... args)
+    {
+        return _installed.Load(args...);
+    }
+
     template <typename... U>
     auto Remove(const U&... args)
     {
@@ -335,6 +350,12 @@ public:
     bool Load(U&... args)
     {
         return Measure("Load", [&]() { return inner.Load(args...); });
+    }
+
+    template <typename... U>
+    bool LoadInstalled(U&... args)
+    {
+        return Measure("LoadInstalled", [&]() { return inner.LoadInstalled(args...); });
     }
 
     template <typename... U>

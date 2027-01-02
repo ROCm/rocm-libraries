@@ -178,6 +178,10 @@ private:
                     MIOPEN_LOG_I2("PerformanceDb: Invalid alternate record: "
                                   << solver.AltSolverDbId() << ": " << config);
                 }
+                else if(miopen::LoadDefaultModeSystemConfig(solver, ctx, problem, db, config))
+                {
+                    return config.ToString();
+                }
 
                 MIOPEN_LOG_I2(
                     "PerformanceDb: Failed Loading, Using Default: " << solver.SolverDbId());
