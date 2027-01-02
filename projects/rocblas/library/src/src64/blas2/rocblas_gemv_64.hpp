@@ -41,6 +41,24 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t rocblas_internal_gemv_kernel_workspace_s
     return work_size;
 }
 
+template <typename To>
+size_t rocblas_internal_gemv_kernel_workspace_size_64(rocblas_handle    handle,
+                                                      rocblas_operation transA,
+                                                      int64_t           m_64,
+                                                      int64_t           n_64,
+                                                      int64_t           batch_count_64)
+{
+    rocblas_int m           = std::min(c_i32_max, m_64);
+    rocblas_int n           = std::min(c_i32_max, n_64);
+    rocblas_int batch_count = std::min(c_i64_grid_YZ_chunk, batch_count_64);
+    size_t      work_size
+        = rocblas_internal_gemv_kernel_workspace_size<To>(handle, transA, m, n, batch_count);
+    if(m_64 > c_ILP64_i32_max || n_64 > c_ILP64_i32_max)
+        work_size
+            += sizeof(rocblas_double_complex); // for temporary beta during accumulation passes
+    return work_size;
+}
+
 template <typename Ti, typename Tex, typename To>
 rocblas_status rocblas_internal_gemv_launcher_64(rocblas_handle    handle,
                                                  rocblas_operation transA,
@@ -63,7 +81,8 @@ rocblas_status rocblas_internal_gemv_launcher_64(rocblas_handle    handle,
                                                  int64_t           incy,
                                                  rocblas_stride    stridey,
                                                  int64_t           batch_count,
-                                                 Tex*              workspace);
+                                                 Tex*              workspace,
+                                                 size_t            workspace_size = 0);
 
 template <typename T>
 ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status

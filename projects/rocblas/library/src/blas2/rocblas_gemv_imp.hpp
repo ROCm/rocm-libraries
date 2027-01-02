@@ -56,7 +56,7 @@ namespace
             return rocblas_status_invalid_handle;
 
         size_t dev_bytes
-            = ROCBLAS_API(rocblas_internal_gemv_kernel_workspace_size)<T>(transA, m, n, 1);
+            = ROCBLAS_API(rocblas_internal_gemv_kernel_workspace_size)<T>(handle, transA, m, n, 1);
         if(handle->is_device_memory_size_query())
             return handle->set_optimal_device_memory_size(dev_bytes);
 
@@ -180,7 +180,8 @@ namespace
                                                                             incy,
                                                                             0,
                                                                             (API_INT)1,
-                                                                            (T*)w_mem);
+                                                                            (T*)w_mem,
+                                                                            dev_bytes);
 
         status = (status != rocblas_status_success) ? status : perf_status;
         if(status != rocblas_status_success)

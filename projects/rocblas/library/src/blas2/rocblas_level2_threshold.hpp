@@ -40,6 +40,16 @@ constexpr int sgemvt_gfx_arch_10_11_12_threshold = 4000;
 constexpr int gemv_sm_mn_gfx90a_batch_min_threshold = 256;
 constexpr int gemv_sm_mn_gfx942_batch_min_threshold = 1024;
 
+// gfx125x gemv (rocblas_gemv_gfx125x.hpp): a "tall" problem has m at least the first
+// and n at most the second threshold; gemvn uses 8 column groups per workgroup up to
+// the third threshold in m.
+constexpr int gemv_gfx125x_tall_m_threshold = 65536;
+constexpr int gemv_gfx125x_tall_n_threshold = 4096;
+constexpr int gemvn_gfx125x_cy8_m_threshold = 12288;
+// below this m * n, real gemvn on gfx125x keeps the generic single-kernel path: the
+// launch of the split reduction costs more than the split saves
+constexpr int sgemvn_gfx125x_min_size = 512 * 512;
+
 // Double buffered load optimized for single and double precision for gemv (transpose)
 constexpr int sgemvt_gfx908_lower_threshold = 7000;
 constexpr int dgemvt_gfx908_lower_threshold = 3000;

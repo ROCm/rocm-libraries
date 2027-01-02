@@ -50,7 +50,8 @@ __attribute__((noinline)) rocblas_status
                                       int64_t           incy_64,
                                       rocblas_stride    stridey,
                                       int64_t           batch_count_64,
-                                      Tex*              workspace)
+                                      Tex*              workspace,
+                                      size_t            workspace_size)
 {
     // Quick return if possible. Not Argument error
     if(!m_64 || !n_64 || !batch_count_64)
@@ -64,7 +65,8 @@ __attribute__((noinline)) rocblas_status
     {
         if(handle->pointer_mode == rocblas_pointer_mode_device)
         {
-            beta_one = workspace++;
+            beta_one       = workspace++;
+            workspace_size = workspace_size > sizeof(Tex) ? workspace_size - sizeof(Tex) : 0;
             RETURN_IF_HIP_ERROR(hipMemcpyAsync(
                 beta_one, &one, sizeof(Tex), hipMemcpyHostToDevice, handle->get_stream()));
         }
@@ -106,7 +108,8 @@ __attribute__((noinline)) rocblas_status
                                                                    incy_64,
                                                                    stridey,
                                                                    batch_count,
-                                                                   workspace);
+                                                                   workspace,
+                                                                   workspace_size);
             if(status != rocblas_status_success)
                 return status;
         }
@@ -151,7 +154,8 @@ __attribute__((noinline)) rocblas_status
                                                          incy_64,
                                                          stridey,
                                                          batch_count,
-                                                         workspace);
+                                                         workspace,
+                                                         workspace_size);
                     if(status != rocblas_status_success)
                         return status;
                 }
@@ -199,7 +203,8 @@ __attribute__((noinline)) rocblas_status
                                                          incy_64,
                                                          stridey,
                                                          batch_count,
-                                                         workspace);
+                                                         workspace,
+                                                         workspace_size);
                     if(status != rocblas_status_success)
                         return status;
                 }
@@ -407,7 +412,8 @@ INST_GEMV_BATCHED_TEMPLATE_64(rocblas_double_complex)
         int64_t           incy,                                                \
         rocblas_stride    stridey,                                             \
         int64_t           batch_count,                                         \
-        Tex_*             workspace);
+        Tex_*             workspace,                                           \
+        size_t            workspace_size);
 
 // non _template APIs
 INST_GEMV_MIXED_LAUNCHER_64(rocblas_half, float, rocblas_half)
