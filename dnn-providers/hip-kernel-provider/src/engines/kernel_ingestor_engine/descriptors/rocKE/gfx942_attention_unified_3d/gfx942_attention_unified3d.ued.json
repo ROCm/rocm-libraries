@@ -17,5 +17,8 @@
     "block_size",
     "num_segments"
   ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ],
   "numerical_notes": []
 }

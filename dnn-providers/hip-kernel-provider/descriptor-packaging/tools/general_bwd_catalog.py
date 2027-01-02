@@ -441,6 +441,7 @@ def build_config() -> dict:
         "engine": {
             "name": H.ENGINE_NAME,
             "sdk_version": "1.4.0",
+            "behavior_notes": ["supports_graph_capture"],
             "shared_workspace": "ws.bytes",
         },
         "slots": [

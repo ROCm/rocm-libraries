@@ -19,6 +19,8 @@ authored_subpath: rocKE/attention_general_bwd
 engine:
   name: hipkernel:AttentionGeneralBwd
   sdk_version: 1.4.0
+  behavior_notes:
+  - supports_graph_capture
   shared_workspace: ws.bytes
 slots:
 - name: prep

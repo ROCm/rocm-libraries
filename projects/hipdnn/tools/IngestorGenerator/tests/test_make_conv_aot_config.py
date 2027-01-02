@@ -213,6 +213,10 @@ def test_every_bundle_runs_the_shipped_engines_native_code():
         assert ued["graph_match"] == {
             "native": "hipkernel.gfx950_conv_fwd_aot.graph_match"
         }
+        expected_notes = (
+            ["supports_graph_capture"] if engine == tool.PRODUCT_ENGINE else None
+        )
+        assert ued.get("behavior_notes") == expected_notes
         udd = json.loads((folder / f"{tool.engine_slug(engine)}.udd.json").read_text())
         assert udd["dispatch_symbol"] == "hipkernel.gfx950_conv_fwd_aot.dispatch"
 
@@ -222,7 +226,10 @@ def test_the_seed_is_a_second_engine_with_its_own_ids(seed_specs):
     assert config["engine"]["name"] == _SEED_ENGINE
     assert config["engine"]["native_symbols_from"] == tool.PRODUCT_NATIVE_NAMESPACE
     assert config["authored_subpath"] == "rocKE/gfx950_conv_fwd_aot_seed"
-    assert "native_symbols_from" not in tool.build_config(seed_specs)["engine"]
+    assert "behavior_notes" not in config["engine"]
+    product_config = tool.build_config(seed_specs)
+    assert "native_symbols_from" not in product_config["engine"]
+    assert product_config["engine"]["behavior_notes"] == ["supports_graph_capture"]
     # Both engines load into one process, so neither a document id nor a kernel id
     # may repeat across their bundles.
     ids = {}
