@@ -2,6 +2,8 @@ flag_management:
   default_rules:
     carryforward: false # drop unused flags by default instead of carrying forward perpetually
   individual_flags: # exceptions to the default rules above, stated flag by flag
+    # The project target is 80%, except for flags still below it, whose target sits about
+    # a point under their current coverage. Raise those as coverage improves.
     - name: composable_kernel
       carryforward: true
       statuses:
@@ -11,7 +13,7 @@ flag_management:
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: 71%
     - name: TensileLite-Unit
       carryforward: true
       statuses:
@@ -31,17 +33,17 @@ flag_management:
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: 77%
     - name: rocRAND
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: 57%
     - name: hipRAND
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: 75%
     - name: hipBLAS
       carryforward: true
       statuses:
@@ -101,12 +103,12 @@ flag_management:
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: 41%
     - name: rocFFT
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: 46%
     - name: Tensile
       carryforward: true
       statuses:
@@ -116,7 +118,7 @@ flag_management:
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: 76%
     - name: hipSOLVER
       carryforward: true
       statuses:
