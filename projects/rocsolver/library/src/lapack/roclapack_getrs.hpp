@@ -115,7 +115,7 @@ void rocsolver_getrs_getMemorySize(rocblas_handle handle,
     size_t size_work1, size_work2, size_work3, size_work4;
     rocsolver_trsm_mem<BATCHED, STRIDED, T>(rocblas_side_left, trans, n, nrhs, batch_count,
                                             &size_work1, &size_work2, &size_work3, &size_work4,
-                                            &optim_mem, lda, ldb, inca, incb);
+                                            &optim_mem, false, lda, ldb, inca, incb);
 
     work_helper->set_trsm_optim_mem(optim_mem);
     work_helper->assign_sizes(

@@ -9,6 +9,10 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Changed
 ### Removed
 ### Optimized
+
+* Reduced the device workspace of GETRS, GESV, GETRI_OUTOFPLACE, GEBLTTRF_NPVT and GEBLTTRS_NPVT for
+  the sizes that do not use the TRSM of rocBLAS
+
 ### Resolved issues
 
 * GECON could return a wrong estimate for n larger than the wavefront size (a race in its LACN2
