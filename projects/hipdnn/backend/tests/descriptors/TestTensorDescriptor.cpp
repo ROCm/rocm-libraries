@@ -17,6 +17,7 @@
 
 #include <array>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 using namespace hipdnn_backend;
@@ -131,6 +132,124 @@ TEST_F(TestTensorDescriptor, FinalizeFailsDimsStridesMismatch)
     desc->setAttribute(HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &dataType);
 
     ASSERT_THROW_HIPDNN_STATUS(desc->finalize(), HIPDNN_STATUS_BAD_PARAM);
+}
+
+struct TensorLayoutParam
+{
+    const char* name;
+    std::array<int64_t, 3> dims;
+    std::array<int64_t, 3> strides;
+    hipdnnStatus_t status = HIPDNN_STATUS_BAD_PARAM;
+    hipdnnDataType_t dataType = HIPDNN_DATA_FLOAT;
+};
+
+class TestTensorDescriptorLayout : public TestTensorDescriptor,
+                                   public ::testing::WithParamInterface<TensorLayoutParam>
+{
+};
+
+TEST_P(TestTensorDescriptorLayout, Finalize)
+{
+    const auto& param = GetParam();
+    const auto desc = getDescriptor();
+    desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 3, param.dims.data());
+    desc->setAttribute(HIPDNN_ATTR_TENSOR_STRIDES, HIPDNN_TYPE_INT64, 3, param.strides.data());
+    desc->setAttribute(HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &param.dataType);
+
+    if(param.status == HIPDNN_STATUS_SUCCESS)
+    {
+        desc->finalize();
+        EXPECT_TRUE(desc->isFinalized());
+    }
+    else
+    {
+        ASSERT_THROW_HIPDNN_STATUS(desc->finalize(), param.status);
+        EXPECT_FALSE(desc->isFinalized());
+    }
+}
+
+namespace
+{
+
+constexpr auto OK = HIPDNN_STATUS_SUCCESS;
+constexpr auto BAD = HIPDNN_STATUS_BAD_PARAM;
+constexpr auto MAX_SIZE = std::numeric_limits<int64_t>::max();
+constexpr auto TWO_TO_31 = int64_t{1} << 31;
+constexpr auto TWO_TO_61 = int64_t{1} << 61;
+
+constexpr std::array<TensorLayoutParam, 17> LAYOUTS = {{
+    {"Packed", {2, 3, 1}, {3, 1, 1}, OK},
+    {"Broadcast", {2, 3, 1}, {0, 1, 1}, OK},
+    {"Empty", {2, 0, 3}, {3, 3, 1}, OK},
+    {"LargestFloatSpan", {TWO_TO_61 - 1, 1, 1}, {1, 1, 1}, OK},
+    {"PackedFp4", {MAX_SIZE, 1, 1}, {1, 1, 1}, OK, HIPDNN_DATA_FP4_E2M1},
+    {"PackedFp6", {9, 1, 1}, {1, 1, 1}, OK, HIPDNN_DATA_FP6_E2M3_EXT},
+    {"Fp8Scale", {2, 3, 1}, {3, 1, 1}, OK, HIPDNN_DATA_FP8_E8M0},
+    {"NegativeDim", {2, -1, 4}, {4, 4, 1}},
+    {"MinDim", {2, std::numeric_limits<int64_t>::min(), 1}, {1, 1, 1}},
+    {"NegativeStride", {2, 3, 1}, {-3, 1, 1}},
+    {"EmptyNegativeStride", {2, 0, 1}, {-3, 1, 1}},
+    {"ElementCountOverflow", {TWO_TO_31, TWO_TO_31, 4}, {0, 0, 1}},
+    {"PackedByteSpanOverflow", {TWO_TO_61, 1, 1}, {1, 1, 1}},
+    {"StridedByteSpanOverflow", {2, 1, 1}, {TWO_TO_61 - 1, 1, 1}},
+    {"StrideProductOverflow", {3, 1, 1}, {MAX_SIZE, 1, 1}, BAD, HIPDNN_DATA_INT8},
+    {"OffsetSumOverflow", {2, 3, 1}, {MAX_SIZE - 2, 2, 1}, BAD, HIPDNN_DATA_INT8},
+    {"LastElementOverflow", {2, 1, 1}, {MAX_SIZE, 1, 1}, BAD, HIPDNN_DATA_INT8},
+}};
+
+}
+
+INSTANTIATE_TEST_SUITE_P(Layouts,
+                         TestTensorDescriptorLayout,
+                         ::testing::ValuesIn(LAYOUTS),
+                         [](const ::testing::TestParamInfo<TensorLayoutParam>& testCase) {
+                             return testCase.param.name;
+                         });
+
+TEST_F(TestTensorDescriptor, FinalizeRejectsInvalidByteAlignment)
+{
+    const auto desc = getDescriptor();
+    setRequiredAttributes();
+    for(const auto alignment : {-int64_t{16}, int64_t{0}, int64_t{3}})
+    {
+        SCOPED_TRACE(alignment);
+        desc->setAttribute(HIPDNN_ATTR_TENSOR_BYTE_ALIGNMENT, HIPDNN_TYPE_INT64, 1, &alignment);
+        ASSERT_THROW_HIPDNN_STATUS(desc->finalize(), HIPDNN_STATUS_BAD_PARAM);
+        ASSERT_FALSE(desc->isFinalized());
+    }
+    const int64_t alignment = 32;
+    desc->setAttribute(HIPDNN_ATTR_TENSOR_BYTE_ALIGNMENT, HIPDNN_TYPE_INT64, 1, &alignment);
+    desc->finalize();
+    EXPECT_TRUE(desc->isFinalized());
+}
+
+TEST_F(TestTensorDescriptor, RejectsDataTypeChangeWithStoredValue)
+{
+    const auto desc = getDescriptor();
+    setRequiredAttributes();
+    const std::array<int64_t, 1> scalarLayout = {1};
+    desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 1, scalarLayout.data());
+    desc->setAttribute(HIPDNN_ATTR_TENSOR_STRIDES, HIPDNN_TYPE_INT64, 1, scalarLayout.data());
+    const float value = 1.5f;
+    desc->setAttribute(HIPDNN_ATTR_TENSOR_VALUE_EXT, HIPDNN_TYPE_CHAR, sizeof(value), &value);
+    const auto originalType = HIPDNN_DATA_FLOAT;
+    desc->setAttribute(HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &originalType);
+
+    for(const auto type : {HIPDNN_DATA_DOUBLE, HIPDNN_DATA_INT32})
+    {
+        SCOPED_TRACE(type);
+        ASSERT_THROW_HIPDNN_STATUS(
+            desc->setAttribute(HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &type),
+            HIPDNN_STATUS_BAD_PARAM);
+    }
+    desc->finalize();
+
+    float retrieved = 0;
+    int64_t byteCount = 0;
+    desc->getAttribute(
+        HIPDNN_ATTR_TENSOR_VALUE_EXT, HIPDNN_TYPE_CHAR, sizeof(retrieved), &byteCount, &retrieved);
+    EXPECT_FLOAT_EQ(retrieved, value);
+    EXPECT_EQ(byteCount, static_cast<int64_t>(sizeof(value)));
 }
 
 // =============================================================================

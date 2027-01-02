@@ -345,6 +345,19 @@ Backend descriptor types
 
 The backend uses descriptors as opaque handles to manage different aspects of graph execution:
 
+Tensor descriptor (``HIPDNN_BACKEND_TENSOR_DESCRIPTOR``)
+--------------------------------------------------------
+
+``hipdnnBackendFinalize()`` returns ``HIPDNN_STATUS_BAD_PARAM`` for a tensor
+with a negative dimension or stride, or with a byte alignment that is not a
+positive power of two. The element count and the byte span through the last
+addressed element must fit in a signed 64-bit integer. A zero dimension
+gives an empty tensor. A zero stride remains valid for a broadcast axis.
+
+After you set ``HIPDNN_ATTR_TENSOR_VALUE_EXT``, an attempt to change the
+tensor's data type returns ``HIPDNN_STATUS_BAD_PARAM`` and keeps the original
+type and value.
+
 Operation graph descriptor (``HIPDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR``)
 -------------------------------------------------------------------------
 
