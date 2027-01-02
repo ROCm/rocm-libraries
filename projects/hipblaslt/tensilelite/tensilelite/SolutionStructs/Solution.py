@@ -4619,6 +4619,14 @@ class Solution(collections.abc.Mapping):
       if state["TDMInst"]:
         reject(state, printRejectionReason, "BufferLoad=0 does not support TDMInst")
         return
+      # A flat epilogue vector load never adds the vector's base pointer. Its address is the 32-bit
+      # offset register and the next one, and a null vector is not suppressed before the load.
+      if problemType["UseScaleAlphaVec"]:
+        reject(state, printRejectionReason, "BufferLoad=0 does not support UseScaleAlphaVec (flat loads have no vector base address and no null suppression)")
+        return
+      if problemType["UseScaleAB"] == "Vector":
+        reject(state, printRejectionReason, "BufferLoad=0 does not support UseScaleAB=Vector (flat loads have no vector base address and no null suppression)")
+        return
 
     #These modes only work under certain conditions, apply them here:
     #  - The "NoLoad" loop is only generated if PrefetchGlobalRead>0
