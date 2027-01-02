@@ -11,8 +11,8 @@ from __future__ import annotations
 from dataclasses import replace
 
 from ..cfg_edit import CfgEdit
-from ..nodes import CondGoto, CondChain
-from .early_exit import _drain_chain
+from ..nodes import BlockRoleKind, CondGoto, CondChain
+from .early_exit import _drain_chain, _drain_entry
 from ..analyses.cfg import NaturalLoops
 from .base import Pass
 
@@ -33,6 +33,8 @@ _SCAFFOLD_LABEL = {
     # the peeled generation a short trip skips; TensileLite spells the pair skipPGR<PGR>_1/_2 and
     # `open/closePrefetchGlobalRead2orMore` own both labels.
     "prefetch_guard": "skipPGR",
+    # the outer loop's back-edge, back to the per-tile setup
+    "tile_back_edge": "PersistentLoopStart",
 }
 
 
@@ -74,10 +76,17 @@ def _label_guard_arms(cfg, loops):
     prog = cfg.prog
     for lab, blk in list(prog.blocks.items()):
         t = blk.term
+        kind = blk.block_role.kind
+        if kind in (
+            BlockRoleKind.PERSIST_GUARD,
+            BlockRoleKind.PAP_GUARD,
+            BlockRoleKind.RAP_REUSE_GUARD,
+        ):
+            continue                                # the tile scheduler owns this branch
         if isinstance(t, CondChain):
             if any(p.label for p, _tgt in t.arms) or t.default_label:
                 continue                            # already labelled
-            drains = _drain_chain(prog)
+            drains = tuple(_drain_entry(prog, d) for d in _drain_chain(prog))
             deepest = drains[-1] if drains else None
             base = _SCAFFOLD_LABEL["early_exit"]
             arms = []
@@ -102,7 +111,11 @@ def _label_guard_arms(cfg, loops):
         # A CondGoto that branches out of a loop it is inside is the loop-exit compare; one that
         # is outside every loop guards the entry to it. Both read off the back-edges, so an
         # unrolled body whose copies each test the counter needs no special case.
-        if lab in loops.exiting:
+        if kind is BlockRoleKind.TILE_CLOSE:
+            role = "tile_back_edge"
+        elif kind is BlockRoleKind.RAP_SECTION or lab in loops.exiting or t.f_target in tuple(
+                _drain_entry(prog, d) for d in _drain_chain(prog)[:1]):
+            # Skipping the loop for the first drain lands on the same LoopEndL as leaving it.
             role = "back_edge"
         else:
             role = "peel_validity"

@@ -92,4 +92,7 @@ class Gl2PrefetchRegions(Analysis):
         placement is one per `_loopBody` call and `_loopBody` is called once per loop copy
         (`KernelWriter.py` ~6288).
         """
-        return block.block_role.kind is BlockRoleKind.STEADY_COPY
+        return block.block_role.kind in (
+            BlockRoleKind.STEADY_COPY,
+            BlockRoleKind.RAP_SECTION,
+        )

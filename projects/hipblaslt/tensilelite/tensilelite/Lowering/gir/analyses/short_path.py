@@ -19,10 +19,12 @@ from ..nodes import (
     Move,
     RelativePhase,
     chunk_index,
+    pipeline_entry,
     folded_frame_base,
 )
 from ..edge_state import Assign
 from ..analysis import Analysis
+from .trip_domains import trip_symbol
 
 
 FOLD, SPLIT, UNSOUND, NA, VACUOUS = "fold", "split", "unsound", "n/a", "vacuous"
@@ -401,7 +403,7 @@ class ShortPathFold(Analysis):
             return FoldVerdict(NA, "no short arm in this Program (M == 0, or already folded)")
 
         # The folded path: prologue then drain chain in structural role order.
-        pro = prog.entry
+        pro = pipeline_entry(prog)
         drains = sorted((lab for lab, b in prog.blocks.items()
                          if b.block_role.kind is BlockRoleKind.DRAIN),
                         key=lambda label: chunk_index(
@@ -419,13 +421,15 @@ class ShortPathFold(Analysis):
         drain_step = {lab: i for i, lab in enumerate(drains)}
         short_step = {lab: i for i, lab in enumerate(short_labels)}
         entry = _entry_gens(prog)
+        cold = tuple(lab for lab, b in prog.blocks.items()
+                     if b.block_role.kind is BlockRoleKind.PAP_COLD_LOAD)
 
         free_axes = prog.meta.get("free_axes", {})
         # An "extra" is an instruction with no CONSUMER key.  It is not thereby uncorresponded.
         f_reach, f_keys, extras, f_providers, f_nodes = _trace(
-            prog, folded_labels, entry, drain_step.get, free_axes)
+            prog, cold + folded_labels, entry, drain_step.get, free_axes)
         s_reach, s_keys, _, _s_providers, _s_nodes = _trace(
-            prog, short_labels, entry, short_step.get, free_axes)
+            prog, cold + short_labels, entry, short_step.get, free_axes)
 
         # F1 -- coverage: every COMPUTE the short arm performs must also happen on the folded path.
         # Restricted to `wmma` for the same reason F2 is (below): the two shapes deliberately read
@@ -456,12 +460,13 @@ def _folded_producer(f_map, loc, s_src):
 
 def _arm_is_unreachable(prog):
     """Is the `T < ...` arm dead code?  DERIVED from the peel-validity guard, not from M."""
-    entry = prog.blocks.get(prog.entry)
+    entry = prog.blocks.get(pipeline_entry(prog))
     term = entry.term if entry is not None else None
     if not isinstance(term, CondGoto):
         return False
     p = term.pred
-    if p.lhs != "T" or p.rhs.var:
+    sym = trip_symbol(prog) or "T"
+    if p.lhs != sym or p.rhs.var:
         return False
     m = p.rhs.const
     # loop entered iff `T > m` (strict) or `T >= m`; the arm takes the complement.

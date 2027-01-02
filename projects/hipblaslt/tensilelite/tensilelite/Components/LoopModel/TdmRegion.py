@@ -292,8 +292,8 @@ def tdm_load_region_open(writer, kernel, tP, memToken, in_tail_loop):
           and (isPersistent(kernel) or isStreamK(kernel))):
     raise NotImplementedError(
         f"tdmLoadRegionGir({tc}): a persistent or Stream-K grid selects the tail's LDS bank per "
-        f"tile (PAP bank select), which GIR does not model, and both are rejected under "
-        f"UseLoopModel (#236).  The ordinary tail rebinds both pointers itself.")
+        f"tile (PAP bank select), which GIR does not model (#236).  The scaffold's own tail load "
+        f"does it.")
   comp: TensorDataMoverLoad = TensorDataMoverLoad.find(writer)
   comp.setMemToken([int(t) for t in memToken])
   is_iter = tdmGirIsIter(writer, kernel, tc)
@@ -432,14 +432,16 @@ def tailFoldRegionKSave(writer, kernel, tc) -> Optional[str]:
   """The SGPR holding `tc`'s folded K extent across its region walk, or None when it owes none.
 
   ONE reading, shared by the `defineSgpr` that declares it and the walk that uses it, so the
-  declaration and the use cannot drift apart.
+  declaration and the use cannot drift apart. Keyed by the physical descriptor owner so a fused
+  set (e.g. TDMFuse=0 ``{A, B}``) allocates one save SGPR instead of a dead copy per alias.
   """
   if not kernel.get("_TailFolding", False) or not kernel.get(f"enableTDM{tc}", False):
     return None
   # Only a DU split steps K; an MT split walks the free axis and leaves the extent alone.
   if not writer.tdmSplitUnrollRegionMembers(kernel, tc):
     return None
-  return f"tdm{tc}TailFoldK"
+  owner = writer.tdmDescriptorOwners(kernel).get(tc, tc)
+  return f"tdm{owner}TailFoldK"
 
 
 def _tailFoldRegionKDim(writer, kernel, tP, mod, back: bool, fold_tmp=None) -> None:

@@ -305,6 +305,9 @@ def _dials_from_shapes(kernel, shapes):
     if shape.reloads and auto and not explicitVa:
       clr = 1
     va = value("VgprAlloc" + side)
+    if (auto and explicitVa and shape.residentTiles % shape.unit == 0
+        and va == max(1, shape.residentTiles // shape.unit * vg)):
+      clr = 1
     if va == -1:
       if clr == 0:
         if shape.splitUnit > 1 or vg > 1:

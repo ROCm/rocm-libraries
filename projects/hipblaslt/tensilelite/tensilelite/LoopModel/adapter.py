@@ -107,6 +107,10 @@ DEFAULTS = {
     "ReadCoverage": {},
     "ReadCoverageStride": {},
     "PerRegionCompletion": False,
+    "Persistent": False,
+    "PrefetchAcrossPersistent": False,
+    "ReuseAcrossPersistent": 0,
+    "RAPNumResidentKTiles": 0,
 }
 
 
@@ -218,9 +222,28 @@ def _build_ord(fanM, fanN, kernel, substeps, splits):
         for name, extent in axis_values
     })
     axes = {name: Axis(name, extents[name]) for name in AXIS_NAMES}
+    outer = []
+    persistent = bool(kernel.get("Persistent", False))
+    rap = int(kernel.get("ReuseAcrossPersistent", 0) or 0) if persistent else 0
+    if rap not in (0, 1, 2):
+        raise ValueError(
+            "ReuseAcrossPersistent must be 0, 1, or 2, got %r" % (rap,)
+        )
+    if persistent:
+        if rap:
+            resident_mode = Axis("resident", 0)
+            reuse_mode = Axis("reuse", 0)
+            axes["resident"] = resident_mode
+            axes["reuse"] = reuse_mode
+            outer.extend((resident_mode, reuse_mode))
+        else:
+            persist_mode = Axis("persist", 0)
+            axes["persist"] = persist_mode
+            outer.append(persist_mode)
     iter_mode = Axis("iter", 0)
     axes["iter"] = iter_mode
-    ord_ = [iter_mode] + [
+    outer.append(iter_mode)
+    ord_ = outer + [
         axes[str(name)] for name, _extent in axis_values
     ]
     m_inner = extents["Mi"]
@@ -673,17 +696,42 @@ def _build_theta(
 ):
     """The retime matrix `off`, the copy-side wave partition, and the assembled Theta."""
     waves = max(1, int(kernel["NumWaves"]))
+    reduction_axis = next(
+        (axis.name for axis in reversed(nest.ord_)
+         if axis.extent.constant_value == 0),
+        nest.ord_[0].name,
+    )
     read_requests = _read_off_requests(
-        kernel, operands, nest.ord_[0].name, copy_depth, read_depth)
+        kernel, operands, reduction_axis, copy_depth, read_depth)
     if waves > 1:
         assignment = _with_copy_shares(
             assignment, agent_inputs,
             _copy_wave_shares(view, groups, operands, waves, kernel))
+    persistent = bool(kernel.get("Persistent", False))
+    rap = int(kernel.get("ReuseAcrossPersistent", 0) or 0) if persistent else 0
+    if rap not in (0, 1, 2):
+        raise ValueError(
+            "ReuseAcrossPersistent must be 0, 1, or 2, got %r" % (rap,)
+        )
+    rap_ktiles = 0
+    if rap:
+        from .theta import rap_min_resident_ktiles
+        min_ktiles = rap_min_resident_ktiles(copy_depth)
+        stated = int(kernel.get("RAPNumResidentKTiles", 0) or 0)
+        if stated and stated < min_ktiles:
+            raise ValueError(
+                "RAPNumResidentKTiles=%d must be >= %d (PrefetchGlobalRead + 1)"
+                % (stated, min_ktiles)
+            )
+        rap_ktiles = stated or min_ktiles
     theta = Theta(operands=operands, ord=tuple(nest.ord_), reg_bytes=REG_BYTES, lanes=WAVE32,
                   fused_copy_groups=groups, agent_assignment=assignment, wave_count=waves,
                   per_region_completion=bool(kernel["PerRegionCompletion"]),
                   suppress_no_load_loop=bool(kernel.get("SuppressNoLoadLoop", False)),
-                  tail_loop=not bool(kernel.get("NoTailLoop", False)))
+                  tail_loop=not bool(kernel.get("NoTailLoop", False)),
+                  prefetch_across_persistent=bool(kernel.get("PrefetchAcrossPersistent", False)),
+                  reuse_across_persistent=rap,
+                  rap_resident_ktiles=rap_ktiles)
     for operand in theta.operands:
         if operand.movements and operand.fragment:
             operand.fragment.grouping_mode = geometry.grouping_mode_name(theta, operand)
@@ -900,6 +948,9 @@ def _set_register_depths(theta, kernel):
         else:
             operand.fragment.carrier_slot = 0
             depth = min(alloc, geometry.ring_period(theta, operand)) if clamped else alloc
+        if operand.name in theta.rap_resident_operands():
+            from .quantities import rap_resident_register_buffers
+            depth = rap_resident_register_buffers(theta, operand)
         unit = geometry.prefetch_unit_tiles(theta, operand)
         if not geometry.group_divides_unit(unit, vg):
             raise RuntimeError(

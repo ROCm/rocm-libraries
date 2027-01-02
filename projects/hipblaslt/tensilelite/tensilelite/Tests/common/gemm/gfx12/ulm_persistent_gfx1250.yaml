@@ -1,0 +1,682 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# UseLoopModel inside the persistent loop. Each entry is one problem type; its Groups name the modes:
+#   DataParallel (DP)   whole tiles                 StreamK (SK3)   a slice of a tile's K
+#   PrefetchAcrossPersistent (PAP)                  ClusterDim      TDM multicast between workgroups
+#   ReuseAcrossPersistent (RAP) with VgprGroup/VgprAlloc; rap_gfx1250.yaml sweeps RAP itself
+# Sizes are shared by the modes of a group, so each list holds:
+#   - more tiles than workgroups: only from its second tile on does a workgroup depend on the reset
+#     at the tile boundary, and on what PAP loaded before it
+#   - for SK3, a tile count that does not divide the workgroups, with and without a K tail, and few
+#     tiles with a long K (parallel reduction) or a shorter one (tree reduction)
+#   - no whole iteration, exactly one (which skips the steady loop), and odd and even counts
+# UniformSummationOrder is off because it refuses StreamK's uneven splits.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # not supported by arch
+GlobalParameters:
+  PrintSolutionRejectionReason: True
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: False
+  BoundsCheck: 0
+  ValidationMaxToPrint: 4
+  ValidationPrintValids: False
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeD: 2
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 1
+  DataInitTypeBias: 3
+  DataInitTypeScaleAlphaVec: 3
+  NumWarmups: 0
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: False
+  Architecture: gfx1250
+  KeepBuildTmp: False
+  PrintLevel: 2
+  UniformSummationOrder: 0
+  CodeObjectVersion: "4"
+
+BenchmarkProblems:
+
+  # bf16 NT: one and two prefetched tiles, whole and split loads.
+  -
+    -
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      TransposeA: False
+      TransposeB: True
+      HighPrecisionAccumulate: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [128]
+        - LDSTrInst: [true]
+        - SourceSwap: [false]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalReadA: [1]
+        - PrefetchLocalReadB: [1]
+        - WmmaInnerOrder: [1, 3]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel, TDMSplitA: [0, 1], TDMSplitB: 0}
+            - {TileProcessingStrategy: StreamK, TDMSplitA: [0, 1], TDMSplitB: 0}
+            - {TileProcessingStrategy: DataParallel, PrefetchAcrossPersistent: 1, PrefetchLocalReadA: [0, 1]}
+            - {TileProcessingStrategy: StreamK, PrefetchAcrossPersistent: 1, PrefetchLocalReadA: [0, 1]}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 4096, 1, 512]
+          - Exact: [4095, 4033, 1, 640]
+          - Exact: [4096, 4096, 1, 128]
+          - Exact: [4096, 4096, 1, 97]
+          - Exact: [2049, 1025, 3, 385]
+          - Exact: [128, 128, 1, 256]
+          - Exact: [2560, 2432, 1, 512]
+          - Exact: [2943, 2045, 1, 800]
+          - Exact: [384, 256, 1, 8192]
+          - Exact: [385, 255, 2, 2240]
+
+    # Clustered: sizes that do and do not fill the last cluster.
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [128]
+        - LDSTrInst: [true]
+        - SourceSwap: [false]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalReadA: [1]
+        - PrefetchLocalReadB: [1]
+        - WmmaInnerOrder: [1]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel, ClusterDim: [[2, 1], [1, 2], [2, 2]]}
+            - {TileProcessingStrategy: DataParallel, PrefetchAcrossPersistent: 1, ClusterDim: [[2, 1], [2, 2]]}
+            - {TileProcessingStrategy: StreamK, ClusterDim: [[2, 1], [2, 2], [4, 4]], TDMSplitA: [0, 1], TDMSplitB: 0}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2560, 2432, 1, 512]
+          - Exact: [2943, 2045, 1, 800]
+          - Exact: [640, 512, 1, 64]
+          - Exact: [640, 512, 1, 128]
+          - Exact: [640, 512, 1, 256]
+          - Exact: [385, 255, 2, 1024]
+          - Exact: [384, 256, 1, 8192]
+          - Exact: [385, 255, 2, 2240]
+          - Exact: [1024, 1024, 1, 64]
+          - Exact: [1024, 1024, 1, 128]
+
+    # PAP with VgprGroup/VgprAlloc: the dials that keep the no-load loop, which PAP needs.
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - PrefetchAcrossPersistent: [1]
+        - DepthU: [64]
+        - LDSTrInst: [true]
+        - SourceSwap: [false]
+        - PrefetchGlobalRead: [2]
+        - WmmaInnerOrder: [1]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel}
+            - {TileProcessingStrategy: StreamK}
+          -
+            - {PrefetchLocalReadA: 1, VgprGroupA: 2, VgprAllocA: 2, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {PrefetchLocalReadA: 3, VgprGroupA: 2, VgprAllocA: 4, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {PrefetchLocalReadA: 1, VgprGroupA: -1, VgprAllocA: -1, PrefetchLocalReadB: 3, VgprGroupB: 2, VgprAllocB: 4}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2560, 2432, 1, 256]
+          - Exact: [2943, 2045, 1, 400]
+          - Exact: [385, 255, 2, 1120]
+          - Exact: [640, 512, 1, 64]
+
+  # f8 TN without a drain: the steady loop runs to the last iteration and silences its last loads.
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: F8
+      ComputeDataType: s
+      TransposeA: True
+      TransposeB: False
+      HighPrecisionAccumulate: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8, 8,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256]
+        - LDSTrInst: [false]
+        - SourceSwap: [true]
+        - PrefetchGlobalRead: [2]
+        - TDMIterateMode: [0]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel, HalfPLR: [1, 3]}
+            - {TileProcessingStrategy: StreamK, HalfPLR: [1, 3]}
+            - {TileProcessingStrategy: StreamK, ClusterDim: [[2, 2], [4, 4]], HalfPLR: [1, 3]}
+            - {TileProcessingStrategy: StreamK, ClusterDim: [[2, 2], [4, 4]], HalfPLR: 1, PrefetchGL2: [1, 2]}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [8192, 8192, 1, 1024]
+          - Exact: [8191, 8065, 1, 1280]
+          - Exact: [8192, 8192, 1, 256]
+          - Exact: [8192, 8192, 1, 272]
+          - Exact: [4097, 4097, 3, 784]
+          - Exact: [5120, 4864, 1, 1024]
+          - Exact: [5887, 4093, 1, 1600]
+          - Exact: [768, 512, 1, 16384]
+          - Exact: [769, 511, 2, 4480]
+          - Exact: [1024, 1024, 1, 128]
+
+  # bf16 TN with a separate tail loop, which reads and writes LDS buffer 0 whatever the main loop left.
+  -
+    -
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      TransposeA: True
+      TransposeB: False
+      HighPrecisionAccumulate: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  8, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [64, 128]
+        - LDSTrInst: [false]
+        - SourceSwap: [false]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - LocalReadVectorWidth: [8]
+        - TDMIterateMode: [0]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel, TDMSplit: true}
+            - {TileProcessingStrategy: StreamK, TDMSplit: true}
+            - {TileProcessingStrategy: StreamK, ClusterDim: [[2, 2]], TDMSplit: true}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [8192, 8192, 1, 512]
+          - Exact: [8191, 8065, 1, 672]
+          - Exact: [8192, 8192, 1, 224]
+          - Exact: [8192, 8192, 1, 33]
+          - Exact: [4097, 4097, 3, 417]
+          - Exact: [5120, 2432, 1, 512]
+          - Exact: [5887, 2045, 1, 800]
+          - Exact: [768, 256, 1, 8192]
+          - Exact: [769, 255, 2, 2240]
+          - Exact: [640, 512, 1, 32]
+
+  # PAP with a separate tail loop: swizzling A disables tail folding at a power-of-two DepthU. The tail
+  # must stay off the bank PAP loads. A batched M has to be a multiple of 16.
+  -
+    -
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      SwizzleTensorA: True
+      TransposeA: True
+      TransposeB: False
+      HighPrecisionAccumulate: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - PrefetchAcrossPersistent: [1]
+        - DepthU: [128]
+        - LDSTrInst: [false]
+        - SourceSwap: [false]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel}
+            - {TileProcessingStrategy: StreamK}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 4096, 1, 512]
+          - Exact: [4096, 4033, 1, 544]
+          - Exact: [4096, 4096, 1, 160]
+          - Exact: [4096, 4096, 1, 64]
+          - Exact: [2048, 1025, 3, 416]
+          - Exact: [2560, 2432, 1, 512]
+          - Exact: [2943, 2045, 1, 800]
+          - Exact: [384, 256, 1, 8192]
+          - Exact: [400, 255, 2, 2240]
+
+  # MX f8 TN: the scales ride their data tensor's loads.
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+      TransposeA: True
+      TransposeB: False
+      HighPrecisionAccumulate: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [512]
+        - LDSTrInst: [false]
+        - SourceSwap: [false]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WmmaInnerOrder: [1]
+        - PrefetchLocalReadA: [1]
+        - PrefetchLocalReadB: [1]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel, PrefetchGlobalRead: [1, 2], HalfPLR: [0, 1]}
+            - {TileProcessingStrategy: StreamK, PrefetchGlobalRead: [1, 2], HalfPLR: [0, 1]}
+            - {TileProcessingStrategy: DataParallel, PrefetchAcrossPersistent: 1, PrefetchGlobalRead: [1, 2]}
+            - {TileProcessingStrategy: StreamK, PrefetchAcrossPersistent: 1, PrefetchGlobalRead: [1, 2]}
+            - {TileProcessingStrategy: StreamK, ClusterDim: [[2, 2], [4, 4]], PrefetchGlobalRead: 2, HalfPLR: [0, 1], TDMFuse: [0, 1]}
+            - {TileProcessingStrategy: DataParallel, PrefetchAcrossPersistent: 1, ClusterDim: [[2, 2]], PrefetchGlobalRead: [1, 2], TDMFuse: [0, 1]}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 4096, 1, 2048]
+          - Exact: [4095, 4033, 1, 1568]
+          - Exact: [4096, 4096, 1, 512]
+          - Exact: [2049, 1025, 3, 672]
+          - Exact: [2560, 2432, 1, 2048]
+          - Exact: [2943, 2045, 1, 3200]
+          - Exact: [384, 256, 1, 32768]
+          - Exact: [385, 255, 2, 8960]
+          - Exact: [1024, 1024, 1, 256]
+
+    # VgprGroup cuts a prefetched unit into pieces, VgprAlloc is how many of them the ring holds. PAP takes
+    # only the dials that keep the no-load loop.
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256]
+        - PrefetchGlobalRead: [2]
+        - LDSTrInst: [false]
+        - SourceSwap: [false]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - WmmaInnerOrder: [1]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel}
+            - {TileProcessingStrategy: StreamK}
+          -
+            - {PrefetchLocalReadA: 1, VgprGroupA: 2, VgprAllocA: 2, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {PrefetchLocalReadA: 2, VgprGroupA: 2, VgprAllocA: 3, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {PrefetchLocalReadA: 1, VgprGroupA: -1, VgprAllocA: -1, PrefetchLocalReadB: 2, VgprGroupB: 2, VgprAllocB: 3}
+            - {PrefetchLocalReadA: 4, VgprGroupA: 4, VgprAllocA: 5, PrefetchLocalReadB: 4, VgprGroupB: 4, VgprAllocB: 5}
+            - {PrefetchLocalReadA: 1, VgprGroupA: 1, VgprAllocA: 4, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {PrefetchLocalReadA: 1, VgprGroupA: -1, VgprAllocA: -1, PrefetchLocalReadB: 1, VgprGroupB: 1, VgprAllocB: 4}
+            - {PrefetchLocalReadA: 3, VgprGroupA: 2, VgprAllocA: 4, PrefetchLocalReadB: 3, VgprGroupB: 2, VgprAllocB: 4}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2560, 2432, 1, 1024]
+          - Exact: [2943, 2045, 1, 1600]
+          - Exact: [385, 255, 2, 4480]
+          - Exact: [640, 512, 1, 256]
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - PrefetchAcrossPersistent: [1]
+        - DepthU: [256]
+        - PrefetchGlobalRead: [2]
+        - LDSTrInst: [false]
+        - SourceSwap: [false]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - WmmaInnerOrder: [1]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel}
+            - {TileProcessingStrategy: StreamK}
+          -
+            - {PrefetchLocalReadA: 1, VgprGroupA: 2, VgprAllocA: 2, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2560, 2432, 1, 1024]
+          - Exact: [2943, 2045, 1, 1600]
+          - Exact: [385, 255, 2, 4480]
+          - Exact: [640, 512, 1, 256]
+
+    # With RAP the resident operand (A for 1, B for 2) is in registers whole: VgprGroup still cuts it, and
+    # its VgprAlloc derives to that size, so it is left at -1. The other operand's ring follows both. K stops
+    # at the resident block.
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - TileProcessingStrategy: [DataParallel]
+        - PrefetchAcrossPersistent: [0, 1]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - PrefetchGlobalRead: [2]
+        - LDSTrInst: [false]
+        - SourceSwap: [false]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - WmmaInnerOrder: [1]
+        - Groups:
+          -
+            - {ReuseAcrossPersistent: 1, PrefetchLocalReadA: 1, VgprGroupA: -1, VgprAllocA: -1, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {ReuseAcrossPersistent: 1, PrefetchLocalReadA: 1, VgprGroupA: -1, VgprAllocA: -1, PrefetchLocalReadB: 1, VgprGroupB: 2, VgprAllocB: 2}
+            - {ReuseAcrossPersistent: 1, PrefetchLocalReadA: 1, VgprGroupA: 2, VgprAllocA: -1, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {ReuseAcrossPersistent: 1, PrefetchLocalReadA: 2, VgprGroupA: 2, VgprAllocA: -1, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {ReuseAcrossPersistent: 1, PrefetchLocalReadA: 1, VgprGroupA: -1, VgprAllocA: -1, PrefetchLocalReadB: 1, VgprGroupB: 2, VgprAllocB: 3}
+            - {ReuseAcrossPersistent: 1, PrefetchLocalReadA: 4, VgprGroupA: 4, VgprAllocA: -1, PrefetchLocalReadB: 4, VgprGroupB: 4, VgprAllocB: 5}
+            - {ReuseAcrossPersistent: 2, PrefetchLocalReadA: 1, VgprGroupA: -1, VgprAllocA: -1, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {ReuseAcrossPersistent: 2, PrefetchLocalReadA: 1, VgprGroupA: -1, VgprAllocA: -1, PrefetchLocalReadB: 1, VgprGroupB: 2, VgprAllocB: -1}
+            - {ReuseAcrossPersistent: 2, PrefetchLocalReadA: 1, VgprGroupA: 2, VgprAllocA: 2, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {ReuseAcrossPersistent: 2, PrefetchLocalReadA: 1, VgprGroupA: 2, VgprAllocA: 3, PrefetchLocalReadB: 1, VgprGroupB: -1, VgprAllocB: -1}
+            - {ReuseAcrossPersistent: 2, PrefetchLocalReadA: 1, VgprGroupA: -1, VgprAllocA: -1, PrefetchLocalReadB: 2, VgprGroupB: 2, VgprAllocB: -1}
+            - {ReuseAcrossPersistent: 2, PrefetchLocalReadA: 4, VgprGroupA: 4, VgprAllocA: 5, PrefetchLocalReadB: 4, VgprGroupB: 4, VgprAllocB: -1}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2560, 2432, 1, 1024]
+          - Exact: [2943, 2045, 1, 768]
+          - Exact: [385, 255, 2, 512]
+          - Exact: [640, 512, 1, 256]
+
+    # WmmaFactor (M, N, K and outer order) across DP, StreamK, PAP and ClusterDim.
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256]
+        - PrefetchGlobalRead: [2]
+        - LDSTrInst: [false]
+        - SourceSwap: [false]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel, PrefetchAcrossPersistent: 0, ClusterDim: [[1, 1]]}
+            - {TileProcessingStrategy: StreamK,      PrefetchAcrossPersistent: 0, ClusterDim: [[1, 1]]}
+            - {TileProcessingStrategy: DataParallel, PrefetchAcrossPersistent: 1, ClusterDim: [[1, 1]]}
+            - {TileProcessingStrategy: StreamK,      PrefetchAcrossPersistent: 1, ClusterDim: [[1, 1]]}
+            - {TileProcessingStrategy: StreamK,      PrefetchAcrossPersistent: 0, ClusterDim: [[2, 2]]}
+            - {TileProcessingStrategy: DataParallel, PrefetchAcrossPersistent: 1, ClusterDim: [[2, 2]]}
+          -
+            - {WmmaFactorM: 2, WmmaFactorN: 1, WmmaFactorK: 1, WmmaOuterOrder: 1, WmmaInnerOrder: 1}
+            - {WmmaFactorM: 1, WmmaFactorN: 2, WmmaFactorK: 1, WmmaOuterOrder: 2, WmmaInnerOrder: 2}
+            - {WmmaFactorM: 1, WmmaFactorN: 1, WmmaFactorK: 2, WmmaOuterOrder: 3, WmmaInnerOrder: 1}
+            - {WmmaFactorM: 2, WmmaFactorN: 2, WmmaFactorK: 1, WmmaOuterOrder: 3, WmmaInnerOrder: 1}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2560, 2432, 1, 1024]
+          - Exact: [2943, 2045, 1, 1600]
+          - Exact: [385, 255, 2, 4480]
+          - Exact: [640, 512, 1, 256]
+
+    # WmmaFactor + VgprGroup under RAP and PAP+RAP: the resident VgprAlloc scales with ring_period * R.
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - TileProcessingStrategy: [DataParallel]
+        - ReuseAcrossPersistent: [1, 2]
+        - PrefetchAcrossPersistent: [0, 1]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - PrefetchGlobalRead: [2]
+        - LDSTrInst: [false]
+        - SourceSwap: [false]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - Groups:
+          -
+            - {WmmaFactorM: 2, WmmaFactorN: 1, WmmaFactorK: 1, WmmaOuterOrder: 1, WmmaInnerOrder: 1, VgprGroupA: 2, VgprGroupB: -1}
+            - {WmmaFactorM: 1, WmmaFactorN: 2, WmmaFactorK: 1, WmmaOuterOrder: 2, WmmaInnerOrder: 2, VgprGroupA: -1, VgprGroupB: 2}
+            - {WmmaFactorM: 1, WmmaFactorN: 1, WmmaFactorK: 2, WmmaOuterOrder: 3, WmmaInnerOrder: 1, VgprGroupA: -1, VgprGroupB: -1}
+            - {WmmaFactorM: 2, WmmaFactorN: 2, WmmaFactorK: 1, WmmaOuterOrder: 3, WmmaInnerOrder: 1, VgprGroupA: 2, VgprGroupB: 2}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2560, 2432, 1, 1024]
+          - Exact: [2943, 2045, 1, 768]
+          - Exact: [385, 255, 2, 512]
+          - Exact: [640, 512, 1, 256]
+
+  # bf16 TN with bias and scaleAlphaVec, stored with and without TDM: the store itself reads LDS that the
+  # next tile's first loads overwrite, and must not overlap the bank PAP loads.
+  -
+    -
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      UseBias: 1
+      UseScaleAlphaVec: 1
+      BiasDataTypeList: ['s']
+      TransposeA: True
+      TransposeB: False
+      HighPrecisionAccumulate: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [128]
+        - LDSTrInst: [false]
+        - SourceSwap: [true]
+        - PrefetchGlobalRead: [1, 2]
+        - StoreVectorWidth: [-1]
+        - Groups:
+          -
+            - {TileProcessingStrategy: DataParallel, TDMStoreInst: [false, true]}
+            - {TileProcessingStrategy: StreamK, TDMStoreInst: [false, true]}
+            - {TileProcessingStrategy: DataParallel, PrefetchAcrossPersistent: 1, TDMStoreInst: false}
+            - {TileProcessingStrategy: StreamK, PrefetchAcrossPersistent: 1, TDMStoreInst: false}
+            - {TileProcessingStrategy: StreamK, ClusterDim: [[2, 2]], TDMStoreInst: [false, true]}
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 4096, 1, 512]
+          - Exact: [4095, 4033, 1, 384]
+          - Exact: [2049, 1025, 3, 256]
+          - Exact: [2560, 2432, 1, 512]
+          - Exact: [2943, 2045, 1, 800]
+          - Exact: [384, 256, 1, 8192]
+          - Exact: [385, 255, 2, 2240]
+        - BiasTypeArgs: ['s']

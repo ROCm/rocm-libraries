@@ -79,10 +79,12 @@ from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileR
 from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
-from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
+from .Components.TDMFuse import tdmHalfPlrMaskedIncs, tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
 from .Components.LoopModel.Emit import (
-    loopModelDrainIter, loopModelFirstLoad, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
+    loopModelDrainIter, loopModelFirstLoad, loopModelHasPap,
+    loopModelPapGuard, loopModelPapPrefetch, loopModelPrologue,
+    loopModelSteadyBlocks, loopModelSteadyIter, loopModelTileSetup)
 from .Components.LoopModel.Program import (
     attachFrameContract, early_exit_label)
 from .Components.LoopModel.Registers import loopModelRegBuffers, \
@@ -3891,6 +3893,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if usePrimedSkip:
           module.add(lbl_prefetchPrimedMerge)
           module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=0, comment="clear after first PGR group merge"))
+        if kernel.get("UseLoopModel", False) and loopModelHasPap(self, kernel):
+          module.add(loopModelTileSetup(self, kernel, tensorParametersA, tensorParametersB))
         tPA = tensorParametersA
         tPB = tensorParametersB
         if kernel["PrefetchGlobalRead"] == 2:
@@ -4131,11 +4135,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       previousToken = self.states.ldsTensorTokenIdx
       self.states.ldsTensorTokenIdx = self._papWriteToken(kernel)
       try:
-        _emitGlobalReadsSplatFirst(
-          kernel, tensorParameters1st, tensorParameters2nd,
-          lambda: emitTensorLoad(tensorParameters1st),
-          lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
-          lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+        if kernel.get("UseLoopModel", False) and loopModelHasPap(self, kernel):
+          module.add(loopModelPapPrefetch(self, kernel, tensorParametersA, tensorParametersB))
+        else:
+          _emitGlobalReadsSplatFirst(
+            kernel, tensorParameters1st, tensorParameters2nd,
+            lambda: emitTensorLoad(tensorParameters1st),
+            lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
+            lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
       finally:
         self.states.ldsTensorTokenIdx = previousToken
 
@@ -4956,8 +4963,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 and self.isPrefetchAcrossPersistentEnabled(kernel))
 
     if isPapNll:
-      module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
-                                               skipBarrier=papPriorSync))
+      if kernel.get("UseLoopModel", False) and loopModelHasPap(self, kernel):
+        module.add(loopModelPapGuard(self, kernel, tensorParametersA, tensorParametersB))
+      module.add(self.prefetchAcrossPersistent(
+          kernel, tensorParametersA, tensorParametersB,
+          skipBarrier=(papPriorSync or kernel.get("UseLoopModel", False))))
 
     # generate no Load Loop Body code
     body = self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
@@ -7277,11 +7287,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Its window is "after the last k-tile's compute", which is exactly here. The
       # wait and sync mirror what noLoadLoop did for it, so skipBarrier holds.
       if self.isPrefetchAcrossPersistentEnabled(kernel):
-        module.add(self._wait(kernel, tensorParametersA, tensorParametersB, 0, -1, -1,
-                              "RAP: wait for tensor loads before the next-tile prefetch"))
-        module.add(self._syncThreads(kernel, "RAP: sync before next-tile prefetch"))
-        module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
-                                                 skipBarrier=True))
+        if kernel.get("UseLoopModel", False) and loopModelHasPap(self, kernel):
+          # RAP suppresses the NLL (which normally carries Module("noLoadLoopBody")), so wrap the
+          # post-loop PAP prefetch in noLoadLoopBody to keep the reuse copy's PAP inside the
+          # {loopWithPrefetch, noLoadLoopBody} StinkyTofu region where GIR fences and waits run.
+          papMod = Module("noLoadLoopBody")
+          papMod.add(loopModelPapGuard(self, kernel, tensorParametersA, tensorParametersB))
+          papMod.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
+                                                   skipBarrier=True))
+          module.add(papMod)
+        else:
+          module.add(self._wait(kernel, tensorParametersA, tensorParametersB, 0, -1, -1,
+                                "RAP: wait for tensor loads before the next-tile prefetch"))
+          module.add(self._syncThreads(kernel, "RAP: sync before next-tile prefetch"))
+          module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
+                                                   skipBarrier=True))
       # The NLL used to define this, after the prefetch, and the loop body branches
       # to it to skip that prefetch on its last iteration. Keep that order.
       module.add(Label(self.rapLabel("PrefetchGlobalLastIterEnd"), ""))
@@ -11956,31 +11976,35 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - A and B do not ride separate wave-separated TDM descriptor sets: those
       #   read GlobalReadIncsA/B as SGPR operands (every-wave and shared-set
       #   increments, the paired selects, the StreamK K-offset, the HalfPLR mask)
+      # - the loop model's silenced-prefetch mask does not zero the tensor's
+      #   increment in place (graIncrementMask)
       mxSwizzledScale = kernel.get("MXScaleFormat", "NoSwizzle") in ("InMemorySwizzle", "HostPreSwizzle") \
                         and not kernel["UseSubtileImpl"]
       unrollDim = kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]
-      unrollMirrored = lambda tc: unrollDim in kernel["ProblemType"]["MirrorDims%s" % tc]
+      maskedIncs = tdmHalfPlrMaskedIncs(kernel, silenced=True) \
+                   if kernel["enableTDMA"] and kernel["enableTDMB"] and self.graIncrementMaskSilenced(kernel) else ()
+      needsSgprInc = lambda tc: unrollDim in kernel["ProblemType"]["MirrorDims%s" % tc] or tc in maskedIncs
       if isPersistent(kernel) and (not self.states.staggerUCode) and not self.tdmSeparateABDescriptors(kernel):
         if kernel["ProblemType"]["TLUA"] == False:
-          if self.states.a.numSgprGlobalReadIncs == 1 and not unrollMirrored("A"):
+          if self.states.a.numSgprGlobalReadIncs == 1 and not needsSgprInc("A"):
             # use const GR Inc
             self.states.a.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.a.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockA"] and not mxSwizzledScale:
-            if self.states.mxsa.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSA"):
+            if self.states.mxsa.numSgprGlobalReadIncs == 1 and not needsSgprInc("MXSA"):
               # use const GR Inc
               self.states.mxsa.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
               self.states.mxsa.numSgprGlobalReadIncs = 0
         if kernel["ProblemType"]["TLUB"] == False:
-          if self.states.b.numSgprGlobalReadIncs == 1 and not unrollMirrored("B"):
+          if self.states.b.numSgprGlobalReadIncs == 1 and not needsSgprInc("B"):
             # use const GR Inc
             self.states.b.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.b.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockB"] and not mxSwizzledScale:
-            if self.states.mxsb.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSB"):
+            if self.states.mxsb.numSgprGlobalReadIncs == 1 and not needsSgprInc("MXSB"):
               # use const GR Inc
               self.states.mxsb.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
@@ -13880,6 +13904,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       modulesToScan = [rootModule]
       while modulesToScan:
         currentModule = modulesToScan.pop()
+        # An explicit cluster handshake owns its local rendezvous too: all waves
+        # must finish reading before the elected wave releases a peer's LDS bank.
+        clusterHandoff = any(sched_is_barrier(item)
+                             and "-3" in str(sched_rocisa_view(item)).split("//", 1)[0]
+                             for item in currentModule.items())
         keptItems = []
         for item in currentModule.items():
           if isinstance(item, Module):
@@ -13889,7 +13918,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             if item.name not in ("pgrEscapeBarrier", "GlobalWriteElements"):
               modulesToScan.append(item)
             keptItems.append(item)
-          elif sched_is_barrier(item) \
+          elif sched_is_barrier(item) and not clusterHandoff \
                and "-3" not in str(sched_rocisa_view(item)).split("//", 1)[0]:
             # Escape barriers sit in a pgrEscapeBarrier module, which this walk
             # does not enter. The emit sites do not produce them when the loop

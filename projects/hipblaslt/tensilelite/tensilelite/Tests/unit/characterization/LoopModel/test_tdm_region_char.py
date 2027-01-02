@@ -369,3 +369,22 @@ def test_load_region_refuses_the_persistent_tail_bank_select(monkeypatch):
     with pytest.raises(NotImplementedError, match="PAP bank select"):
         T.tdmLoadRegionGir(writer, _kernel(**{"1LDSBuffer": 0}), _tp("A"), None,
                            in_tail_loop=True)
+
+
+# --- tailFoldRegionKSave --------------------------------------------------
+
+
+def test_tail_fold_region_k_save_keys_by_physical_descriptor_owner():
+    """A fused set (e.g. TDMFuse=0 {A, B}) shares one physical descriptor and one save SGPR."""
+    class _SplitWriter(_Writer):
+        def tdmSplitUnrollRegionMembers(self, kernel, tc):
+            return ["A"]
+
+    kernel = _kernel(_TailFolding=True, enableTDMA=True, enableTDMB=True)
+    fused = _SplitWriter(members=("A", "B"), owners={"A": "A", "B": "A"})
+    assert T.tailFoldRegionKSave(fused, kernel, "A") == "tdmATailFoldK"
+    assert T.tailFoldRegionKSave(fused, kernel, "B") == "tdmATailFoldK"
+
+    unfused = _SplitWriter(members=("A",), owners={"A": "A", "B": "B"})
+    assert T.tailFoldRegionKSave(unfused, kernel, "A") == "tdmATailFoldK"
+    assert T.tailFoldRegionKSave(unfused, kernel, "B") == "tdmBTailFoldK"

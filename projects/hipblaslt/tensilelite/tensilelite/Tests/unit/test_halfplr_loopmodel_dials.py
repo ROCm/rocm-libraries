@@ -161,6 +161,24 @@ def test_a_partial_spelling_does_not_set_the_bit(gp_gfx1250, gfx1250_iim, assemb
 
 
 # ---------------------------------------------------------------------------
+# A VgprAlloc stated at the size ClusterLocalRead=1 derives is ClusterLocalRead=1.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("vg", [1, 2])
+@pytest.mark.parametrize("side", ["A", "B"])
+def test_a_stated_full_ring_is_cluster_local_read(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                  side, vg):
+  clr = "ClusterLocalRead" + side
+  config = {**_ULM, "HalfPLR": 0, "VgprGroup" + side: vg}
+  sol, out = _derive(gfx1250_iim, assembler, capsys, **{clr: 1}, **config)
+  assert sol["Valid"], out
+  full = sol["VgprAlloc" + side]
+  for va, want in ((full, 1), (full + 1, 0)):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, **{"VgprAlloc" + side: va}, **config)
+    assert sol["Valid"], out
+    assert (sol["VgprAlloc" + side], sol[clr]) == (va, want)
+
+
+# ---------------------------------------------------------------------------
 # Off the loop model nothing moves.
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("halfPlr", [1, 2, 3])

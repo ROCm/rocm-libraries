@@ -9,9 +9,12 @@ from __future__ import annotations
 
 from ..nodes import (
     AbsolutePhase,
+    BlockRoleKind,
+    blocks_for_role,
     Mark,
     Move,
     RelativePhase,
+    Return,
 )
 from ..nodes import (
     copy_unit,
@@ -28,7 +31,7 @@ from ..nodes import (
 from .value_placement import RequiredValue, ValuePlacementSolver
 from ..analysis import Analysis
 from .trip_domains import TripDomains
-from .cfg import BackEdges, successors
+from .cfg import BackEdges, reset_edges, successors
 from ..edge_state import Advance
 
 
@@ -86,6 +89,12 @@ def _requirements(prog, blk, hop, unit, ring):
 
  A RelativePhase delta is normalized by the block's structural role basis.
  An absolute peel Ref names its generation outright."""
+    if (
+        hop == "tensor_load"
+        and blk.block_role.kind is BlockRoleKind.PAP_PREFETCH
+        and blocks_for_role(prog, BlockRoleKind.RAP_REUSE_GUARD)
+    ):
+        return []
     out = []
     for inst in blk.body:
         # A `buffer_pin` is a requirement with no access behind it: a conditionally-executed
@@ -126,10 +135,13 @@ def _unemitted_edges(prog, headers=None):
     """Edges into a block NO BACKEND EMITS -- the only paths the placement problem may exclude.
  REPLACES `_loop_bypass_edges`, which recognised "a `CondGoto` whose taken side
  enters a loop header" and dropped the other side. Two things were wrong with that.
+
+ The outer back-edge is left out as well: the tile setup rebuilds every pointer, so no
+ placement has to bring one back to its first value.
  
     """
     return {(lab, s) for lab, targets in successors(prog).items() for s in targets
-            if s in prog.blocks and prog.blocks[s].model_only}
+            if s in prog.blocks and prog.blocks[s].model_only} | reset_edges(prog)
 
 
 def _unit_gens(prog, unit):
@@ -177,6 +189,38 @@ def _edge_trips(prog, am):
     if not domains.universe:
         return None
     return lambda src, dst: domains.live(src, dst)
+
+def _tile_component_roots(prog, all_preds):
+    """Independent tile-entry roots once ``reset_edges`` cut outer tile boundaries.
+
+    Every non-RAP program has a single root (``prog.entry``).  Under RAP, the reuse
+    tile's entry block loses its incoming edge from ``reuse_guard`` and starts its
+    own independent component at ``ENTRY_GENERATION`` / chunk 0.
+    """
+    roots = []
+    if prog.entry in prog.blocks:
+        roots.append(prog.entry)
+    for lab, blk in prog.blocks.items():
+        if (
+            lab not in roots
+            and not blk.model_only
+            and not isinstance(blk.term, Return)
+            and not all_preds.get(lab)
+        ):
+            roots.append(lab)
+    return roots
+
+
+def _reachable_nodes(root, all_succs):
+    seen, stack = {root}, [root]
+    while stack:
+        cur = stack.pop()
+        for nxt in all_succs.get(cur, ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return seen
+
 
 class SwapRegions(Analysis):
     def run(self, prog, am):
@@ -235,17 +279,29 @@ class SwapRegions(Analysis):
                 f"executing it on a path that must not have it. Split the edge. "
                 f"Reported, not resolved by preferring a side.")
 
-        solver = ValuePlacementSolver(accesses, all_preds, all_succs,
-                                      lambda a, b: _edge_delta(prog, a, b, unit),
-                                      prog.entry, ENTRY_GENERATION, modulus=ring,
-                                      pins=pin_steps(prog, "buffer_pin", unit, hop=hop),
-                                      edge_trips=trips)
+        key = "operand" if hop == "ds_load" else "unit"
+        all_pins = pin_steps(prog, "buffer_pin", unit, hop=hop)
+        placed = []
+        for root in _tile_component_roots(prog, all_preds):
+            nodes = _reachable_nodes(root, all_succs)
+            if not any(reqs[lab] for lab in nodes):
+                continue
+            sub_accesses = {lab: accesses[lab] for lab in nodes}
+            sub_preds = {lab: [p for p in all_preds[lab] if p in nodes] for lab in nodes}
+            sub_succs = {lab: [s for s in all_succs[lab] if s in nodes] for lab in nodes}
+            sub_pins = {lab: step for lab, step in all_pins.items() if lab in nodes}
+            solver = ValuePlacementSolver(
+                sub_accesses, sub_preds, sub_succs,
+                lambda a, b: _edge_delta(prog, a, b, unit),
+                root, ENTRY_GENERATION, modulus=ring,
+                pins=sub_pins,
+                edge_trips=trips)
+            placed.extend(solver.solve(on_conflict))
         # The Mark names the pointer the way its hop names pointers: a read swap belongs to an
         # operand (`operand`), a copy swap to the Phi movement (`unit`, a member tuple).  Carrying
-        key = "operand" if hop == "ds_load" else "unit"
         return [PendingMark(Mark("swap", {"hop": hop, "gen_from": pl.from_value,
                                           "gen_to": pl.to_value, key: unit,
                                           "steps": (pl.to_value - pl.from_value) % ring}),
                             Region(pl.block, after=pl.after, before=pl.before,
                                    policy=(MIDPOINT if hop == "ds_load" else EARLIEST)))
-                for pl in solver.solve(on_conflict)]
+                for pl in placed]

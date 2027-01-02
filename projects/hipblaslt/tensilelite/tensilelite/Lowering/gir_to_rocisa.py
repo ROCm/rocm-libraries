@@ -407,6 +407,16 @@ class GirToRocisa:
         """
         return tpByOperand.get(tdmSetOwner(self.kernel, unit[0]), fallback)
 
+    def _wave_separated_group(self, member):
+        """Return the multi-member fused descriptor group carrying `member`, or None."""
+        if not self.hooks.wave_separated(self.kernel):
+            return None
+        for group in tdmFusedGroups(self.kernel):
+            members = tuple(group)
+            if len(members) > 1 and member in members:
+                return members
+        return None
+
     def _emit_swap(self, out, hop, who, tpByOperand, internalPointerSwap, advance_write=False,
                    swap_parity=None):
         """Realize ONE buffer-pointer swap via the scaffold's primitive.
@@ -432,6 +442,8 @@ class GirToRocisa:
             tP = tpByOperand.get(who[0])
             if tP is None:
                 return
+            if self._wave_separated_group(who[0]) is not None:
+                tP = self._ownerTp(who, tpByOperand, tP)
             code = self.hooks.tdm_swap(self.kernel, tP, advanceSharedInc=advance_write)
         if code is not None and code.count():
             self._append_tag(code, "swap %s %s-hop" % (self._who(who), hop))
@@ -453,9 +465,13 @@ class GirToRocisa:
         if len(unit) > 1:
             tP, tPFused = self._fused_tp(unit, tpByOperand, "global-read increment")
         else:
-            tP, tPFused = tpByOperand.get(unit[0]), None
-            if tP is None:
-                return
+            ws_group = self._wave_separated_group(unit[0])
+            if ws_group is not None:
+                tP, tPFused = self._fused_tp(ws_group, tpByOperand, "global-read increment")
+            else:
+                tP, tPFused = tpByOperand.get(unit[0]), None
+                if tP is None:
+                    return
         # `prefetchIndex` shifts the StaggerU WRAP COMPARE: `tdmIncrementAB` adds it to the loop
         # counter before deciding whether this increment is the one that must wrap the staggered
         pfi = self._wrap_lead(to_chunk, self._M) if to_chunk is not None else 0
@@ -491,10 +507,12 @@ class GirToRocisa:
         self._emit_region_inc(out, at["unit"], tpByOperand, int(at["steps"]))
 
     def _emit_copy_masked(self, out, at, tpByOperand):
-        """The copy, with the descriptor group's non-members nulled across it.
+        """The copy, with the descriptor group's transiently absent members nulled across it.
 
         A SOLO movement still issues on the SHARED wave-separated descriptor, so a member this
         movement does not carry would move too unless it is nulled for the span of the load.
+        Permanently nulled members (e.g. RAP resident side) are already filtered out in
+        ``emit_plan``.
         """
         unit = tuple(at["unit"])
         absent = tuple(at.get("absent") or ())
@@ -535,6 +553,8 @@ class GirToRocisa:
             tP = tpByOperand.get(unit[0])
             if tP is None:
                 return
+            if self._wave_separated_group(unit[0]) is not None:
+                tP = self._ownerTp(unit, tpByOperand, tP)
         back = steps < 0
         for _ in range(abs(steps)):
             code = self.hooks.region_increment(self.kernel, tP, back=back)
@@ -557,6 +577,8 @@ class GirToRocisa:
             tP = tpByOperand.get(unit[0])
             if tP is None:
                 return
+            if self._wave_separated_group(unit[0]) is not None:
+                tP = self._ownerTp(unit, tpByOperand, tP)
         if regions > 1 and region is None:
             raise NotImplementedError(
                 f"copy of {self._who(unit)!r} is split into {regions} storage regions but its "

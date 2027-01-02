@@ -952,8 +952,12 @@ def paired_buffer_reason(state):
     # per-set swap masks carry.  2/3 share a BLOCK-layout set and collapse a scale onto one
     # wave; 4 stages a later region.  Neither is modelled by this two-component layout.
     # Only the loop model pairs a TDMFuse=1 kernel; the scaffold keeps develop's rule.
+    # Persistent MX kernels follow the scaffold too: the swap-mask SGPRs can put
+    # them over the limit when the scaffold's unpaired layout fits.
     tdmFuse = state.get("TDMFuse", 0)
-    if tdmFuse not in (0, 1) or (tdmFuse == 1 and not state.get("UseLoopModel", False)):
+    pt = state.get("ProblemType", {})
+    persistentMX = isPersistent(state) and bool(pt.get("MXBlockA") or pt.get("MXBlockB"))
+    if tdmFuse not in (0, 1) or (tdmFuse == 1 and (not state.get("UseLoopModel", False) or persistentMX)):
         return "TDMFuse=%d is not supported" % tdmFuse
     # LocalSplitU only offsets each wave's read address by its K slice, which the paired
     # swap carries unchanged; evaluate() admits it for 4-wave kernels only.

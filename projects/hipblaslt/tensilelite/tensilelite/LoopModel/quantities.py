@@ -973,8 +973,17 @@ class PrefetchRefusal:
         )[index]
 
 
+def rap_resident_register_buffers(theta, operand) -> int:
+    """Register buffer count (VA) for one RAP-resident operand: `ring_period * R`."""
+    return geometry.ring_period(theta, operand) * max(
+        1, int(theta.rap_resident_ktiles)
+    )
+
+
 def group_register_buffers(theta, operand, group) -> int:
     """Register buffers (VA) selected for one fragment group."""
+    if operand.name in theta.rap_resident_operands():
+        return rap_resident_register_buffers(theta, operand)
     read = operand.trajectory.fragment_fill
     if read is not None and not geometry.presence_axes(
         theta,
@@ -1192,6 +1201,8 @@ def solution_dials(kernel, shape):
     read_axes = {"A": frozenset(("M", "K")), "B": frozenset(("N", "K"))}
     requested_plr = max(0, value("PrefetchLocalRead", 0))
     scalar_clr = max(0, value("ClusterLocalRead", 0))
+    from .theta import rap_resident_side
+    rap_side = rap_resident_side(value("ReuseAcrossPersistent", 0))
     values = {}
 
     for side in ("A", "B"):
@@ -1245,6 +1256,19 @@ def solution_dials(kernel, shape):
         if auto_clr:
             clr = 0 if explicit_va else scalar_clr
         if reloads and auto_clr and not explicit_va:
+            clr = 1
+        # One buffer per prefetch unit of the trip is the ring CLR=1 derives, so a VA stated at
+        # that size is CLR=1.
+        resident_tiles = geometry.product(extent for _name, extent in varying)
+        if (auto_clr and explicit_va and resident_tiles % unit == 0
+                and value(va_name) == max(1, resident_tiles // unit * vg)):
+            clr = 1
+        if side == rap_side:
+            # ReuseAcrossPersistent holds the full K, which is what CLR=1 states.
+            if not auto_clr and clr != 1:
+                raise RuntimeError(
+                    "ReuseAcrossPersistent holds all of %s, which is %s=1; got %d"
+                    % (side, clr_name, clr))
             clr = 1
 
         va = value(va_name)
@@ -1305,8 +1329,6 @@ def solution_dials(kernel, shape):
                         positions,
                     )
             else:
-                resident_tiles = geometry.product(
-                    extent for _name, extent in varying)
                 if resident_tiles % unit:
                     raise RuntimeError(
                         "%s's %d resident tiles do not divide into %d-tile "

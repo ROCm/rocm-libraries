@@ -1413,7 +1413,6 @@ class _RapTdmNullWriter:
     _emitTdmWaveParitySCC = kwa_module.KernelWriterAssembly._emitTdmWaveParitySCC
     rapResidentTcs = PersistentKernelState.rapResidentTcs
     rapResidentTileSgpr = PersistentKernelState.rapResidentTileSgpr
-    _RAP_RESIDENT_TCS = PersistentKernelState._RAP_RESIDENT_TCS
 
     def __init__(self, in_pap_next_tile_prefetch):
         self.states = SimpleNamespace(
@@ -2181,6 +2180,7 @@ def test_rap_nulls_an_every_wave_a_set_on_every_wave(fuse, in_pap_next_tile_pref
         _RapTdmNullWriter(in_pap_next_tile_prefetch), kernel, "tdmAGroup0+0"))
     assert "s[sgprArgType]" not in rendered, "an every-wave A set was nulled by wave parity"
     assert ("s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered) is in_pap_next_tile_prefetch
+    assert ("s[sgprWorkGroup0], s[sgprRAPResidentMTile]" in rendered) is in_pap_next_tile_prefetch
     assert "s[sgprtdmAGroup0+0], 0" in rendered
 
 

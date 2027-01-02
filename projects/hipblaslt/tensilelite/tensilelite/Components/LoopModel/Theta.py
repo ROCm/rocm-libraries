@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 from ...Common.MxScaleLayout import mxFreeTile
 from ...Component import Component
+from ...ExecutionPolicy import isPersistent
 from ...LoopModel import adapter as _adapter
 from ...LoopModel.adapter import METADATA, params_to_theta
 from ...LoopModel.quantities import build_S
@@ -244,6 +245,11 @@ def _shape_params(elem_bytes, kernel, mi, wt0, wt1):
         "SuppressNoLoadLoop": bool(kernel.get("SuppressNoLoadLoop", False)),
         # Whether the modelled region is the WHOLE loop nest, or a tail runs past it.
         "NoTailLoop": bool(kernel.get("NoTailLoop", False)),
+        # Persistent workgroup execution policy (outer tile loop around K).
+        "Persistent": bool(isPersistent(kernel)),
+        "PrefetchAcrossPersistent": bool(kernel.get("PrefetchAcrossPersistent", False)),
+        "ReuseAcrossPersistent": int(kernel.get("ReuseAcrossPersistent", 0) or 0),
+        "RAPNumResidentKTiles": int(kernel.get("_RAPNumResidentKTiles", 0) or 0),
         "GlobalReadVectorWidthA": kernel.get("GlobalReadVectorWidthA", 8) or 8,
         "GlobalReadVectorWidthB": kernel.get("GlobalReadVectorWidthB", 8) or 8,
         "VectorWidthA": kernel.get("VectorWidthA", 2) or 2,
