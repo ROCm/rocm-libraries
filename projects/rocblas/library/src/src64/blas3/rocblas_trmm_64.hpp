@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -48,6 +48,7 @@ rocblas_status rocblas_internal_trmm_launcher_64(rocblas_handle    handle,
                                                  rocblas_stride    stride_c,
                                                  int64_t           batch_count);
 
+// See blas3/rocblas_trmm.hpp for pointer mode, per-batch alpha and graph capture limitations.
 template <typename T>
 ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
     rocblas_internal_trmm_template_64(rocblas_handle    handle,
