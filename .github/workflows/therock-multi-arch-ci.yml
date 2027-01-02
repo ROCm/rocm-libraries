@@ -145,7 +145,8 @@ jobs:
           # inspect, so the list stays empty and every override stays off.
           files=""
           if [[ "${EVENT_NAME}" == "pull_request" ]]; then
-            files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" \
+            # Large generated diffs can time out (HTTP 422) at gh's default of 100 files per page.
+            files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=25" \
                       --jq '.[].filename')
           elif [[ "${EVENT_NAME}" == "push" && "${BEFORE_SHA}" == *[!0]* ]]; then
             # A branch-creation push reports an all-zero (or empty) "before"
