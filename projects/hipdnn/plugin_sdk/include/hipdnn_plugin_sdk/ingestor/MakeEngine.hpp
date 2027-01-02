@@ -53,6 +53,8 @@ inline int selectorCode(UhdAdapter adapter)
         return 5;
     case UhdAdapter::MLP_DATA:
         return 6;
+    case UhdAdapter::ONNX:
+        return 7;
     // Required by -Wswitch-default; reached only by an adapter missing from this table.
     default:
         throw std::logic_error("UHD adapter has no selector code");

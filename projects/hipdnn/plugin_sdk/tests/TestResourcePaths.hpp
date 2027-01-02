@@ -43,4 +43,12 @@ inline std::filesystem::path uhdGeneratedFixtureDir()
     return testDataDir() / HIPDNN_UHD_GENERATED_FIXTURE_SUBDIR;
 }
 
+#ifdef HIPDNN_UHD_ONNX_FIXTURE_SUBDIR
+/// The staged heuristics/uhd/fixtures/onnx models the `onnx` adapter tests load.
+inline std::filesystem::path onnxFixtureDir()
+{
+    return testDataDir() / HIPDNN_UHD_ONNX_FIXTURE_SUBDIR;
+}
+#endif
+
 } // namespace hipdnn_plugin_sdk::test

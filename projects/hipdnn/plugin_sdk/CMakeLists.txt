@@ -85,6 +85,31 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     hipdnn_add_dependency_includes(hipdnn_plugin_sdk nlohmann_json::nlohmann_json)
 endif()
 
+# The UHD `onnx` adapter (RFC 0019 section 7.7) is compiled into a binary that defines
+# HIPDNN_UHD_ENABLE_ONNX, and that binary must link ONNX Runtime. Both come from this one
+# target, so no consumer can have the macro without the library or the library without the
+# macro, in the build tree and in the installed package. It is a separate target because
+# hipdnn_plugin_sdk is linked by the backend library, which would otherwise gain a load-time
+# dependency on the runtime it never calls. Link it, in place of or beside hipdnn_plugin_sdk,
+# from every target that scores `onnx` models, and keep the TUs of one binary in agreement:
+# every TU that includes a UHD, ingestor or adapter header must see the same definition,
+# which is the case when the target is linked from the library or executable that owns them.
+# It always exists. When the option is OFF it only forwards hipdnn_plugin_sdk, so consumer
+# code needs no condition: such a binary refuses `onnx` descriptors by name.
+add_library(hipdnn_plugin_sdk_uhd_onnx INTERFACE)
+target_link_libraries(hipdnn_plugin_sdk_uhd_onnx INTERFACE hipdnn_plugin_sdk)
+if(HIPDNN_ENABLE_UHD_ONNX)
+    target_compile_definitions(hipdnn_plugin_sdk_uhd_onnx INTERFACE HIPDNN_UHD_ENABLE_ONNX)
+    target_link_libraries(hipdnn_plugin_sdk_uhd_onnx INTERFACE onnxruntime::onnxruntime)
+    # The Config finds ONNX Runtime through this module. It sits beside the build-tree
+    # Config here, as the installed copy sits beside the installed Config.
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Findonnxruntime.cmake"
+        "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/cmake/hipdnn_plugin_sdk/Findonnxruntime.cmake"
+        COPYONLY
+    )
+endif()
+
 set(HIP_DNN_PLUGIN_SDK_INSTALL_INCLUDE_DIR "${CMAKE_INSTALL_INCLUDEDIR}/hipdnn/plugin_sdk")
 
 target_include_directories(
@@ -100,11 +125,13 @@ configure_package_config_file(
 )
 
 export(
-    TARGETS hipdnn_plugin_sdk
+    TARGETS hipdnn_plugin_sdk hipdnn_plugin_sdk_uhd_onnx
     FILE "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/cmake/hipdnn_plugin_sdk/hipdnn_plugin_sdkTargets.cmake"
 )
 
-install(TARGETS hipdnn_plugin_sdk EXPORT hipdnn_plugin_sdk_targets COMPONENT Development)
+install(TARGETS hipdnn_plugin_sdk hipdnn_plugin_sdk_uhd_onnx EXPORT hipdnn_plugin_sdk_targets
+        COMPONENT Development
+)
 
 # cmake-lint: disable=E1122
 #
@@ -137,6 +164,16 @@ install(
     DESTINATION ${HIP_DNN_PLUGIN_SDK_INSTALL_INCLUDE_DIR}/hipdnn_plugin_sdk
     COMPONENT Development
 )
+
+# The installed package finds ONNX Runtime again through this module, so a consumer needs no
+# module of its own (see hipdnn_plugin_sdkConfig.cmake.in).
+if(HIPDNN_ENABLE_UHD_ONNX)
+    install(
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Findonnxruntime.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/hipdnn_plugin_sdk
+        COMPONENT Development
+    )
+endif()
 
 install(
     FILES "${HIPDNN_GPU_GENERIC_TARGETS_JSON_SOURCE}"

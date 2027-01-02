@@ -861,4 +861,90 @@ TEST_F(TestEnginePredictor, ParserRejectsDuplicateKeysAndOversizedNesting)
     }
     EXPECT_THROW(readUhdDocument(path), std::invalid_argument);
 }
+
+TEST_F(TestEnginePredictor, OnnxEnginePredictionFollowsBuildSupport)
+{
+    const std::vector<nlohmann::json> signature = {"$graph.work", "$graph.extra"};
+    _features.bind("graph.work", 64.0);
+    _features.bind("graph.extra", 0.0);
+
+    auto doc = document();
+    doc["adapter"] = "onnx";
+    doc.erase("native");
+    doc["onnx"] = {{"artifact", "model.onnx"}};
+    doc["features_signature"] = signature;
+    doc["features_hash"] = FeatureExtractor::computeHash(signature);
+    doc["score"] = {{"metric", "tflops"}, {"calibrated", true}, {"transform", "identity"}};
+
+    auto cfg = config(doc);
+    const auto dummy = artifactPath("model.onnx");
+    std::ofstream(dummy, std::ios::binary) << "not-an-onnx-model";
+    cfg.modelArtifactPath = dummy;
+
+#ifndef HIPDNN_UHD_ENABLE_ONNX
+    const auto offResult = predict(cfg);
+    EXPECT_EQ(offResult.status, PredictionStatus::UNAVAILABLE);
+    EXPECT_NE(offResult.reason.find("HIPDNN_ENABLE_UHD_ONNX"), std::string::npos)
+        << offResult.reason;
+#else
+    const auto badOnnxResult = predict(cfg);
+    EXPECT_EQ(badOnnxResult.status, PredictionStatus::INVALID);
+    EXPECT_NE(badOnnxResult.reason.find("unavailable or its model failed validation"),
+              std::string::npos)
+        << badOnnxResult.reason;
+#endif
+
+    auto emptySigCfg = cfg;
+    emptySigCfg.featuresSignature.clear();
+    EXPECT_EQ(predict(emptySigCfg).status, PredictionStatus::INVALID);
+}
+
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+TEST_F(TestEnginePredictor, OnnxEnginePredictionScoresAvailableModel)
+{
+    // good.onnx expects 2 features with hipdnn.uhd.features_hash = "sha256:dc383749ddf2600c"
+    // (length 23) and splits feature 0 at 96: <= 96 scores 1.0, > 96 scores 9.0. Copy good.onnx
+    // and replace its 23-byte features_hash string in-place with the 23-byte hash of our
+    // 2-feature graph-only signature so both FeatureExtractor and OnnxAdapter accept it.
+    const std::vector<nlohmann::json> signature = {"$graph.work", "$graph.extra"};
+    const std::string sigHash = FeatureExtractor::computeHash(signature);
+    ASSERT_EQ(sigHash.size(), 23U);
+
+    const auto sourcePath = hipdnn_plugin_sdk::test::onnxFixtureDir() / "good.onnx";
+    std::ifstream in(sourcePath, std::ios::binary);
+    ASSERT_TRUE(in);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string oldHash = "sha256:dc383749ddf2600c";
+    const auto pos = bytes.find(oldHash);
+    ASSERT_NE(pos, std::string::npos);
+    bytes.replace(pos, oldHash.size(), sigHash);
+
+    const auto modelPath = artifactPath("l1_good.onnx");
+    std::ofstream(modelPath, std::ios::binary)
+        .write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+
+    auto doc = document();
+    doc["adapter"] = "onnx";
+    doc.erase("native");
+    doc["onnx"] = {{"artifact", "l1_good.onnx"}};
+    doc["features_signature"] = signature;
+    doc["features_hash"] = sigHash;
+    doc["score"] = {{"metric", "tflops"}, {"calibrated", true}, {"transform", "identity"}};
+    const auto cfg = config(doc);
+
+    _features.bind("graph.work", 64.0);
+    _features.bind("graph.extra", 0.0);
+    const auto low = predict(cfg);
+    ASSERT_EQ(low.status, PredictionStatus::AVAILABLE) << low.reason;
+    EXPECT_NEAR(low.value, 1.0, 1e-12);
+
+    _features.bind("graph.work", 128.0);
+    const auto high = predict(cfg);
+    ASSERT_EQ(high.status, PredictionStatus::AVAILABLE) << high.reason;
+    EXPECT_NEAR(high.value, 9.0, 1e-12);
+
+    // trained_archs = "gfx942": another arch is UNAVAILABLE.
+    EXPECT_EQ(predict(cfg, true, "gfx950").status, PredictionStatus::UNAVAILABLE);
+}
+#endif
 } // namespace
