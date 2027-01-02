@@ -770,6 +770,109 @@ TEST(SolutionState, SizeMappingOptionalsFollowTheState)
     EXPECT_EQ(size.WavefrontSize, 64);
 }
 
+// The beta path reads C with a buffer load through the store descriptor,
+// whatever BufferLoad says, so the check of that offset follows BufferStore. A
+// kernel that reads A and B with flat loads has it too.
+TEST(SolutionState, BetaOffsetCheckFollowsBufferStore)
+{
+    using namespace Predicates::Contraction;
+    auto const load  = BufferLoadOffsetLimitCheck::Type();
+    auto const beta  = BufferLoadOffsetLimitCheck_Beta::Type();
+    auto const store = BufferStoreOffsetLimitCheck::Type();
+
+    // The offset checks of a state, in the order they are attached.
+    auto offsetChecks = [&](int64_t bufferLoad, int64_t bufferStore) {
+        StateOptions options;
+        options.extraIntegers = {{"BufferLoad", bufferLoad}, {"BufferStore", bufferStore}};
+        auto        solution  = build(options);
+        auto const& all       = conjunction<ContractionProblemGemm>(solution->problemPredicate);
+        std::vector<std::string> types;
+        for(auto const& child : all.value)
+            if(child->type() == load || child->type() == beta || child->type() == store)
+                types.push_back(child->type());
+        return types;
+    };
+    EXPECT_EQ(offsetChecks(1, 1), (std::vector<std::string>{load, beta, store}));
+    EXPECT_EQ(offsetChecks(0, 1), (std::vector<std::string>{beta, store}));
+    EXPECT_EQ(offsetChecks(1, 0), (std::vector<std::string>{load}));
+    EXPECT_EQ(offsetChecks(0, 0), (std::vector<std::string>{}));
+
+    StateOptions flatLoads;
+    flatLoads.extraIntegers = {{"BufferLoad", 0}, {"BufferStore", 1}};
+    auto        solution    = build(flatLoads);
+    auto const& predicate   = solution->problemPredicate;
+    auto const* betaCheck   = onlyDirect<BufferLoadOffsetLimitCheck_Beta>(predicate);
+    auto const* storeCheck  = onlyDirect<BufferStoreOffsetLimitCheck>(predicate);
+    ASSERT_NE(betaCheck, nullptr);
+    ASSERT_NE(storeCheck, nullptr);
+    EXPECT_EQ(betaCheck->value, size_t{8}); // MacroTile1
+
+    // Half C with a leading dimension of 2^31. Column 1 starts 2^32 bytes past
+    // column 0, more than the 32-bit offset of the C read holds. D is packed,
+    // so the store check has nothing to refuse.
+    constexpr size_t ldc = size_t(1) << 31;
+    static_assert(ldc * 2 >= 4294967296ull, "column 1 of C starts past a 32-bit byte offset");
+    auto problem = [](double betaValue) {
+        return ContractionProblemGemm::GEMM_Strides(false,
+                                                    true,
+                                                    rocisa::DataType::Half,
+                                                    rocisa::DataType::Half,
+                                                    rocisa::DataType::Half,
+                                                    rocisa::DataType::Half,
+                                                    /*m=*/16,
+                                                    /*n=*/2,
+                                                    /*k=*/16,
+                                                    /*batchSize=*/1,
+                                                    /*lda=*/16,
+                                                    /*aStride=*/-1,
+                                                    /*ldb=*/2,
+                                                    /*bStride=*/-1,
+                                                    ldc,
+                                                    /*cStride=*/-1,
+                                                    /*ldd=*/16,
+                                                    /*dStride=*/-1,
+                                                    betaValue);
+    };
+    EXPECT_TRUE((*storeCheck)(problem(1.0)));
+    EXPECT_FALSE((*betaCheck)(problem(1.0)));
+    EXPECT_TRUE((*betaCheck)(problem(0.0)));
+    EXPECT_TRUE((*storeCheck)(problem(0.0)));
+
+    // The limit itself, with beta 1 and D packed. The check compares the C
+    // extent of one tile, ldc * min(MacroTile1, N) * bytes, with 2^32. For FP32
+    // and N 2 that extent is 2^32 - 8 at ldc 2^29 - 1, which the check admits,
+    // exactly 2^32 at ldc 2^29 and 2^33 at ldc 2^30, which it refuses.
+    constexpr size_t ldcAtLimit = size_t(1) << 29;
+    static_assert((ldcAtLimit - 1) * 2 * 4 == 4294967296ull - 8, "the last extent admitted");
+    static_assert(ldcAtLimit * 2 * 4 == 4294967296ull, "the extent is exactly 2^32 bytes");
+    auto fp32Problem = [](size_t ldcElements) {
+        return ContractionProblemGemm::GEMM_Strides(false,
+                                                    true,
+                                                    rocisa::DataType::Float,
+                                                    rocisa::DataType::Float,
+                                                    rocisa::DataType::Float,
+                                                    rocisa::DataType::Float,
+                                                    /*m=*/16,
+                                                    /*n=*/2,
+                                                    /*k=*/16,
+                                                    /*batchSize=*/1,
+                                                    /*lda=*/16,
+                                                    /*aStride=*/-1,
+                                                    /*ldb=*/2,
+                                                    /*bStride=*/-1,
+                                                    ldcElements,
+                                                    /*cStride=*/-1,
+                                                    /*ldd=*/16,
+                                                    /*dStride=*/-1,
+                                                    /*beta=*/1.0);
+    };
+    EXPECT_TRUE((*betaCheck)(fp32Problem(ldcAtLimit - 1)));
+    EXPECT_FALSE((*betaCheck)(fp32Problem(ldcAtLimit)));
+    EXPECT_FALSE((*betaCheck)(fp32Problem(2 * ldcAtLimit)));
+    for(size_t ldcElements : {ldcAtLimit - 1, ldcAtLimit, 2 * ldcAtLimit})
+        EXPECT_TRUE((*storeCheck)(fp32Problem(ldcElements)));
+}
+
 TEST(SolutionState, IdealsKeyNamesTheFailure)
 {
     for(auto const* key : {"nope", "12abc", "1.5", "0x10"})
