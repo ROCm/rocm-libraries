@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #define WG_SIZE (static_cast<size_t>(256))
 #define MAX_ACTIVE_THREADS (64 * 4 * 64)
@@ -564,16 +565,40 @@ float Im3d2ColGPU(const Handle& handle,
         add_params(" -DLAYOUT_NHWC=" + std::to_string(static_cast<int>(layoutNHWC)));
         add_params(" -DGROUPS=" + std::to_string(num_groups));
 
-        size_t global_threads = std::min(256 * static_cast<std::size_t>(out_d) * out_h * out_w *
-                                             im_c * wei_d * wei_h * wei_w / 8,
-                                         static_cast<std::size_t>(256) * 1024);
-        const size_t local_threads = std::min(global_threads, static_cast<std::size_t>(256));
-        if(global_threads % local_threads != 0)
+        // NCDHW: one "col" row per workgroup row, threads walk the output row with 32-bit
+        // indices, so only when the output size and the row count fit in 32 bits.
+        const std::size_t col_row_len = static_cast<std::size_t>(out_d) * out_h * out_w;
+        const std::size_t col_rows    = static_cast<std::size_t>(im_c) * wei_d * wei_h * wei_w;
+        const std::size_t int_max     = std::numeric_limits<int>::max();
+        const bool by_rows = !layoutNHWC && col_row_len <= int_max && col_rows <= int_max;
+        add_params(" -DIM3D2COL_ROWS=" + std::to_string(static_cast<int>(by_rows)));
+
+        std::vector<size_t> vld;
+        std::vector<size_t> vgd;
+        if(by_rows)
         {
-            global_threads = ((global_threads / local_threads) + 1) * local_threads;
+            const std::size_t local_threads = 256;
+            const std::size_t blocks_x      = std::min<std::size_t>(
+                ((col_row_len + 3) / 4 + local_threads - 1) / local_threads, 65536);
+            const std::size_t grid_y = std::min<std::size_t>(col_rows, 65535);
+            vld                      = {local_threads, 1, 1};
+            vgd                      = {std::max<std::size_t>(blocks_x, 1) * local_threads,
+                                        std::max<std::size_t>(grid_y, 1),
+                                        1};
         }
-        const std::vector<size_t> vld{local_threads, 1, 1};
-        const std::vector<size_t> vgd{global_threads, 1, 1};
+        else
+        {
+            size_t global_threads = std::min(256 * static_cast<std::size_t>(out_d) * out_h * out_w *
+                                                 im_c * wei_d * wei_h * wei_w / 8,
+                                             static_cast<std::size_t>(256) * 1024);
+            const size_t local_threads = std::min(global_threads, static_cast<std::size_t>(256));
+            if(global_threads % local_threads != 0)
+            {
+                global_threads = ((global_threads / local_threads) + 1) * local_threads;
+            }
+            vld = {local_threads, 1, 1};
+            vgd = {global_threads, 1, 1};
+        }
 
         handle.AddKernel(
             "miopenIm3d2Col", network_config, program_name, kernel_name, vld, vgd, params)(
