@@ -7,7 +7,7 @@
 #   hip-python — ROCm GPU Python bindings; drop Docker does host codegen only
 #
 # The canonical TensileLite wheel is built without build isolation.
-setuptools==82.0.1
+setuptools==84.1.0
 wheel
 invoke
 packaging
