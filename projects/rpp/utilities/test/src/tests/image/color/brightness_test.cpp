@@ -83,7 +83,11 @@ void run_brightness(const TestConfig& cfg, const BrightnessParams& op) {
     handle.sync();  // drain the op's stream before copying results back
     dst.read(actual.data(), bytes);
 
-    EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH,
+    // Compares the whole logical frame (dst starts as a copy of the input, so the golden is the
+    // input outside the ROI), so a store that runs past the ROI's right edge into pixels still
+    // inside the image is caught, not just the ROI itself.
+    const std::vector<RpptROI> frame = make_roi(dstDesc, Roi::Full);
+    EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, frame.data(), XYWH,
                                kRoundingTolerance(cfg.dtype)));
 }
 
