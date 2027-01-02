@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <mutex>
+#include <stdexcept>
 #include <unordered_map>
 
 #include "stinkytofu/hardware/ArchHelper.hpp"
@@ -55,12 +56,14 @@ int arbStallBitOffset(GfxArchID archID) {
 // ── asmCaps ──────────────────────────────────────────────────────────────
 
 bool tryAsm(const std::string& isaName, uint32_t ws, const std::string& asmStr) {
-    return tryAssembleWithComgr(asmStr, isaName, ws);
+    auto accepted = assembleWithComgr(asmStr, isaName, ws);
+    if (!accepted) throw std::runtime_error(accepted.getError());
+    return *accepted;
 }
 
 bool tryAsmAny(const std::string& isa, uint32_t ws, std::initializer_list<const char*> strs) {
     for (auto* s : strs)
-        if (tryAssembleWithComgr(s, isa, ws)) return true;
+        if (tryAsm(isa, ws, s)) return true;
     return false;
 }
 
