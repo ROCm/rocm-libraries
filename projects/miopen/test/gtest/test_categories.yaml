@@ -42,6 +42,7 @@ test_categories:
       - "gtest/smoke_*.cpp"
       - "gtest/unit_*.cpp"
       - "gtest/gtest_activation.cpp"
+      - "gtest/gtest_activation_strided.cpp"
       - "handle_test.cpp"
       - "gtest/handle_hip_device.cpp"
 
@@ -93,6 +94,7 @@ test_categories:
       - "gtest/smoke_*.cpp"
       - "gtest/unit_*.cpp"
       - "gtest/gtest_activation.cpp"
+      - "gtest/gtest_activation_strided.cpp"
       - "handle_test.cpp"
       - "gtest/handle_hip_device.cpp"
 
