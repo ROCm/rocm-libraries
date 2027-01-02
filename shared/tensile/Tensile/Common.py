@@ -2270,8 +2270,20 @@ def GetArchCaps(isaVersion):
   rv["CrosslaneWait"]      = (isaVersion==(9,4,2) or isaVersion==(9,5,0))
   rv["ForceStoreSC1"]      = False
   rv["HasDTLx4"]           = isaVersion==(9,5,0)
+  # gfx11/gfx12 have no SDWA; 16-bit halves are addressed with true16 .l/.h.
+  rv["NoSDWA"]             = isaVersion[0] in (11, 12)
 
   return rv
+
+def true16AsmArgs(isaVersion):
+  """
+  Assembler flags enabling true16 (.l/.h operand) syntax on NoSDWA targets
+  (gfx11*/gfx12*); gfx10 and older stay fake16. Passed explicitly so the
+  generated kernels do not depend on the toolchain's default true16 mode.
+  """
+  if isaVersion[0] in (11, 12):
+    return ['-Xclangas', '-target-feature', '-Xclangas', '+real-true16']
+  return []
 
 # The assembler links its output to a.out in the working directory, so concurrent
 # probes each need their own directory.
@@ -2303,6 +2315,7 @@ def tryAssembler(isaVersion, asmString, debug=False, *options):
   args = [assembler, '-x', 'assembler',
           '-target', 'amdgcn-amdhsa',
           '-mcpu='+gfxName(isaVersion),
+          *true16AsmArgs(isaVersion),
           *options,
           '-']
 
