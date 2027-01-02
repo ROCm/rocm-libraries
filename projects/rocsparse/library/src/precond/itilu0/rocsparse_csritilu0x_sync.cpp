@@ -470,9 +470,7 @@ public:
                                                              handle_->stream));
             }
 
-            //
-            // No stream synchronization needed here,
-            //
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(handle_->stream));
             return rocsparse_status_success;
         }
     };
