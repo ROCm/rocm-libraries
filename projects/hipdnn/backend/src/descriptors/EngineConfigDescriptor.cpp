@@ -18,6 +18,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_prediction_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/KnobSettingWrapper.hpp>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <unordered_set>
@@ -251,10 +252,10 @@ void EngineConfigDescriptor::setAttribute(hipdnnBackendAttributeName_t attribute
         break;
     case HIPDNN_ATTR_KNOB_CHOICE_SERIALIZED_VALUE:
         setKnobChoice(attributeType, elementCount, arrayOfElements);
-        break;
+        return;
     case HIPDNN_ATTR_ENGINECFG_KNOB_CHOICES:
         setKnobSettingDescriptor(attributeType, elementCount, arrayOfElements);
-        break;
+        return;
     case HIPDNN_ATTR_ENGINECFG_PREDICTION_EVALUATE_EXT:
     {
         THROW_IF_NE(attributeType,
@@ -444,7 +445,8 @@ void EngineConfigDescriptor::setKnobChoice(hipdnnBackendAttributeType_t attribut
                   HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
                   "EngineConfigDescriptor failed to set knob choice: Null pointer.");
 
-    auto* inputArray = static_cast<const hipdnnBackendFlatbufferData_t*>(arrayOfElements);
+    const auto* inputArray = static_cast<const hipdnnBackendFlatbufferData_t*>(arrayOfElements);
+    std::vector<std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::KnobSettingT>> stagedKnobs;
 
     for(int64_t i = 0; i < elementCount; ++i)
     {
@@ -469,10 +471,21 @@ void EngineConfigDescriptor::setKnobChoice(hipdnnBackendAttributeType_t attribut
                        "EngineConfigDescriptor failed to set knob choice: "
                        "Invalid knob setting flatbuffer.");
 
-        // Convert to KnobSettingT and add to the engine config data
-        auto knobSettingT = wrapper.toKnobSettingT();
-        _engineConfigData->knobs.push_back(std::move(knobSettingT));
+        stagedKnobs.push_back(wrapper.toKnobSettingT());
     }
+
+    auto& knobs = _engineConfigData->knobs;
+    if(stagedKnobs.size() > knobs.max_size() - knobs.size())
+    {
+        throw std::length_error("Engine config knob count exceeds vector capacity");
+    }
+    knobs.reserve(knobs.size() + stagedKnobs.size());
+    invalidatePrediction();
+    for(auto& knob : stagedKnobs)
+    {
+        knobs.push_back(std::move(knob));
+    }
+    _engineConfigSerializedBuffer = flatbuffers::DetachedBuffer();
 }
 
 void EngineConfigDescriptor::setKnobSettingDescriptor(hipdnnBackendAttributeType_t attributeType,
@@ -499,7 +512,8 @@ void EngineConfigDescriptor::setKnobSettingDescriptor(hipdnnBackendAttributeType
                   HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
                   "EngineConfigDescriptor failed to set knob choices: Null pointer.");
 
-    auto* descriptorArray = static_cast<HipdnnBackendDescriptor* const*>(arrayOfElements);
+    const auto* descriptorArray = static_cast<HipdnnBackendDescriptor* const*>(arrayOfElements);
+    std::vector<std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::KnobSettingT>> stagedKnobs;
 
     for(int64_t i = 0; i < elementCount; ++i)
     {
@@ -517,8 +531,21 @@ void EngineConfigDescriptor::setKnobSettingDescriptor(hipdnnBackendAttributeType
                        "Knob setting descriptor at index "
                            + std::to_string(i) + " is not finalized.");
 
-        _engineConfigData->knobs.push_back(knobDesc->toKnobSettingT());
+        stagedKnobs.push_back(knobDesc->toKnobSettingT());
     }
+
+    auto& knobs = _engineConfigData->knobs;
+    if(stagedKnobs.size() > knobs.max_size() - knobs.size())
+    {
+        throw std::length_error("Engine config knob count exceeds vector capacity");
+    }
+    knobs.reserve(knobs.size() + stagedKnobs.size());
+    invalidatePrediction();
+    for(auto& knob : stagedKnobs)
+    {
+        knobs.push_back(std::move(knob));
+    }
+    _engineConfigSerializedBuffer = flatbuffers::DetachedBuffer();
 }
 
 std::string EngineConfigDescriptor::toString() const

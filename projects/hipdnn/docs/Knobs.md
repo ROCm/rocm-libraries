@@ -168,6 +168,8 @@ if (error.is_good()) {
 
 Once you know what knobs are available, you can set them when creating an execution plan.
 
+Backend knob-choice setters append all supplied settings on success. A failed setter leaves the existing settings unchanged.
+
 #### Basic Example
 
 ```cpp
