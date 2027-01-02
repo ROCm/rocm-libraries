@@ -1077,9 +1077,20 @@ constexpr partition_config_params partition_config_params_base()
         typename offset_lookback_scan_prefix_op<offset_t,
                                                 lookback_scan_state_impl<offset_t>>::storage_type);
 
+    constexpr unsigned int block_size
+        = fallback_block_size<256U, sizeof(Key), ROCPRIM_WARP_SIZE_64, shared_mem_offset>::value;
+
+    // Types larger than the tuned ones get few items per thread from the scale heuristic (one
+    // from 52 bytes on); fill the 32 KiB soft shared memory limit of limit_block_size instead.
+    constexpr unsigned int items_per_thread_scale = ::rocprim::max(1u, ItemScaleBase / item_scale);
+    constexpr unsigned int items_per_thread_shared
+        = ::rocprim::max(1u, (1u << 15) / (block_size * static_cast<unsigned int>(sizeof(Key))));
+    constexpr unsigned int items_per_thread
+        = sizeof(Key) > 16 ? ::rocprim::max(items_per_thread_scale, items_per_thread_shared)
+                           : items_per_thread_scale;
+
     return partition_config_params{
-        {fallback_block_size<256U, sizeof(Key), ROCPRIM_WARP_SIZE_64, shared_mem_offset>::value,
-         ::rocprim::max(1u, ItemScaleBase / item_scale)}
+        {block_size, items_per_thread}
     };
 };
 

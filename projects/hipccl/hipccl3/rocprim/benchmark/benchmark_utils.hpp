@@ -628,6 +628,12 @@ PRIMBENCH_REGISTER_TYPE(copyable_i8_f64, "copyable<i8,f64>")
 using copyable_f64_f64 = common::custom_type_copyable<double, double>;
 PRIMBENCH_REGISTER_TYPE(copyable_f64_f64, "copyable<f64,f64>")
 
+using huge_32_f64_f64 = common::custom_huge_type<32, double, double>;
+PRIMBENCH_REGISTER_TYPE(huge_32_f64_f64, "huge<32,f64,f64>")
+
+using huge_64_f64_f64 = common::custom_huge_type<64, double, double>;
+PRIMBENCH_REGISTER_TYPE(huge_64_f64_f64, "huge<64,f64,f64>")
+
 using huge_1024_f32_f32 = common::custom_huge_type<1024, float, float>;
 PRIMBENCH_REGISTER_TYPE(huge_1024_f32_f32, "huge<1024,f32,f32>")
 

@@ -92,6 +92,9 @@ using RocprimDeviceSelectTestsParams
                                           int,
                                           true>,
                        DeviceSelectParams<int, int, unsigned int, false, true>,
+                       DeviceSelectParams<common::custom_huge_type<64, long long>,
+                                          common::custom_huge_type<64, long long>,
+                                          int>,
                        DeviceSelectParams<common::custom_huge_type<1024, int>,
                                           common::custom_huge_type<1024, int>,
                                           int>>;
@@ -109,6 +112,8 @@ struct RocprimDeviceSelectTestsNameGenerator
         using out = typename Params::output_type;
         if constexpr(std::is_same<in, common::custom_huge_type<1024, int>>::value)
             return "CustomHugeType1024Int";
+        else if constexpr(std::is_same<in, common::custom_huge_type<64, long long>>::value)
+            return "CustomHugeType64Int64";
         else if constexpr(Params::use_graphs)
             return "Int_Int_Graphs";
         else if constexpr(std::is_same<in, common::custom_type<double, double, true>>::value)
