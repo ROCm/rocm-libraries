@@ -6,6 +6,7 @@
  *******************************************************************************/
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -13,6 +14,7 @@
 #include <hipblaslt/hipblaslt-ext-op.h>
 #include <hipblaslt_init.hpp>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <vector>
 
@@ -180,6 +182,52 @@ TEST_P(ExtOpSoftmaxTest, softmaxSuccess)
     err = hipFree(gpuOutput);
 }
 
+// A row narrower than every kernel runs on a wider kernel, which has fewer rows per workgroup
+// than a tile sized from n.
+TEST(ExtOpTest, softmaxSuccessNarrowRows)
+{
+    constexpr uint32_t m = 1024;
+    for(uint32_t n = 1; n <= 16; ++n)
+    {
+        SCOPED_TRACE(testing::Message() << "n = " << n);
+        const size_t       size = size_t{m} * n;
+        std::vector<float> input(size);
+        hipblaslt_uniform_int_1_10_run_float(input.data(), size);
+        std::vector<float> cpuRef(size);
+        cpuSoftmax(cpuRef.data(), input.data(), m, n);
+
+        float* gpuInput{};
+        float* gpuOutput{};
+        ASSERT_EQ(hipMalloc(&gpuInput, size * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipMalloc(&gpuOutput, size * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipMemcpyHtoD(gpuInput, input.data(), size * sizeof(float)), hipSuccess);
+        // NaN bytes, so a row the kernel skips fails the check.
+        ASSERT_EQ(hipMemset(gpuOutput, 0xff, size * sizeof(float)), hipSuccess);
+        EXPECT_EQ(hipblasltExtSoftmax(HIP_R_32F, m, n, 1, gpuOutput, gpuInput, nullptr),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        std::vector<float> output(size);
+        ASSERT_EQ(hipMemcpyDtoH(output.data(), gpuOutput, size * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipFree(gpuInput), hipSuccess);
+        ASSERT_EQ(hipFree(gpuOutput), hipSuccess);
+
+        uint32_t wrongRows = 0;
+        uint32_t firstWrong{};
+        for(uint32_t row = 0; row < m; ++row)
+        {
+            bool rowIsGood = true;
+            for(uint32_t col = 0; col < n; ++col)
+            {
+                const size_t i = size_t{row} * n + col;
+                rowIsGood &= std::abs(output[i] - cpuRef[i]) <= 1e-5f;
+            }
+            if(!rowIsGood && wrongRows++ == 0)
+                firstWrong = row;
+        }
+        EXPECT_EQ(wrongRows, 0u) << "first wrong row: " << firstWrong;
+    }
+}
+
 TEST_P(ExtOpLayerNormTest, layernormSuccess)
 {
     uint32_t m = GetParam();
@@ -338,6 +386,95 @@ TEST(ExtOpTest, softmaxFailureUnsupportedShapeOrReductionDim)
     EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_INVALID_VALUE);
     hipblasltErr = hipblasltExtSoftmax(HIP_R_32F, 16, 16, 0, nullptr, nullptr, nullptr);
     EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_NOT_SUPPORTED);
+}
+
+TEST(ExtOpTest, softmaxFailureEmptyTensor)
+{
+    EXPECT_EQ(hipblasltExtSoftmax(HIP_R_32F, 0, 16, 1, nullptr, nullptr, nullptr),
+              HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_EQ(hipblasltExtSoftmax(HIP_R_32F, 16, 0, 1, nullptr, nullptr, nullptr),
+              HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+namespace
+{
+    // Runs softmax on an m x n tensor too large for one launch and checks every row. Row i
+    // holds i % 7 in column 0 and zeros elsewhere, so each row's result depends on its index.
+    void checkSoftmaxOfLargeTensor(uint32_t m, uint32_t n)
+    {
+        const size_t bytes  = size_t{m} * n * sizeof(float);
+        const size_t needed = 2 * bytes + (size_t{1} << 30);
+        size_t       freeBytes{}, totalBytes{};
+        ASSERT_EQ(hipMemGetInfo(&freeBytes, &totalBytes), hipSuccess);
+        if(freeBytes < needed)
+            GTEST_SKIP() << "needs " << needed << " bytes of free device memory";
+
+        auto allocate = [](size_t size) {
+            float* ptr{};
+            EXPECT_EQ(hipMalloc(&ptr, size), hipSuccess);
+            return std::unique_ptr<float, hipError_t (*)(void*)>(ptr, hipFree);
+        };
+        auto input  = allocate(bytes);
+        auto output = allocate(bytes);
+        ASSERT_TRUE(input && output);
+
+        std::vector<float> column(m);
+        for(uint32_t i = 0; i < m; ++i)
+            column[i] = static_cast<float>(i % 7);
+        ASSERT_EQ(hipMemset(input.get(), 0, bytes), hipSuccess);
+        ASSERT_EQ(hipMemcpy2D(input.get(),
+                              n * sizeof(float),
+                              column.data(),
+                              sizeof(float),
+                              sizeof(float),
+                              m,
+                              hipMemcpyHostToDevice),
+                  hipSuccess);
+        // NaN bytes, so a row the kernels skip fails the check.
+        ASSERT_EQ(hipMemset(output.get(), 0xff, bytes), hipSuccess);
+
+        ASSERT_EQ(hipblasltExtSoftmax(HIP_R_32F, m, n, 1, output.get(), input.get(), nullptr),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        // Columns 0 and 1 of each row: e^v / (e^v + n - 1) and 1 / (e^v + n - 1).
+        std::vector<float> result(size_t{m} * 2);
+        ASSERT_EQ(hipMemcpy2D(result.data(),
+                              2 * sizeof(float),
+                              output.get(),
+                              n * sizeof(float),
+                              2 * sizeof(float),
+                              m,
+                              hipMemcpyDeviceToHost),
+                  hipSuccess);
+        uint32_t wrongRows = 0;
+        uint32_t firstWrong{};
+        for(uint32_t i = 0; i < m; ++i)
+        {
+            const double e         = std::exp(static_cast<double>(i % 7));
+            const double first     = e / (e + n - 1);
+            const double others    = 1 / (e + n - 1);
+            const bool   rowIsGood = std::abs(result[2 * size_t{i}] - first) <= 1e-5 * first
+                                   && std::abs(result[2 * size_t{i} + 1] - others) <= 1e-5 * others;
+            if(!rowIsGood && wrongRows++ == 0)
+                firstWrong = i;
+        }
+        EXPECT_EQ(wrongRows, 0u) << "first wrong row: " << firstWrong;
+    }
+}
+
+// The kernel uses 32-bit byte offsets, so a tensor of 4 GiB or more needs several launches.
+TEST(ExtOpTest, softmaxSuccessAbove4GiB)
+{
+    constexpr uint32_t n = 32;
+    checkSoftmaxOfLargeTensor((uint32_t{1} << 30) / n + 17, n); // 17 rows past 4 GiB
+}
+
+// Rows of 2 columns run on the 16-column kernel, which uses 16 work-items per row, and a
+// launch's work-item count is 32 bits, so 2^28 rows or more need several launches.
+TEST(ExtOpTest, softmaxSuccessAboveWorkItemLimit)
+{
+    checkSoftmaxOfLargeTensor((uint32_t{1} << 28) + 1, 2);
 }
 
 TEST_P(ExtOpLayerNormUnsupportedDatatypeTest, layernormFailureUnsupportedDatatype)
