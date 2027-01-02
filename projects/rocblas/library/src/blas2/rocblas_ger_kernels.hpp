@@ -118,7 +118,7 @@ rocblas_ger_kernel(rocblas_int    m,
     }
 }
 
-//optimized kernel for SGER for gfx942
+//optimized kernel for SGER for gfx942, also compiled for gfx11 and selected on gfx1151
 template <rocblas_int DIM_X, typename T, typename V, typename U, typename W>
 ROCBLAS_KERNEL(DIM_X)
 rocblas_sger_gfx942_kernel(rocblas_int    m,
@@ -138,8 +138,8 @@ rocblas_sger_gfx942_kernel(rocblas_int    m,
                            int64_t        lda,
                            rocblas_stride strideA)
 {
-// gfx942 kernels
-#if defined(__SPIRV__) || defined(__gfx942__)
+// gfx942 and gfx11 kernels
+#if defined(__SPIRV__) || defined(__gfx942__) || defined(__GFX11__)
 
     rocblas_int tx  = (blockIdx.x * DIM_X + threadIdx.x) * 2;
     rocblas_int col = blockIdx.y;
@@ -390,8 +390,9 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
 
     int batches = handle->getBatchGridDim((int)batch_count);
 
-    bool is_gfx90a = handle->getArch() == 910 ? true : false;
-    bool is_gfx942 = handle->getArch() == 942 ? true : false;
+    bool is_gfx90a  = handle->getArch() == 910 ? true : false;
+    bool is_gfx942  = handle->getArch() == 942 ? true : false;
+    bool is_gfx1151 = handle->getArch() == 1151 ? true : false;
 
 #define ger_KARGS(alpha_)                                                                  \
     ger_grid, ger_threads, 0, rocblas_stream, m, n, alpha_, stride_alpha, x, shiftx, incx, \
@@ -445,7 +446,12 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
     }
     else if(is_float && m > 1024)
     {
-        if(is_gfx942)
+        // rocblas_sger_kernel launches one workgroup per column. rocblas_sger_gfx942_kernel splits
+        // every column over (m - 1) / 512 + 1 workgroups, which measured faster on gfx1151 for long
+        // columns when a launch has at most 8 columns (n * batch_count).
+        bool few_long_columns = m >= 32768 && int64_t(n) * batch_count <= 8;
+
+        if(is_gfx942 || (is_gfx1151 && few_long_columns))
         {
             static constexpr int DIM_X   = 256;
             rocblas_int          blocksX = (m - 1) / (DIM_X * 2) + 1;
