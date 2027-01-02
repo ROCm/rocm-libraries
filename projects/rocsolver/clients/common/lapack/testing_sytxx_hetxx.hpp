@@ -323,13 +323,14 @@ void sytxx_hetxx_getError(const rocblas_handle handle,
 
     // error is ||hA - hARes|| / ||hA||
     // using frobenius norm
-    double err;
     *max_err = 0;
     for(rocblas_int b = 0; b < bc; ++b)
     {
-        *max_err = (uplo == rocblas_fill_lower)
+        double const err = (uplo == rocblas_fill_lower)
             ? norm_error_lowerTr('F', n, n, lda, hA[b], hARes[b])
             : norm_error_upperTr('F', n, n, lda, hA[b], hARes[b]);
+
+        *max_err = rocblas_max_nan(err, *max_err);
     }
 }
 

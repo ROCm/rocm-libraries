@@ -30,38 +30,47 @@
 
 ROCSOLVER_BEGIN_NAMESPACE
 
-template <typename T, typename S, typename U>
+template <typename T, typename I, typename S, typename U>
 rocblas_status rocsolver_gebd2_batched_impl(rocblas_handle handle,
-                                            const rocblas_int m,
-                                            const rocblas_int n,
-                                            U A,
-                                            const rocblas_int lda,
-                                            S* D,
+                                            const I m,
+                                            const I n,
+                                            U A_arg,
+                                            const I lda,
+                                            S* D_arg,
                                             const rocblas_stride strideD,
-                                            S* E,
+                                            S* E_arg,
                                             const rocblas_stride strideE,
-                                            T* tauq,
+                                            T* tauq_arg,
                                             const rocblas_stride strideQ,
-                                            T* taup,
+                                            T* taup_arg,
                                             const rocblas_stride strideP,
-                                            const rocblas_int batch_count)
+                                            const I batch_count_arg)
 try
 {
     ROCSOLVER_ENTER_TOP("gebd2_batched", "-m", m, "-n", n, "--lda", lda, "--strideD", strideD,
                         "--strideE", strideE, "--strideQ", strideQ, "--strideP", strideP,
-                        "--batch_count", batch_count);
+                        "--batch_count", batch_count_arg);
 
     if(!handle)
         return rocblas_status_invalid_handle;
 
-    // argument checking
-    rocblas_status st
-        = rocsolver_gebd2_gebrd_argCheck(handle, m, n, lda, A, D, E, tauq, taup, batch_count);
-    if(st != rocblas_status_continue)
-        return st;
+    {
+        auto const A = A_arg;
+        auto const D = D_arg;
+        auto const E = E_arg;
+        auto const tauq = tauq_arg;
+        auto const taup = taup_arg;
+        auto const batch_count = batch_count_arg;
+
+        // argument checking
+        rocblas_status st
+            = rocsolver_gebd2_gebrd_argCheck(handle, m, n, lda, A, D, E, tauq, taup, batch_count);
+        if(st != rocblas_status_continue)
+            return st;
+    }
 
     // working with unshifted arrays
-    rocblas_int shiftA = 0;
+    rocblas_stride shiftA = 0;
 
     // batched execution
     rocblas_stride strideA = 0;
@@ -73,8 +82,15 @@ try
     size_t size_work_workArr;
     // extra requirements for calling larf and larfg
     size_t size_Abyx_norms;
-    rocsolver_gebd2_getMemorySize<true, T>(m, n, batch_count, &size_scalars, &size_work_workArr,
-                                           &size_Abyx_norms);
+
+    I const nsweep = ceildiv(batch_count_arg, MAX_BATCH_COUNT);
+    I const bid_inc = (nsweep == 0) ? 0 : ceildiv(batch_count_arg, nsweep);
+
+    {
+        auto const batch_count = bid_inc;
+        rocsolver_gebd2_getMemorySize<true, T>(m, n, batch_count, &size_scalars, &size_work_workArr,
+                                               &size_Abyx_norms);
+    }
 
     if(rocblas_is_device_memory_size_query(handle))
         return rocblas_set_optimal_device_memory_size(handle, size_scalars, size_work_workArr,
@@ -93,10 +109,22 @@ try
     if(size_scalars > 0)
         init_scalars(handle, (T*)scalars);
 
-    // execution
-    return rocsolver_gebd2_template<T>(handle, m, n, A, shiftA, lda, strideA, D, strideD, E,
-                                       strideE, tauq, strideQ, taup, strideP, batch_count,
-                                       (T*)scalars, work_workArr, (T*)Abyx_norms);
+    for(I isweep = 0; isweep < nsweep; isweep++)
+    {
+        I const bid = isweep * bid_inc;
+        I const batch_count = std::min(batch_count_arg - bid, bid_inc);
+
+        auto const A = (A_arg == nullptr) ? nullptr : A_arg + bid;
+        auto const D = (D_arg == nullptr) ? nullptr : D_arg + bid * strideD;
+        auto const E = (E_arg == nullptr) ? nullptr : E_arg + bid * strideE;
+        auto const tauq = (tauq_arg == nullptr) ? nullptr : tauq_arg + bid * strideQ;
+        auto const taup = (taup_arg == nullptr) ? nullptr : taup_arg + bid * strideP;
+        // execution
+        ROCBLAS_CHECK(rocsolver_gebd2_template<T>(
+            handle, m, n, A, shiftA, lda, strideA, D, strideD, E, strideE, tauq, strideQ, taup,
+            strideP, batch_count, (T*)scalars, work_workArr, (T*)Abyx_norms));
+    } // end for isweep
+    return (rocblas_status_success);
 }
 catch(...)
 {
