@@ -2534,23 +2534,6 @@ TEST(GirFrameAnalysisDeathTest, AModeOutsideTheEnumIsFatal) {
     EXPECT_DEATH((void)options.girFrameMode(), "GirFrameMode must be 0");
 }
 
-// A producer that predates GirFrameMode sets EnableGirFramePipeline for a kernel GIR owns.
-TEST(GirFrameAnalysisTest, EnableGirFramePipelineMeansOwn) {
-    StinkyAsmModule::ModuleOptions options{};
-    EXPECT_EQ(options.girFrameMode(), GirFrameMode::Off);
-    options.EnableGirFramePipeline = true;
-    EXPECT_EQ(options.girFrameMode(), GirFrameMode::Own);
-    options.GirFrameMode = static_cast<int>(GirFrameMode::Own);
-    EXPECT_EQ(options.girFrameMode(), GirFrameMode::Own);
-}
-
-TEST(GirFrameAnalysisDeathTest, EnableGirFramePipelineContradictsLower) {
-    StinkyAsmModule::ModuleOptions options{};
-    options.EnableGirFramePipeline = true;
-    options.GirFrameMode = static_cast<int>(GirFrameMode::Lower);
-    EXPECT_DEATH((void)options.girFrameMode(), "EnableGirFramePipeline means GirFrameMode 2");
-}
-
 // A handed-over contract with no record at all is still a contract: accesses that are all absolute
 // need no generation, and their hazards are found without one.
 TEST(GirFrameAnalysisTest, AContractWithoutRecordsOrdersAbsoluteAccesses) {

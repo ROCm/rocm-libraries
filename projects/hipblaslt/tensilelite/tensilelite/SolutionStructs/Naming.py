@@ -430,6 +430,12 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # The search writes what it picked into the solution, so the switch names nothing.
     requiredParametersTemp.discard("LoopModelAutoSelect")
 
+    # Auto is every shipped kernel, and it does not name the mode it settles on.
+    if state.get("GirFrameMode", -1) == -1:
+      requiredParametersTemp.discard("GirFrameMode")
+    else:
+      requiredParametersTemp.add("GirFrameMode")
+
     # Same rule for the LoopModel knobs: UseLoopModel=False is every shipped kernel, and the
     # traversal order only exists on that path, so neither is named off it.
     if state.get("UseLoopModel", False):

@@ -71,6 +71,7 @@ from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTe
                                        tdmWavePartition, tdmWaveSeparated
 from ..Components.NonTemporal import ntBitIgnored, tdmAbsentHints, tdmIgnoredHints
 from ..Components.LoopModel import Order, Registers
+from ..Components.GirFrame import Mode as GirFrameMode
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
 from ..Components import TDMSplit
@@ -10651,6 +10652,15 @@ class Solution(collections.abc.Mapping):
     # it into False (undecidable cases keep True). Last, so every derived input is final.
     if state["MXScaleVgprInterleaveExtraVgpr"] and extraVgprMatters(state, isaInfoMap[isa]) is False:
       state["MXScaleVgprInterleaveExtraVgpr"] = False
+
+    # Last, since the mode depends on the settled LDS buffers, prefetch and cluster.
+    girMode = GirFrameMode.requestedMode(state)
+    girWhyNot = None if girMode is None else GirFrameMode.whyNot(state, girMode)
+    if girWhyNot is not None:
+      reject(state, printRejectionReason, "GirFrameMode=%d (%s): %s"
+             % (girMode, GirFrameMode.MODE_NAMES[girMode], girWhyNot))
+      return
+    state["_GirFrameMode"] = GirFrameMode.selectMode(state)
 
   ########################################
   @ staticmethod

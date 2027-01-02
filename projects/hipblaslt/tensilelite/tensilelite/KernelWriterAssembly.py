@@ -96,8 +96,8 @@ from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
 from .GirContract import girTagTensorLoads, girTagBranch, girTdmLoadTiles, GIR_SINGLE_TILE_GUARD
-from .Components.GirFrame.Recorder import (EPILOGUE_LDS, READ, STORE_REMAP_LDS, WRITE, operand,
-                                           recorderOf)
+from .Components.GirFrame.Recorder import (EPILOGUE_LDS, READ, READ_STREAM, STORE_REMAP_LDS,
+                                           TENSOR_STREAM, WRITE, operand, recorderOf)
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
                                 tdmPairedSwapMask, \
@@ -13039,7 +13039,7 @@ class KernelWriterAssembly(KernelWriter):
             module.add(self._wait(
                 kernel, tPA, tPB, 0, -1, -1,
                 "wait for single-loop PGR TDM loads"))
-            module.add(self._pgrEscapeBarrier(kernel, "single-loop PGR bypass sync"))
+            module.add(self._scaffoldOwnedSync(kernel, "single-loop PGR bypass sync"))
             skipToPGR1 = SBranch(labelName=toPGR1, comment="single-loop PGR sync done, toPGR1")
             girTagBranch(self, skipToPGR1, toPGR1)
             module.add(skipToPGR1)
@@ -13094,7 +13094,7 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SCBranchSCC0(labelName=continueLabel.getLabelName(), \
                     comment="enter Loop%s, skip loop-skip PGR synchronization"%loopChar))
           module.add(self._wait(kernel, tPA, tPB, 0, -1, -1, "wait for prefetched PGR TDM loads"))
-          module.add(self._pgrEscapeBarrier(kernel, "loop-skip PGR bypass sync"))
+          module.add(self._scaffoldOwnedSync(kernel, "loop-skip PGR bypass sync"))
           skipLoop = SBranch(labelName=jumpLabel.getLabelName(), comment="do not enter Loop%s"%loopChar)
           girTagBranch(self, skipLoop, jumpLabel.getLabelName())
           module.add(skipLoop)
@@ -18234,13 +18234,14 @@ class KernelWriterAssembly(KernelWriter):
 
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     ldsAddrSgprName: str = comp.getLdsAddrSgprName(f"tdm{tc}Group0")
+    recorder = recorderOf(self)
 
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       module = Module("TDM LDS swap (paired buffers)")
       swapMask = tdmPairedSwapMask(kernel, tc)
       module.add(SXorB32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(swapMask),
                          "Swap the owning wave's paired TDM buffers"))
-      return module
+      return recorder.swap(module, tc, TENSOR_STREAM)
 
     if self._dcpDivergent(kernel):
       return self._tdmSwapLdsOffsetDecoupled(kernel, tP, ldsAddrSgprName)
@@ -18273,7 +18274,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SMovB32(sgpr(tmpSgprIdx), blkSize, "delta = +1 LDS block"))
         module.add(SCMovB32(sgpr(tmpSgprIdx), wrapDelta, "wrap: delta = -(numLDSBlk-1) blocks"))
         module.add(SAddI32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(tmpSgprIdx), "rotate TDM LDS buffer"))
-      return module
+      return recorder.swap(module, tc, TENSOR_STREAM)
 
     if not kernel["StoreSwapAddr"]:
       swapMask: int = kernel[f"LdsOffsetA_Blk"]
@@ -18285,7 +18286,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SMovB32(sgpr(tmpSgprIdx), -kernel["LdsOffsetA_Blk"], "Init as -blk"))
         module.add(SCSelectB32(sgpr(tmpSgprIdx), kernel["LdsOffsetA_Blk"], sgpr(tmpSgprIdx), "<: +blk, >=: -blk"))
         module.add(SAddI32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(tmpSgprIdx), "Do swap"))
-    return module
+    return recorder.swap(module, tc, TENSOR_STREAM)
 
   ##############################################################################
   # Local Write: Swap Offsets A/B
@@ -19522,7 +19523,7 @@ class KernelWriterAssembly(KernelWriter):
           comment="swap Red Blk"))
 
     module.add(self._lraFanOut(kernel, tc, numLra))
-    return module
+    return recorderOf(self).swap(module, tc, READ_STREAM)
 
   ##############################################################################
   # Local Read: Reset Offsets A/B
@@ -26534,7 +26535,8 @@ class KernelWriterAssembly(KernelWriter):
           outVgprN += numRegs
           idx += gwvwK
           dsOffset += bps
-    return module, outVgprN
+    # These loads have never carried tokens; naming some would change the token stream.
+    return recorderOf(self).ldsAccess(module, EPILOGUE_LDS, READ, ()), outVgprN
 
   '''
   This is a tiny version of globalWriteElements for Bias reduction.

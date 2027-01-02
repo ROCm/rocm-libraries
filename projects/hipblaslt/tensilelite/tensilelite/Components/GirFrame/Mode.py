@@ -1,0 +1,133 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The GIR frame mode StinkyTofu runs a kernel in: its `GirFrameMode` module option.
+
+Off imports no contract: the kernel is ordered by the memory tokens its writer put on it. Lower
+imports the contract and derives those tokens from it, then drops it, so the kernel comes out as
+one written with tokens. Own hands LDS ordering to GIR: its hazards order the schedule, and it
+places the fences and waits.
+
+The solution parameter GirFrameMode asks for one of them, or leaves the choice to `selectMode` (-1).
+`whyNot` alone says which modes a solution can be written in: Solution rejects one that asks for a
+mode it cannot have, and stores the mode of the rest in `_GirFrameMode`, which `girFrameMode` reads.
+"""
+
+from ...Common.GlobalParameters import globalParameters
+from ...Common.Utilities import printWarning
+from . import Families
+
+OFF, LOWER, OWN = 0, 1, 2
+#: What a digest or a report calls each mode.
+MODE_NAMES = {OFF: "off", LOWER: "lower", OWN: "own"}
+
+_FORCED = {"off": OFF, "lower": LOWER}
+
+
+def forcedMode():
+    """The mode `StinkyTofuGirFrameMode` asks for, OFF or LOWER, or None when it is left empty. Any
+    other value is an error."""
+    value = str(globalParameters.get("StinkyTofuGirFrameMode") or "").strip().lower()
+    if not value:
+        return None
+    if value not in _FORCED:
+        raise ValueError("StinkyTofuGirFrameMode must be empty, 'off' or 'lower', not %r"
+                         % globalParameters.get("StinkyTofuGirFrameMode"))
+    return _FORCED[value]
+
+
+#: The families whose contract describes their memory tokens, less the kernels `whyNot` refuses. The
+#: rest stay Off until the recorder describes them.
+LOWERED_FAMILIES = frozenset({Families.TDM2_PGR1})
+
+
+def _isStinkyTofuO3(kernel):
+    """Whether StinkyTofu's O3 pipeline (ScheduleIterAlg 4) schedules `kernel`. Nothing else reads
+    a memory token or a contract."""
+    return kernel.get("_ScheduleIterAlg") == 0 and kernel.get("_StinkyTofuOptLevel") == 3
+
+
+def notYetRecorded(kernel):
+    """What the main loop of `kernel` does that the recorder does not describe yet, so that no
+    contract explains its tokens, or None.
+
+    A fused all-to-all kernel passes its election ticket through LDS. ReuseAcrossPersistent emits a
+    first and a reuse copy of the compute section, which move the resident operand's LDS address
+    differently. TDMStoreInst stages the D tile in LDS, and its stores carry a token but name no
+    access."""
+    from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
+    if tuple(kernel["ISA"]) != (12, 5, 0):
+        return "an ISA other than gfx1250"
+    if kernel.get("ReuseAcrossPersistent"):
+        return "ReuseAcrossPersistent"
+    if kernel.get("TDMStoreInst"):
+        return "TDMStoreInst"
+    return "the fused all-to-all election" if isFusedA2A(kernel["ProblemType"]) else None
+
+
+def requestedMode(state):
+    """The mode `state`'s GirFrameMode parameter asks for, or None when it leaves the choice (-1)."""
+    value = state.get("GirFrameMode", -1)
+    return None if value in (None, -1) else value
+
+
+def whyNot(state, mode):
+    """Why `state`, a settled solution or kernel, cannot be written in `mode`, or None when it can."""
+    if state.get("UseLoopModel"):
+        return None if mode == OWN else "its loop-model writer leaves the main loop's fences to GIR"
+    threeBuffers = (state.get("NumLdsBlk") or 0) >= 3
+    if mode == OFF:
+        return "no memory token can order three LDS buffers" if threeBuffers else None
+    if not _isStinkyTofuO3(state):
+        return "only StinkyTofu's O3 pipeline reads a GIR frame contract"
+    if threeBuffers:
+        # GirContract.py states the contract of these kernels, not the recorder.
+        return None if mode == OWN else "no memory token can order three LDS buffers"
+    family = Families.classify(state)
+    if mode == OWN:
+        return "GIR cannot order the %s family yet" % family
+    if family not in LOWERED_FAMILIES:
+        return "the GIR frame recorder does not describe the %s family yet" % family
+    missing = notYetRecorded(state)
+    return missing and "the GIR frame recorder does not describe %s yet" % missing
+
+
+def selectMode(state):
+    """The mode of `state`, a settled solution or kernel: the one it asks for, else the first of
+    Lower and Own that it can be written in, else Off. `StinkyTofuGirFrameMode` "off" overrides
+    both, for comparing code."""
+    if forcedMode() == OFF:
+        return OFF
+    requested = requestedMode(state)
+    if requested is not None:
+        return requested
+    return next((mode for mode in (LOWER, OWN) if whyNot(state, mode) is None), OFF)
+
+
+def girFrameMode(kernel):
+    """The mode `kernel` is written in: `_GirFrameMode`, which Solution settles once the rest of the
+    solution is. A kernel that did not come from Solution has none, and gets what Solution would
+    settle."""
+    settled = kernel.get("_GirFrameMode")
+    return selectMode(kernel) if settled is None else settled
+
+
+def asksForTokens(state):
+    """Whether `state` is to be written with memory tokens, by a forced mode or because its solution
+    asks for Off or Lower. They cannot order three LDS buffers, so TDMPlusLdsBuf falls back to two."""
+    return forcedMode() is not None or requestedMode(state) in (OFF, LOWER)
+
+
+_warnedForcedLoopModel = False
+
+
+def warnForcedLoopModel(kernel):
+    """Warn, once a process, when `kernel` is a UseLoopModel kernel written under a forced Off. Its
+    writer leaves the main loop's LDS barriers to GIR, which places them only when it owns the
+    kernel, so the kernel races on hardware."""
+    global _warnedForcedLoopModel
+    if _warnedForcedLoopModel or not kernel.get("UseLoopModel") or girFrameMode(kernel) == OWN:
+        return
+    _warnedForcedLoopModel = True
+    printWarning("StinkyTofuGirFrameMode=off writes UseLoopModel kernels without the LDS barriers "
+                 "their writer leaves to GIR: such a kernel races on hardware. It serves codegen "
+                 "comparison only; leave StinkyTofuGirFrameMode empty for a kernel that runs.")

@@ -1,0 +1,126 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Lower derives the memory tokens from the GIR frame contract and then drops it, so the kernel must
+come out exactly as with the mode off; Own places the fences itself. CPU-only: gfx1250 assembly is
+emitted, nothing runs on a GPU."""
+
+import os
+
+import pytest
+
+import legacy_gir_corpus as corpus
+from config_harness import emit_kernels_from_config
+from tensilelite.Components.GirFrame import Families, Mode
+
+pytestmark = pytest.mark.unit
+
+_ULM = "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml"
+_STREAMK = "tensilelite/Tests/common/streamk/gfx1250/core/"
+_TDM = "tensilelite/Tests/common/gemm/gfx12/tdm_gfx1250.yaml"
+_TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
+
+
+#: Kernels Lower takes, by what each entry brings: `(config, problem, limit)`.
+_LOWERED = {
+    "tdm2_pgr1_streamk": (corpus.CORPUS_CONFIG, 6, 1),
+    "tdm2_pgr1": ("tensilelite/Tests/common/gsu/store_remap_accumulation_gfx1250.yaml", 0, 1),
+    "tdm2_pgr1_one_wave": ("tensilelite/Tests/common/gemm/gfx12/cgemm_gfx1250.yaml", 1, 1),
+    # 6-bit MX: a 192-bit LDS load is split in two, and each half needs its token.
+    "split_load": (_STREAMK + "sk_mxf8b6gemm_tdm.yaml", 0, 3),
+    # StreamK with HalfPLR.
+    "half_plr": (_STREAMK + "sk_mxf8gemm_tdm_split.yaml", 1, 3),
+}
+
+
+def _mode(value):
+    return {"StinkyTofuGirFrameMode": value}
+
+
+def test_a_forced_lower_changes_the_kernels_with_three_buffers_alone(tmp_path):
+    # A kernel that cannot be lowered keeps its mode, a UseLoopModel one included. A forced mode
+    # takes the third LDS buffer from a kernel written without the loop model, by design.
+    entries = tuple(entry for entry in corpus.MANIFEST
+                    if all(family != Families.TDM3 for family, _ in entry.expect)) \
+        + tuple(corpus.configEntries(path)[0] for path in (_ULM, _TDMPLUSLDS))
+    default = corpus.digestManifest(entries, os.path.join(str(tmp_path), "default"))
+    lower = corpus.digestManifest(entries, os.path.join(str(tmp_path), "lower"),
+                                  overrides=_mode("lower"))
+    assert sum(kernel["family"] == "loop_model" for kernel in default["kernels"]) >= 2
+    assert corpus.compareDigests(default, lower) == []
+
+
+def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatch, capsys):
+    """The storage check cannot see this fault: it takes its candidates from the cursor that is
+    wrong. K6 compares the tokens with the swaps of the read address."""
+    from tensilelite.Components.GirFrame import Recorder
+    entry = next(entry for entry in corpus.MANIFEST
+                 if any(family == Families.TDM2_PGR1 for family, _ in entry.expect))
+    swapRead, calls = Recorder.LdsCursor.swapRead, []
+
+    def missing(cursor):
+        calls.append(cursor)
+        if len(calls) > 1:
+            swapRead(cursor)
+
+    monkeypatch.setattr(Recorder.LdsCursor, "swapRead", missing)
+    (kernel,) = corpus.digestManifest((entry,), tokens=False)["kernels"]
+    assert calls
+    # The writer turns the refusal into a warning and an error code.
+    assert kernel["err"] != 0
+    assert "LDS read(s) carry the token of another LDS buffer" in capsys.readouterr().out
+
+
+def test_every_read_ahead_names_the_buffer_the_read_address_moved_to(monkeypatch):
+    """A trip that prefetches two or three sub-iterations of the next one moves its read address
+    once, so all of those reads name one buffer. K6 refuses a kernel whose tokens move again, and
+    StinkyTofu one whose tokens the contract does not give."""
+    monkeypatch.setattr(Mode, "LOWERED_FAMILIES", Mode.LOWERED_FAMILIES | {Families.TDM2_PGR2})
+    entry = corpus.configEntries(_TDM)[7]
+    seen = set()
+    for base, src, err, kernel in emit_kernels_from_config(
+            entry.config, limit=entry.limit, arch="gfx1250", canonical=False,
+            problem_index=entry.problem, with_kernels=True):
+        if Families.classify(kernel) == Families.TDM2_PGR2:
+            assert err == 0 and src, base
+            assert Mode.girFrameMode(kernel) == Mode.LOWER
+            seen.add(kernel["PrefetchLocalRead"])
+    assert seen == {2, 3}
+
+
+@pytest.mark.parametrize("name", _LOWERED)
+def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_agree(name, tmp_path):
+    """Lowering takes the recorder, Finalize, the contract StinkyTofu imports, the tokens it derives
+    and both frame dumps through a real kernel. StinkyTofu refuses a kernel whose derived tokens
+    are not its writer's, and FrameDiff finds TensileLite's frame and StinkyTofu's in agreement."""
+    from tensilelite.Components.GirFrame.FrameDiff import compare_directory
+    entry = corpus.Entry(*_LOWERED[name], frozenset())
+    frames = os.path.join(str(tmp_path), "frames")
+    off = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "off"),
+                                overrides=_mode("off"))
+    lower = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "lower"),
+                                  overrides={"StinkyTofuGirFrameDumpDir": frames})
+    assert not lower["failures"] and not [kernel for kernel in lower["kernels"] if kernel["err"]]
+    assert corpus.modeChanges(off, lower)[("off", "lower")]
+    assert corpus.compareDigests(off, lower) == []
+    reports = compare_directory(frames)
+    assert reports and not [str(report) for report in reports if report.errors()]
+
+
+@pytest.mark.parametrize("mode", ["off", "lower"])
+def test_a_forced_mode_changes_the_tdm3_kernels_alone(mode):
+    # No token orders three buffers, so a tdm3 kernel falls back to two, under the name of a
+    # two-buffer kernel.
+    entries = tuple(entry for entry in corpus.MANIFEST
+                    if any(family == Families.TDM3 for family, _ in entry.expect)) \
+        + (corpus.MANIFEST[0],)
+    default = corpus.digestManifest(entries, tokens=False)
+    forced = corpus.digestManifest(entries, tokens=False, overrides=_mode(mode))
+    assert not default["failures"] and not forced["failures"]
+    tdm3 = {(kernel["entry"], kernel["kernel"]) for kernel in default["kernels"]
+            if kernel["family"] == Families.TDM3}
+    assert len(tdm3) == len(entries) - 1
+    assert not [kernel for kernel in forced["kernels"] if kernel["family"] == Families.TDM3]
+    changes = corpus.compareDigests(default, forced, asmOnly=True)
+    assert {(entry, kernel) for what, entry, kernel in changes if what == "missing"} == tdm3
+    assert sorted(what for what, _entry, _kernel in changes) \
+        == ["missing"] * len(tdm3) + ["new"] * len(tdm3)

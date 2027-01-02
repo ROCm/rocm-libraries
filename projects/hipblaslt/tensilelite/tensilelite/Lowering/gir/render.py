@@ -123,19 +123,18 @@ def _contract_lines(prog):
     from .frame_contract import build_contract
 
     try:
-        contract = build_contract(prog)
+        frame = build_contract(prog)
     except Exception as error:
         return [f"contract: unavailable ({error})"]
+    contract = frame.contract
     lines = ["contract:"]
-    for generation in sorted(
-        contract.generations.values(), key=lambda item: item.id
-    ):
+    for generation in sorted(contract.generations.values()):
         lines.append(
             f"  generation gen{generation.id}: ring={generation.ring} "
-            f"entry={generation.entry} advance={generation.advance}"
+            f"entry={generation.entry} advance={frame.advances.get(generation.id, 0)}"
         )
-    for edge in sorted(
-        contract.edges,
+    for incoming in sorted(
+        contract.incomings,
         key=lambda item: (
             item.dst,
             item.src,
@@ -144,10 +143,10 @@ def _contract_lines(prog):
             item.value,
         ),
     ):
-        operation = "Advance" if edge.relative else "Assign"
+        operation = "Advance" if incoming.relative else "Assign"
         lines.append(
-            f"  incoming dst={edge.dst} src={edge.src} "
-            f"gen{edge.gen} {operation}({edge.value})"
+            f"  incoming dst={incoming.dst} src={incoming.src} "
+            f"gen{incoming.gen} {operation}({incoming.value})"
         )
     for need in sorted(
         contract.requires,
@@ -157,6 +156,8 @@ def _contract_lines(prog):
             f"  requires dst={need.dst} src={need.src} "
             f"gen{need.gen} values={need.values}"
         )
+    for edge in contract.cfgEdges:
+        lines.append(f"  edge src={edge.src} dst={edge.dst} back={int(edge.back)}")
     return lines
 
 
@@ -332,7 +333,7 @@ def _term_line(term):
     return "term: <none>"
 
 
-def render_gir(prog) -> str:
+def render_gir(prog, contract=True) -> str:
     L = [f"Program(entry={prog.entry})"]
     for (operand, region), gen in sorted(
         prog.gens.items(), key=lambda item: item[1].id
@@ -404,8 +405,9 @@ def render_gir(prog) -> str:
         L.append("  " + _term_line(blk.term))
     L.append("")
     L.extend(_edge_state_lines(prog))
-    L.append("")
-    L.extend(_contract_lines(prog))
+    if contract:
+        L.append("")
+        L.extend(_contract_lines(prog))
     return "\n".join(L)
 
 

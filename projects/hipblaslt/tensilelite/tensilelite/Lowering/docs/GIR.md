@@ -411,13 +411,18 @@ check.
 
 `build_contract(prog)` in `Lowering/gir/frame_contract.py` projects the
 contract from the CFG, `EdgeAttr`, `TripDomains`, and the shared accesses. It
-has no GIR CFG topology in its output.
+returns a `ProgramFrame`: the `FrameContract` for StinkyTofu, and the actions,
+accesses and per-trip advances that the emitter and the `.gir` text read.
+Every transition between two blocks with an action is one of its `cfgEdges`, so
+StinkyTofu refuses a kernel whose branches differ from the GIR CFG.
 
 - It does not make a guard from a block role or a label.
 - It refuses a branch arm on a later edge when no trip of that arm can take
   the edge and still reach an exit (`TripDomains.live`).
-- `install_frame_contract(prog, stModule)` installs the contract as a struct.
-  Production uses only this call.
+- `install_frame_contract(prog, stModule)` installs the contract as a struct
+  through `install_contract`. That helper and the `FrameContract` type live in
+  `Lowering/gir/st_contract.py`, and a recorded legacy kernel's contract uses
+  both. Production uses only this call.
 
 The record layout, the `.stir` text, and the StinkyTofu use of the contract are
 in
@@ -456,12 +461,18 @@ map. They do not come from label text.
 ## 11. Dumps
 
 `render_gir(prog)` prints the blocks, roles, terminators, phis, per-Gen edge
-transfers, and the projected contract. `gir_text(prog)` adds the emit plan.
+transfers, and the projected contract, which `contract=False` leaves out.
+`gir_text(prog)` adds the emit plan.
 `gir_counts(prog)` gives the instruction counts for each block.
 
 Set `OutputLoopIR: True` to write the dumps to the `ir/` directory. The dumps
 are for people and tests. They are not a round-trip format. A match with an
 older dump text is not a goal.
+
+A kernel written without the loop model that the GIR frame recorder
+describes (in GIR frame modes Lower and Own) writes only a `.gir`:
+`Components/GirFrame/LegacyDump.girText` renders the frame `Finalize`
+derived from its body, with `contract=False`.
 
 ## 12. Development workflow
 
@@ -529,5 +540,6 @@ the accepted-solution manifest and ELF `.text` for each YAML and each
 5. `BlockRole` annotates. Body conversion does not read it.
 6. The GIR does not import Theta or LoopIR, and does not read LoopIR after the
    lowering.
-7. The frame contract has no GIR CFG topology and no role-based guard.
+7. The frame contract states the CFG only as edges between anchors, for
+   StinkyTofu's edge check, and has no role-based guard.
 8. Fences, barriers, memory tokens, and waits belong to StinkyTofu.

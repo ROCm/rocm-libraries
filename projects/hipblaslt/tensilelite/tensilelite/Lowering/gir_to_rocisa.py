@@ -18,6 +18,7 @@ from .gir.render import inst_line
 from .leaves import LeafEmitters, facts_from_writer, gir_tag
 from dataclasses import dataclass
 from ..Components.GirFrame.Recorder import dropTokens
+from ..Components.GirFrame import Mode as GirFrameMode
 from ..Components.TDMFuse import tdmFusedGroups, tdmSetOwner
 from rocisa.instruction import GirActionKind, SSchedulingFence
 
@@ -88,6 +89,8 @@ class GirToRocisa:
     def __init__(self, writer, kernel, tPA, tPB, prog):
         self.hooks = hooks_from_writer(writer)
         self.kernel = kernel
+        # Off orders LDS by the tokens, so every block keeps them.
+        self._girOwnsLds = GirFrameMode.girFrameMode(kernel) == GirFrameMode.OWN
         self.tPA, self.tPB = tPA, tPB
         # Leaf emitters provide the layer-2-to-3 realization. The register ring
         # width is a GIR fact passed as a field.
@@ -113,12 +116,12 @@ class GirToRocisa:
         self._coveredReads = frozenset((prog.meta.get("read_coverage", {}) or {}).keys())
         # Instruction anchors and accesses are carried by the frame contract;
         # only generation and phi-edge data remains in the module metadata.
-        contract = build_contract(prog)
+        frame = build_contract(prog)
         # The act plan is program-wide and loop-order invariant, like the contract above.
         self._plans = plan_program(prog)
-        self._actionAnchors = {a.id: a.anchor for a in contract.actions.values()}
+        self._actionAnchors = {a.id: a.anchor for a in frame.actions.values()}
         self._actionAccesses = {}
-        for access in contract.accesses:
+        for access in frame.accesses:
             self._actionAccesses.setdefault(access.action, []).append(access)
         band = AnalysisManager().get(RegBandAnalysis(), prog)
         self._leaf = LeafEmitters(
@@ -259,7 +262,8 @@ class GirToRocisa:
                 # `Other` with no accesses -- enough to name the block, nothing a hazard reads.
                 out.add(SSchedulingFence("GIR guard anchor"))
             self._stamp_action(out.flatitems()[before:], act)
-        dropTokens(out)
+        if self._girOwnsLds:
+            dropTokens(out)
         return out
 
     def _emit_loop_masks(self, out, act):
