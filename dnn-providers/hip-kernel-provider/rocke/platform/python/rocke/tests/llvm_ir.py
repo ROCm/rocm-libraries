@@ -10,8 +10,11 @@ those definitions by SSA name and answers the questions every such walk asks
 (which instruction defines a value, with which operands, what a loop phi starts
 with and carries round the loop). It also evaluates the integer
 index arithmetic of an address for given work-item ids and loop counters, so a
-test can check, for every lane, which element a load reads or a store writes.
-A test adds the queries specific to its kernel in a subclass.
+test can check, for every lane, which element a load reads or a store writes,
+and, through :meth:`KernelIR.accessed_bytes`, which bytes every global load and
+store through a pointer parameter touches, whatever chain of
+``getelementptr`` steps forms its address. A test adds the queries specific to
+its kernel in a subclass.
 
 It reads the one kernel of a module as the rocke lowering prints it; it is not a
 general LLVM IR parser. :func:`intrinsic_calls` finds the calls of one intrinsic.
@@ -25,9 +28,24 @@ import numpy as np
 
 from ..core.ir import fits_i32
 
-__all__ = ["KernelIR", "intrinsic_calls"]
+__all__ = ["KernelIR", "intrinsic_calls", "ir_type_bytes"]
 
 _DEFINITION = re.compile(r"^\s*(%[\w.]+) = (.*)$")
+# A load or a store: the value's type, the pointer's address space (none written is 0) and the
+# pointer (``%v = load <3 x i32>, ptr addrspace(1) %p, align 4``, ``store i32 %x, ptr
+# addrspace(1) %p, align 4``).
+_LOAD = re.compile(
+    r"^\s*%[\w.]+ = load (<[^>]+>|[^,\s]+), ptr(?: addrspace\((\d+)\))? (%[\w.]+)"
+)
+_STORE = re.compile(
+    r"^\s*store (<[^>]+>|\S+) [^,]+, ptr(?: addrspace\((\d+)\))? (%[\w.]+)"
+)
+# One getelementptr step of one index: the type it steps over, its base pointer and its index.
+_POINTER_STEP = re.compile(
+    r"^getelementptr (?:inbounds )?(<[^>]+>|[^,\s]+), ptr(?: addrspace\(\d+\))? (%[\w.]+), "
+    r"i\d+ (\S+)$"
+)
+_FLOAT_BYTES = {"half": 2, "bfloat": 2, "float": 4, "double": 8}
 _LABEL = re.compile(r"^([\w.]+):")
 _CALLEE = re.compile(r"@([\w.]+)\((.*)\)")
 _INCOMING = re.compile(r"\[\s*([^,\]]+?)\s*,\s*(%[\w.]+)\s*\]")
@@ -42,6 +60,19 @@ def _all_fit_i32(values: np.ndarray | np.int64) -> bool:
     return array.size == 0 or (
         fits_i32(int(array.min())) and fits_i32(int(array.max()))
     )
+
+
+def ir_type_bytes(type_text: str) -> int:
+    """The bytes a value of the LLVM IR type ``type_text`` occupies in memory: ``i32`` 4, ``half``
+    2, ``<3 x i32>`` 12. A type of a size that is not whole bytes fails the test."""
+    vector = re.fullmatch(r"<(\d+) x (.+)>", type_text)
+    if vector:
+        return int(vector.group(1)) * ir_type_bytes(vector.group(2))
+    if type_text in _FLOAT_BYTES:
+        return _FLOAT_BYTES[type_text]
+    integer = re.fullmatch(r"i(\d+)", type_text)
+    assert integer and int(integer.group(1)) % 8 == 0, f"not modelled: {type_text}"
+    return int(integer.group(1)) // 8
 
 
 def intrinsic_calls(llvm_text: str, intrinsic: str) -> list[str]:
@@ -236,6 +267,48 @@ class KernelIR:
             assert self.opcode(base) == "getelementptr", self.definitions[base]
             base = self.operands(base)[1]
         return base, offset
+
+    def byte_offset(
+        self, pointer: str, inputs: dict[str, np.ndarray | int]
+    ) -> tuple[str, np.ndarray | np.int64]:
+        """(pointer parameter, byte offset from it) of ``pointer``, the offset evaluated for
+        ``inputs`` (:meth:`evaluate`): every ``getelementptr`` step from the parameter to
+        ``pointer`` adds its index times the bytes of the type it steps over (``i8`` one, ``i32``
+        four). Unlike :meth:`address_offset`, which keeps the last step's element offset only,
+        every step counts, so a 64-bit per-wave part and a 32-bit per-lane part added to the
+        pointer one after the other are both in the offset."""
+        offset: np.ndarray | np.int64 = np.int64(0)
+        while pointer in self.definitions:
+            step = _POINTER_STEP.match(self.definitions[pointer])
+            assert step, f"not modelled: {self.definitions[pointer]}"
+            stepped_type, base, index = step.groups()
+            offset = offset + self.evaluate(index, inputs) * ir_type_bytes(stepped_type)
+            pointer = base
+        return pointer, offset
+
+    def accessed_bytes(
+        self, param: str, inputs: dict[str, np.ndarray | int], address_space: int = 1
+    ) -> list[np.ndarray]:
+        """The bytes, as offsets from the pointer parameter ``param``, that each load and store of
+        ``address_space`` (global memory by default) through it touches, in IR order: one array
+        per access, its :meth:`byte_offset` for ``inputs`` plus ``arange`` of the accessed type's
+        bytes on a new last axis (so ``(lanes, bytes)`` for an offset that depends on the lane).
+        An access under a branch counts as well: this reads the address every lane forms, not
+        whether the lane accesses it."""
+        accessed = []
+        for line in self.lines:
+            text = line.strip()
+            if not (text.startswith("store ") or " = load " in text):
+                continue
+            match = _LOAD.match(line) or _STORE.match(line)
+            assert match, f"not modelled: {text}"
+            if int(match.group(2) or 0) != address_space:
+                continue
+            base, offset = self.byte_offset(match.group(3), inputs)
+            if base == param:
+                size = ir_type_bytes(match.group(1))
+                accessed.append(np.asarray(offset)[..., None] + np.arange(size))
+        return accessed
 
     def read_location(
         self, load: str, inputs: dict[str, np.ndarray | int]

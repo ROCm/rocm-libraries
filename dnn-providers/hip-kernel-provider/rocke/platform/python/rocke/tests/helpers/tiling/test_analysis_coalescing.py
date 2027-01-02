@@ -9,11 +9,13 @@ GENERIC (any distribution + any strides, never a fixed descriptor)."""
 import pytest
 
 from rocke.helpers.tiling.analysis import (
+    MAX_ACCESS_BITS,
     addr_fn_from_strides,
     analyze_coalescing,
     assert_asm_backed,
     vector_transactions,
     widest_vector_units,
+    widest_word_group,
 )
 from rocke.helpers.tiling.transforms import interleave_idx
 
@@ -117,6 +119,48 @@ def test_widest_vector_units_refuses_a_unit_outside_the_cap(unit_bits, max_bits)
         ValueError, match="widest_vector_units failed - .* expected 0 < unit_bits"
     ):
         widest_vector_units(8, unit_bits, max_bits=max_bits)
+
+
+def test_the_default_cap_is_the_widest_access():
+    # Without max_bits, one access moves at most MAX_ACCESS_BITS: 16 bytes, or 4 words of a
+    # packed group.
+    assert MAX_ACCESS_BITS == 128
+    assert widest_vector_units(64, 8) == MAX_ACCESS_BITS // 8
+    assert widest_word_group(64, 1) == MAX_ACCESS_BITS // 32
+
+
+@pytest.mark.parametrize(
+    "run_words,group_words,other_stride_words,widest",
+    [
+        # One-word groups (4-bit data): the widest power of two up to 4 words dividing everything.
+        (8, 1, (), 4),
+        (2, 1, (), 2),
+        (4, 1, (6,), 2),
+        (5, 1, (), 1),
+        # Three-word groups (6-bit data): one group per access, never 4 words.
+        (6, 3, (), 3),
+        (3, 3, (12,), 3),
+    ],
+)
+def test_widest_word_group(run_words, group_words, other_stride_words, widest):
+    assert widest_word_group(run_words, group_words, other_stride_words) == widest
+
+
+@pytest.mark.parametrize(
+    "run_words,group_words,other_stride_words",
+    [(4, 3, ()), (6, 3, (4,)), (10, 5, ())],
+    ids=["run_not_whole_groups", "stride_not_whole_groups", "group_wider_than_the_cap"],
+)
+def test_widest_word_group_refuses_a_run_or_stride_of_partial_groups(
+    run_words, group_words, other_stride_words
+):
+    with pytest.raises(ValueError) as refused:
+        widest_word_group(run_words, group_words, other_stride_words)
+    assert str(refused.value) == (
+        f"widest_word_group failed - run_words={run_words}, group_words={group_words}, "
+        f"other_stride_words={other_stride_words}, expected a run and strides of whole "
+        f"{group_words}-word groups, a group at most 4 words"
+    )
 
 
 def test_crc_m_contig_scatters_n_contig_coalesces():

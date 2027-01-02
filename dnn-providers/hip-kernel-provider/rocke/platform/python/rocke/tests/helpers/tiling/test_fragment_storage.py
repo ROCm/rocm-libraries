@@ -13,14 +13,16 @@ registers in ``storage_type``, derived from the dtype and never supplied:
 
 The memory verbs move storage units: a packed fragment moves whole 32-bit words, so a layout or
 window that would split a word is refused, and its LDS buffer holds i32 words. A runtime origin
-or bound on a packed tensor's stride-1 axis is refused unless the caller states it is on a
-whole-word group (``packed_runs_aligned=True``). ``storage_slots`` is the one rule for which storage
-registers hold which logical registers. These tests check the storage table and that rule, the
-refusals and their messages, the alignment each packed access claims, and that each engine lowers these
-kernels on the CPU, the C++ engine to the Python engine's IR, and on a gfx90a GPU that tf32
-payloads and packed operand tiles (in gfx950's canonical operand layouts) round-trip bit-exactly
-through global memory and LDS, and that the packed words a lane loads are exactly
-``FragmentPacking.pack`` of the elements its layout places there.
+or tensor length on a packed tensor's stride-1 axis is accepted when its facts prove it is on a
+whole-word group, refused when they rule that out, and otherwise refused unless the caller states
+it (``packed_runs_aligned=True``). ``storage_slots`` is the one rule for which storage registers
+hold which logical registers. These tests check the storage table and that rule, the refusals and
+their messages, the alignment each packed access claims, the bytes every lane's masked and placed
+packed accesses reach, and that each engine lowers these kernels on the CPU, the C++ engine to the
+Python engine's IR; on a gfx90a GPU, that tf32 payloads and packed operand tiles (in gfx950's
+canonical operand layouts) round-trip bit-exactly through global memory and LDS, and that the
+packed words a lane loads are exactly ``FragmentPacking.pack`` of the elements its layout places
+there; and on any GPU, that a clipped packed window moves whole words.
 """
 
 from __future__ import annotations
@@ -57,7 +59,9 @@ from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 from rocke.core.storage import BitPacking, register_packing, storage_group
 from rocke.helpers.tiling import (
     Fragment,
+    TensorDesc,
     TileMma,
+    explain_bounds_checks,
     fill_fragment,
     lds_allocation,
     load_fragment,
@@ -68,11 +72,20 @@ from rocke.helpers.tiling import (
     store_fragment,
     transform_fragment,
 )
+from rocke.helpers.tiling.clipping import (
+    GlobalForm,
+    VectorValidity,
+    check_packed_runs_aligned,
+    contiguous_run,
+)
 from rocke.helpers.tiling.emit import emit_tensor_coordinates
 from rocke.helpers.tiling.fragments import storage_slots
 from rocke.helpers.tiling.lds_conflict import NumBuilder, addr_map
 from rocke.tests.engines import ENGINES, lower_with_engine
 from rocke.tests.gpu import launch_with_buffers
+from rocke.tests.llvm_ir import KernelIR
+
+from ._window_access_bytes import accessed_bytes_per_lane, expected_accessed_bytes
 
 _WAVE = 64
 
@@ -331,7 +344,7 @@ def _lds_buffer(b, td):
     return b.smem_alloc(element, [count], name_hint="lds")
 
 
-def _load(td, tile, *, origin=None, bounds=None, lds_elem=None):
+def _load(td, tile, *, origin=None, lds_elem=None):
     b = IRBuilder("packed_load")
     tid = b.thread_id_x()
     if lds_elem is None:
@@ -339,7 +352,7 @@ def _load(td, tile, *, origin=None, bounds=None, lds_elem=None):
     else:
         src = b.smem_alloc(lds_elem, [td.element_span], name_hint="lds")
     origin = (0,) * td.rank if origin is None else origin
-    return load_fragment(b, src, make_window(td, origin, bounds), tile, tid)
+    return load_fragment(b, src, make_window(td, origin), tile, tid)
 
 
 def test_a_k_major_strided_packed_tensor_is_refused() -> None:
@@ -385,10 +398,10 @@ def test_an_origin_inside_a_word_is_refused() -> None:
 
 
 @pytest.mark.parametrize("verb", ["load", "store"])
-def test_a_clipped_packed_window_needs_a_whole_word_bound(verb) -> None:
+def test_a_packed_tensor_in_global_memory_needs_a_whole_word_length(verb) -> None:
     a_desc = _operand_desc(FP4E2M1)
-    td = make_tensor_desc((16, 128), (128, 1), FP4E2M1)
-    window = make_window(td, (0, 0), (None, 100))
+    td = make_tensor_desc((16, 100), (128, 1), FP4E2M1)
+    window = make_window(td, (0, 0))
     b = IRBuilder("packed_clip")
     tid = b.thread_id_x()
     ptr = b.param("P", PtrType(I8, "global"))
@@ -400,102 +413,494 @@ def test_a_clipped_packed_window_needs_a_whole_word_bound(verb) -> None:
             fill_fragment(b, fragment, 0)
             store_fragment(b, ptr, window, fragment, tid)
     assert str(raised.value) == (
-        f"{verb}_fragment of a clipped fp4e2m1 window needs its bound along the stride-1 axis "
-        "to be a multiple of 8 elements (whole 32-bit words) -- got 100"
+        f"{verb}_fragment of fp4e2m1 in global memory needs the tensor length along the "
+        "stride-1 axis to be a multiple of 8 elements (whole 32-bit words) -- got 100"
     )
 
 
-_RUNTIME_REFUSAL = (
-    "{verb}_fragment: the window {what} on the stride-1 axis is a runtime value, which "
-    "{verb}_fragment cannot check is a multiple of 8 elements (whole 32-bit words of fp4e2m1) -- "
-    "pass packed_runs_aligned=True if it always is"
+# The entry point each verb of _packed_verb calls, as its refusals name it.
+_ENTRY_POINTS = {
+    "load": "load_fragment",
+    "store": "store_fragment",
+    "explain": "explain_bounds_checks",
+}
+
+# The refusal of a runtime origin or length of fp4e2m1 data whose facts decide nothing, and the
+# fix it names.
+_UNPROVEN_REFUSAL = (
+    "{entry}: the {what} on the stride-1 axis is a runtime value the build cannot prove is a "
+    "multiple of 8 elements (whole 32-bit words of fp4e2m1) -- {fix}, or pass "
+    "packed_runs_aligned=True if it always is one (the build does not check that)"
+)
+
+# The refusal of a runtime origin of fp4e2m1 data whose facts rule a whole word group out. (A
+# length's facts cannot: no public call states a length's residue.)
+_RULED_OUT_REFUSAL = (
+    "{entry} of fp4e2m1 needs the {what} on the stride-1 axis to be a multiple of 8 elements "
+    "(whole 32-bit words), and its facts rule that out: it is 4 more than a multiple of 8, so "
+    "packed_runs_aligned=True cannot state it"
 )
 
 
 def _packed_verb(verb, b, ptr, window, tile, tid, **flags):
+    """Call the entry point ``verb`` names (:data:`_ENTRY_POINTS`) on an fp4e2m1 ``window``: a load,
+    a store of a zero fragment, or the plan of the access."""
     if verb == "load":
         load_fragment(b, ptr, window, tile, tid, **flags)
-    else:
+    elif verb == "store":
         fragment = make_fragment(tile, FP4E2M1)
         fill_fragment(b, fragment, 0)
         store_fragment(b, ptr, window, fragment, tid, **flags)
+    else:
+        explain_bounds_checks(b, ptr, window, tile, **flags)
 
 
-@pytest.mark.parametrize("verb", ["load", "store"])
-@pytest.mark.parametrize("space", ["global", "lds"])
-def test_a_runtime_packed_origin_needs_its_alignment_stated(verb, space) -> None:
-    # A runtime origin off a word group would be rounded down to the group: refused unless stated.
-    a_desc = _operand_desc(FP4E2M1)
+# Every entry point that places a window: the verbs in global memory and in LDS, and the plan of a
+# global access (LDS accesses have none).
+_VERB_SPACES = [
+    ("load", "global"),
+    ("store", "global"),
+    ("explain", "global"),
+    ("load", "lds"),
+    ("store", "lds"),
+]
+
+
+def _packed_origin_window(space, origin_of):
+    """A builder, the pointer of `space` and a window of a (16, 256) fp4e2m1 tensor at the K origin
+    ``origin_of(b)`` returns."""
     td = make_tensor_desc((16, 256), (256, 1), FP4E2M1)
     b = IRBuilder("packed_runtime_origin")
-    tid = b.thread_id_x()
     if space == "global":
         ptr = b.param("P", PtrType(I8, "global"))
     else:
         ptr = _lds_buffer(b, td)
-    k0 = b.param("K0", I32)
-    window = make_window(td, (0, k0))
+    return b, ptr, make_window(td, (0, origin_of(b)))
+
+
+@pytest.mark.parametrize("verb,space", _VERB_SPACES)
+def test_a_runtime_packed_origin_needs_its_alignment_stated(verb, space) -> None:
+    # A runtime origin off a word group would be rounded down to the group. A parameter with no
+    # multiple-of fact decides nothing: refused unless stated, and the fix names its declaration.
+    b, ptr, window = _packed_origin_window(space, lambda b: b.param("K0", I32))
+    tid = b.thread_id_x()
     with pytest.raises(ValueError) as raised:
-        _packed_verb(verb, b, ptr, window, a_desc, tid)
-    assert str(raised.value) == _RUNTIME_REFUSAL.format(verb=verb, what="origin")
-    _packed_verb(verb, b, ptr, window, a_desc, tid, packed_runs_aligned=True)
+        _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), tid)
+    assert str(raised.value) == _UNPROVEN_REFUSAL.format(
+        entry=_ENTRY_POINTS[verb],
+        what="window origin",
+        fix="state multiple_of=8 on K0's b.param declaration",
+    )
+    _packed_verb(
+        verb, b, ptr, window, _operand_desc(FP4E2M1), tid, packed_runs_aligned=True
+    )
+
+
+# Runtime K origins whose facts prove a whole word group: the walk's residue of a block origin, and
+# a parameter's stated multiple-of fact.
+_PROVEN_ORIGINS = {
+    "block_origin": lambda b: b.mul(b.block_id_x(), b.const_i32(32)),
+    "stated_parameter": lambda b: b.param("K0", I32, ge=0, le=128, multiple_of=8),
+}
+
+
+@pytest.mark.parametrize("verb,space", _VERB_SPACES)
+@pytest.mark.parametrize("origin", list(_PROVEN_ORIGINS))
+def test_a_runtime_packed_origin_its_facts_prove_on_a_word_group_needs_no_statement(
+    verb, space, origin
+) -> None:
+    b, ptr, window = _packed_origin_window(space, _PROVEN_ORIGINS[origin])
+    _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), b.thread_id_x())
+
+
+@pytest.mark.parametrize("verb,space", _VERB_SPACES)
+def test_a_runtime_packed_origin_its_facts_rule_off_a_word_group_is_refused(
+    verb, space
+) -> None:
+    # block_id * 32 + 4 is 4 more than a multiple of 8 for every block: stating it aligned cannot
+    # make it so.
+    b, ptr, window = _packed_origin_window(
+        space, lambda b: b.add(b.mul(b.block_id_x(), b.const_i32(32)), b.const_i32(4))
+    )
+    with pytest.raises(ValueError) as raised:
+        _packed_verb(
+            verb,
+            b,
+            ptr,
+            window,
+            _operand_desc(FP4E2M1),
+            b.thread_id_x(),
+            packed_runs_aligned=True,
+        )
+    assert str(raised.value) == _RULED_OUT_REFUSAL.format(
+        entry=_ENTRY_POINTS[verb], what="window origin"
+    )
 
 
 @pytest.mark.parametrize("verb", ["load", "store"])
-def test_a_runtime_packed_bound_needs_its_alignment_stated(verb) -> None:
-    # A runtime bound inside a word group would leave the rest of the group unmasked.
-    a_desc = _operand_desc(FP4E2M1)
-    td = make_tensor_desc((16, 128), (128, 1), FP4E2M1)
-    b = IRBuilder("packed_runtime_bound")
-    tid = b.thread_id_x()
+def test_a_packed_lds_origin_from_the_thread_id_needs_a_stated_workgroup_size(
+    verb,
+) -> None:
+    # A runtime origin in LDS is decided by the residue the IR range walk proves for it, and the
+    # walk bounds a value computed from the thread id only by the workgroup size the kernel
+    # states. One origin per wave, (tid / 64) * 128, is refused until that size is stated,
+    # packed_runs_aligned=True or not; once it is, the walk proves a multiple of 128, so the
+    # origin needs no statement.
+    def per_wave_origin(b):
+        return b.mul(b.div(b.thread_id_x(), b.const_i32(_WAVE)), b.const_i32(128))
+
+    b, ptr, window = _packed_origin_window("lds", per_wave_origin)
+    tile, tid = _operand_desc(FP4E2M1), b.thread_id_x()
+    for packed_runs_aligned in (False, True):
+        with pytest.raises(ValueError) as raised:
+            _packed_verb(
+                verb, b, ptr, window, tile, tid, packed_runs_aligned=packed_runs_aligned
+            )
+        assert str(raised.value) == (
+            f"IR range walk: {window.origin[1].name} depends on gpu.thread_id but the kernel "
+            'states no workgroup size -- set b.kernel.attrs["workgroup_size"] to the launch '
+            "block size right after creating the builder"
+        )
+    b.kernel.attrs["workgroup_size"] = 2 * _WAVE
+    _packed_verb(verb, b, ptr, window, tile, tid)
+
+
+def _packed_length_window(length_of):
+    """A builder, a global pointer and a window at the origin of a (16, K) fp4e2m1 tensor whose
+    length K ``length_of(b)`` returns, in rows 128 elements apart."""
+    b = IRBuilder("packed_runtime_length")
     ptr = b.param("P", PtrType(I8, "global"))
-    window = make_window(td, (0, 0), (None, b.param("KB", I32)))
-    with pytest.raises(ValueError) as raised:
-        _packed_verb(verb, b, ptr, window, a_desc, tid)
-    assert str(raised.value) == _RUNTIME_REFUSAL.format(verb=verb, what="bound")
-    _packed_verb(verb, b, ptr, window, a_desc, tid, packed_runs_aligned=True)
+    td = make_tensor_desc((16, length_of(b)), (128, 1), FP4E2M1)
+    return b, ptr, make_window(td, (0, 0))
 
 
-def test_a_float_constant_packed_origin_is_a_runtime_origin() -> None:
-    # Only an integer constant is a compile-time origin; a float constant is checked like any
-    # runtime value, so it is refused unless its alignment is stated.
-    a_desc = _operand_desc(FP4E2M1)
-    td = make_tensor_desc((16, 256), (256, 1), FP4E2M1)
-    b = IRBuilder("packed_float_origin")
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+@pytest.mark.parametrize("stated_multiple", [1, 4])
+def test_a_runtime_packed_length_needs_its_alignment_stated(
+    verb, stated_multiple
+) -> None:
+    # A runtime length inside a word group would leave the rest of the group unmasked. A length
+    # stated a multiple of 1 or of 4 is not proven a multiple of 8: refused unless stated, and the
+    # fix names the multiple to state.
+    b, ptr, window = _packed_length_window(
+        lambda b: b.param("KB", I32, ge=0, le=128, multiple_of=stated_multiple)
+    )
     tid = b.thread_id_x()
-    ptr = b.param("P", PtrType(I8, "global"))
-    window = make_window(td, (0, b.const_f32(8.0)))
     with pytest.raises(ValueError) as raised:
-        _packed_verb("load", b, ptr, window, a_desc, tid)
-    assert str(raised.value) == _RUNTIME_REFUSAL.format(verb="load", what="origin")
+        _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), tid)
+    assert str(raised.value) == _UNPROVEN_REFUSAL.format(
+        entry=_ENTRY_POINTS[verb],
+        what="tensor length",
+        fix="state multiple_of=8 on KB's b.param declaration",
+    )
+    _packed_verb(
+        verb, b, ptr, window, _operand_desc(FP4E2M1), tid, packed_runs_aligned=True
+    )
 
 
-@pytest.mark.parametrize("verb", ["load", "store"])
+def _length_checked_on_the_gpu(b):
+    """A length read from memory and checked on the GPU, stated a multiple of 8 there."""
+    sizes = b.param("SIZES", PtrType(I32, "global"), readonly=True, noalias=True)
+    loaded = b.readfirstlane(b.global_load(sizes, b.const_i32(0), I32))
+    return b.gpu_checked_value(loaded, ge=0, le=128, multiple_of=8)
+
+
+# Runtime lengths whose facts prove a whole word group: a parameter's stated multiple-of fact, and
+# one stated where the value is checked on the GPU.
+_PROVEN_LENGTHS = {
+    "stated_parameter": lambda b: b.param("KB", I32, ge=0, le=128, multiple_of=8),
+    "checked_on_the_gpu": _length_checked_on_the_gpu,
+}
+
+
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+@pytest.mark.parametrize("length", list(_PROVEN_LENGTHS))
+def test_a_runtime_packed_length_its_facts_prove_on_a_word_group_needs_no_statement(
+    verb, length
+) -> None:
+    b, ptr, window = _packed_length_window(_PROVEN_LENGTHS[length])
+    _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), b.thread_id_x())
+
+
+@pytest.mark.parametrize("verb,space", _VERB_SPACES)
 @pytest.mark.parametrize("dtype", [F16, I8, TF32])
 def test_packed_runs_aligned_is_refused_for_a_dtype_that_is_not_packed(
-    verb, dtype
+    verb, space, dtype
 ) -> None:
     # The flag states a fact about whole words of a sub-byte dtype; with any other dtype nothing
-    # would read it, so the caller is told to drop it.
+    # would read it, so the caller is told to drop it -- by the plan exactly as by the verbs.
     tile = make_tile_desc(
         shape=[64, 16], thread_tile=[1, 16], thread_dist=[64, 1], wave_size=_WAVE
     )
     td = make_tensor_desc((64, 16), (16, 1), dtype)
     b = IRBuilder("not_packed_flag")
     tid = b.thread_id_x()
-    ptr = b.param("P", PtrType(dtype, "global"))
+    if space == "global":
+        ptr = b.param("P", PtrType(dtype, "global"))
+    else:
+        ptr = _lds_buffer(b, td)
     window = make_window(td, (0, 0))
     with pytest.raises(ValueError) as raised:
         if verb == "load":
             load_fragment(b, ptr, window, tile, tid, packed_runs_aligned=True)
-        else:
+        elif verb == "store":
             fragment = make_fragment(tile, dtype)
             fill_fragment(b, fragment, 0)
             store_fragment(b, ptr, window, fragment, tid, packed_runs_aligned=True)
+        else:
+            explain_bounds_checks(b, ptr, window, tile, packed_runs_aligned=True)
     assert str(raised.value) == (
-        f"{verb}_fragment failed - packed_runs_aligned=True with {dtype.name}, expected a packed "
-        f"sub-byte dtype (fp4, fp6, i4); {dtype.name} runtime origins and bounds need no "
+        f"{_ENTRY_POINTS[verb]} failed - packed_runs_aligned=True with {dtype.name}, expected a "
+        f"packed sub-byte dtype (fp4, fp6, i4); {dtype.name} runtime origins and lengths need no "
         "statement, so drop the argument"
+    )
+
+
+def test_check_packed_runs_aligned_returns_for_a_layout_with_no_stride_1_run() -> None:
+    # Lanes along the stride-1 axis, one element each: no register run lies along it. The width
+    # rule refuses that layout; the check of a runtime origin answers only its own question and
+    # returns for it, so it may be asked before the width rule as well as after.
+    tile = make_tile_desc(
+        shape=[64, 8], thread_tile=[8, 1], thread_dist=[8, 8], wave_size=_WAVE
+    )
+    b = IRBuilder("packed_no_run")
+    window = make_window(
+        make_tensor_desc((64, 8), (8, 1), FP4E2M1), (0, b.param("K0", I32))
+    )
+    check_packed_runs_aligned(
+        "load_fragment", b, window, tile, lds=False, packed_runs_aligned=False
+    )
+    with pytest.raises(ValueError) as raised:
+        contiguous_run(tile, window, FP4E2M1, verb="load_fragment")
+    assert str(raised.value) == (
+        "load_fragment of fp4e2m1 needs each lane's registers to form runs of whole 32-bit words "
+        "along the tensor's stride-1 axis (multiples of 8 elements, starting on an 8-element "
+        "boundary); this layout gives runs of 1 element -- choose a layout whose innermost "
+        "register run lies along the stride-1 axis"
+    )
+
+
+# ---- packed data through the bound-check rule ----------------------------------------------------
+
+
+def _ragged_packed_copy(dtype, *, runtime_length: bool):
+    """A copy of the operand tile of `dtype` through a tensor whose rows end at K = 64 inside a row
+    stride of 128 (a compile-time length, or a kernel parameter stated to be on a word group), the
+    plan of its accesses and the window both verbs access."""
+    a_desc = _operand_desc(dtype)
+    rows, cols = a_desc.shape
+    b = IRBuilder(f"ragged_packed_{dtype.name}")
+    b.kernel.attrs["max_workgroup_size"] = _WAVE
+    src = _param(b, "IN", I8, readonly=True)
+    dst = _param(b, "OUT", I8, writeonly=True)
+    length = b.param("KB", I32, ge=0, le=cols) if runtime_length else 64
+    window = make_window(make_tensor_desc((rows, length), (cols, 1), dtype), (0, 0))
+    tid = b.thread_id_x()
+    plan = explain_bounds_checks(
+        b, src, window, a_desc, packed_runs_aligned=runtime_length
+    )
+    fragment = load_fragment(
+        b, src, window, a_desc, tid, packed_runs_aligned=runtime_length
+    )
+    store_fragment(b, dst, window, fragment, tid, packed_runs_aligned=runtime_length)
+    b.ret()
+    return b.kernel, plan, window
+
+
+_GLOBAL_LOADS = r"= load ([^,]+), ptr addrspace\(1\)"
+_GLOBAL_STORES = r"store (<[^>]+>|\S+) \S+, ptr addrspace\(1\)"
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "runtime_length", [False, True], ids=["compile_time", "runtime"]
+)
+@pytest.mark.parametrize(
+    "dtype,group,load,words",
+    [(FP4E2M1, 8, "i32", 4), (FP6E2M3, 16, "<3 x i32>", 6)],
+    ids=["fp4", "fp6"],
+)
+def test_a_ragged_packed_tensor_moves_one_masked_word_group_per_access(
+    dtype, group, load, words, runtime_length, engine
+) -> None:
+    # The K side is checked, and packed data has no access of one element, so each access moves
+    # one whole-word group under the validity of its first element, which the whole group shares:
+    # the length is a whole number of groups. A lane's 32-element K run is 4 fp4 groups of one
+    # word, or 2 fp6 groups of 3 words, each stored a word at a time.
+    kernel, plan, _ = _ragged_packed_copy(dtype, runtime_length=runtime_length)
+    assert plan.form is GlobalForm.MASKED
+    assert plan.vector_width == group
+    assert plan.vector_validity is VectorValidity.FIRST_ELEMENT
+    text = lower_with_engine(kernel, "gfx950", engine=engine)
+    assert re.findall(_GLOBAL_LOADS, text) == [load] * (32 // group)
+    assert re.findall(_GLOBAL_STORES, text) == ["i32"] * words
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "runtime_length", [False, True], ids=["compile_time", "runtime"]
+)
+@pytest.mark.parametrize("dtype", [FP4E2M1, FP6E2M3], ids=["fp4", "fp6"])
+def test_each_masked_packed_access_reaches_the_bytes_of_its_word_group(
+    dtype, runtime_length, engine
+) -> None:
+    # Every lane's masked loads and stores, in order, reach exactly the bytes of the word groups
+    # its registers hold: an fp4 group is one word, an fp6 group three, stored a word at a time.
+    # The offsets are evaluated from the IR for every lane, against the golden address in
+    # elements turned into words; an access of fp6 placed at a third of its bytes fails here.
+    kernel, plan, window = _ragged_packed_copy(dtype, runtime_length=runtime_length)
+    assert plan.form is GlobalForm.MASKED
+    ir = KernelIR(lower_with_engine(kernel, "gfx950", engine=engine))
+    expected = expected_accessed_bytes(
+        _operand_desc(dtype), window, plan.vector_width, _WAVE
+    )
+    for param in ("%IN", "%OUT"):
+        np.testing.assert_array_equal(
+            accessed_bytes_per_lane(ir, param, _WAVE), expected, err_msg=param
+        )
+
+
+# A row of one whole-word group per lane: 8 fp4 elements in one word, 16 fp6 elements in three.
+# The row stride, in elements, is 2**32, or -2**32 for a reversed view, whose row 1 lies before
+# the pointer; the row offset the placed form adds is that stride in bytes.
+_FAR_ROW_CASES = {
+    "fp4": (FP4E2M1, 8, "i32", 2**32, 2**31),
+    "fp6": (FP6E2M3, 16, "<3 x i32>", 2**32, 3 * 2**30),
+    "fp4_reversed": (FP4E2M1, 8, "i32", -(2**32), -(2**31)),
+    "fp6_reversed": (FP6E2M3, 16, "<3 x i32>", -(2**32), -3 * 2**30),
+}
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", list(_FAR_ROW_CASES))
+def test_a_packed_row_past_i32_elements_is_placed_on_the_pointer(name, engine) -> None:
+    # Rows 2**32 elements apart, forward or in a reversed view: the window at row 1 is proven
+    # inside its tensor, but its offsets do not fit one i32 index, so the placed form adds the row
+    # to the 64-bit pointer, in bytes: 2**32 elements of 4 bits are 2**31 bytes, of 6 bits
+    # 3 * 2**30, before the pointer in a reversed view. Each lane moves one group, and the store to
+    # the near row is on the one-index form, a word at a time.
+    dtype, group, load, row_stride, row_bytes = _FAR_ROW_CASES[name]
+    tile = make_tile_desc(
+        shape=[group * _WAVE], thread_tile=[group], thread_dist=[_WAVE], wave_size=_WAVE
+    )
+    far = make_tensor_desc((2, group * _WAVE), (row_stride, 1), dtype)
+    near = make_tensor_desc((group * _WAVE,), (1,), dtype)
+    b = IRBuilder(f"far_packed_row_{name}")
+    b.kernel.attrs["max_workgroup_size"] = _WAVE
+    src = _param(b, "IN", I8, readonly=True)
+    dst = _param(b, "OUT", I8, writeonly=True)
+    tid = b.thread_id_x()
+    window = make_window(far, (1, 0))
+    near_window = make_window(near, (0,))
+    plan = explain_bounds_checks(b, src, window, tile)
+    assert plan.form is GlobalForm.PLACED
+    near_plan = explain_bounds_checks(b, dst, near_window, tile)
+    assert near_plan.form is GlobalForm.INDEX32
+    fragment = load_fragment(b, src, window, tile, tid)
+    store_fragment(b, dst, near_window, fragment, tid)
+    b.ret()
+    text = lower_with_engine(b.kernel, "gfx950", engine=engine)
+    assert re.findall(_GLOBAL_LOADS, text) == [load], text
+    assert re.search(rf"ptr addrspace\(1\) %IN, i64 {row_bytes}\b", text), text
+    ir = KernelIR(text)
+    np.testing.assert_array_equal(
+        accessed_bytes_per_lane(ir, "%IN", _WAVE),
+        expected_accessed_bytes(tile, window, plan.vector_width, _WAVE),
+    )
+    np.testing.assert_array_equal(
+        accessed_bytes_per_lane(ir, "%OUT", _WAVE),
+        expected_accessed_bytes(tile, near_window, near_plan.store_width, _WAVE),
+    )
+
+
+@pytest.mark.parametrize(
+    "dtype,group,words", [(FP4E2M1, 8, 4), (FP6E2M3, 16, 6)], ids=["fp4", "fp6"]
+)
+def test_a_packed_store_on_the_one_index_form_writes_a_word_group_per_access(
+    dtype, group, words
+) -> None:
+    # A window proven inside its tensor stores one whole-word group per access, a word at a time,
+    # so the backend may merge the words as it merges the one-element stores of other dtypes.
+    a_desc = _operand_desc(dtype)
+    rows, cols = a_desc.shape
+    b = IRBuilder(f"packed_index32_store_{dtype.name}")
+    tid = b.thread_id_x()
+    ptr = _param(b, "P", I8)
+    window = make_window(make_tensor_desc((rows, cols), (cols, 1), dtype), (0, 0))
+    plan = explain_bounds_checks(b, ptr, window, a_desc)
+    assert plan.form is GlobalForm.INDEX32
+    assert plan.store_width == group
+    fragment = make_fragment(a_desc, dtype)
+    fill_fragment(b, fragment, 0)
+    store_fragment(b, ptr, window, fragment, tid)
+    b.ret()
+    text = _lower_kernel_to_llvm_python(b.kernel, arch="gfx950")
+    assert re.findall(_GLOBAL_STORES, text) == ["i32"] * words
+
+
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+def test_a_runtime_stride_on_packed_data_is_refused(verb) -> None:
+    b = IRBuilder("packed_runtime_stride")
+    tid = b.thread_id_x()
+    ptr = b.param("P", PtrType(I8, "global"))
+    lda = b.param("LDA", I32, ge=128, le=4096, multiple_of=8)
+    window = make_window(make_tensor_desc((16, 128), (lda, 1), FP4E2M1), (0, 0))
+    with pytest.raises(NotImplementedError) as raised:
+        _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), tid)
+    assert str(raised.value) == (
+        f"{_ENTRY_POINTS[verb]} of fp4e2m1: tensor axis 0 has a runtime stride -- packed "
+        "sub-byte data takes int strides -- TODO: not implemented yet"
+    )
+
+
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+@pytest.mark.parametrize("begin", ["constant", "runtime"])
+def test_a_packed_slice_whose_stride_1_begin_is_not_the_constant_0_is_refused(
+    verb, begin
+) -> None:
+    # A begin of one whole word group is refused, and so is a runtime begin, whatever it holds.
+    b = IRBuilder("packed_slice")
+    tid = b.thread_id_x()
+    ptr = b.param("P", PtrType(I8, "global"))
+    start = (
+        8 if begin == "constant" else b.param("K0", I32, ge=0, le=128, multiple_of=8)
+    )
+    window = make_window(
+        TensorDesc((16, 128), (256, 1), FP4E2M1, begin=(0, start)), (0, 0)
+    )
+    with pytest.raises(NotImplementedError) as raised:
+        _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), tid)
+    assert str(raised.value) == (
+        f"{_ENTRY_POINTS[verb]} of fp4e2m1: the tensor is a slice whose begin on the stride-1 "
+        "axis is not the constant 0 -- a slice of packed sub-byte data begins at 0 on that axis "
+        "-- TODO: not implemented yet"
+    )
+
+
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+def test_a_checked_packed_window_at_a_per_lane_origin_is_refused(verb) -> None:
+    # The K origin is the lane id, which the build cannot prove is a whole number of word groups,
+    # and the masked form turns the per-lane part of an address into bytes of its own.
+    b = IRBuilder("packed_lane_origin")
+    b.kernel.attrs["workgroup_size"] = _WAVE
+    tid = b.thread_id_x()
+    ptr = b.param("P", PtrType(I8, "global"))
+    window = make_window(make_tensor_desc((16, 128), (128, 1), FP4E2M1), (0, tid))
+    with pytest.raises(NotImplementedError) as raised:
+        _packed_verb(
+            verb,
+            b,
+            ptr,
+            window,
+            _operand_desc(FP4E2M1),
+            tid,
+            packed_runs_aligned=True,
+        )
+    assert str(raised.value) == (
+        f"{_ENTRY_POINTS[verb]} of fp4e2m1: the window origin on the stride-1 axis has a "
+        f"per-lane part ({tid.name}) the build cannot prove is a multiple of 8 elements (whole "
+        "32-bit words) -- place the window at a per-wave origin on that axis -- "
+        "TODO: not implemented yet"
     )
 
 
@@ -544,17 +949,38 @@ def test_a_packed_lds_access_is_no_wider_than_the_origin_alignment(
 def test_a_packed_global_load_claims_the_alignment_of_its_start(
     dtype, run, access
 ) -> None:
-    # A 4-word fp4 run starts on 16 bytes; a 3-word fp6 run (one 16-element group) only on 4.
+    # On a pointer stated 16-byte aligned, a 4-word fp4 run starts on 16 bytes; a 3-word fp6 run
+    # (one 16-element group) only on 4.
     td = make_tensor_desc((64, run), (run, 1), dtype)
     tile = make_tile_desc(
         shape=[64, run], thread_tile=[1, run], thread_dist=[64, 1], wave_size=_WAVE
     )
     b = IRBuilder("packed_global_align")
     tid = b.thread_id_x()
-    src = b.param("IN", PtrType(I8, "global"))
+    src = b.param("IN", PtrType(I8, "global"), align=16)
     load_fragment(b, src, make_window(td, (0, 0)), tile, tid)
     b.ret()
     assert _accesses(b.kernel, "gfx942", 1) == [f"load {access}"]
+
+
+@pytest.mark.parametrize(
+    "dtype,run,pointee", [(FP4E2M1, 32, I8), (TF32, 4, TF32)], ids=["fp4", "tf32"]
+)
+def test_a_pointer_without_stated_alignment_claims_one_storage_unit(
+    dtype, run, pointee
+) -> None:
+    # A pointer parameter declared without align= claims the size of one storage unit, a 32-bit
+    # word for packed data and for tf32, however wide the access and however its start lies.
+    td = make_tensor_desc((64, run), (run, 1), dtype)
+    tile = make_tile_desc(
+        shape=[64, run], thread_tile=[1, run], thread_dist=[64, 1], wave_size=_WAVE
+    )
+    b = IRBuilder(f"unstated_align_{dtype.name}")
+    tid = b.thread_id_x()
+    src = b.param("IN", PtrType(pointee, "global"))
+    load_fragment(b, src, make_window(td, (0, 0)), tile, tid)
+    b.ret()
+    assert _accesses(b.kernel, "gfx942", 1) == ["load <4 x i32>, align 4"]
 
 
 def test_a_packed_lds_buffer_must_hold_words() -> None:
@@ -642,12 +1068,13 @@ def test_a_packed_word_index_is_exact_for_every_i32_element_index(dtype, bits) -
     # The word an access starts at, for the largest whole-group element index i32 can hold: the
     # element index is in range, so its word index must be too. A 6-bit index multiplied by 3
     # before the division by 16 would wrap here (the product is about 6.4e9).
-    from rocke.helpers.tiling.emit import _unit_index
+    from rocke.helpers.mma_io import emit_offset_to_storage
 
+    arithmetic = _I32Arithmetic()
     group = 32 // math.gcd(bits, 32)
     element_index = (2**31 - 1) // group * group
     assert (
-        _unit_index(_I32Arithmetic(), element_index, dtype)
+        emit_offset_to_storage(arithmetic, dtype, element_index, arithmetic.const_i32)
         == element_index * bits // 32
     )
 
@@ -668,16 +1095,19 @@ def test_the_lds_bank_model_refuses_packed_data() -> None:
     )
 
 
-# ---- GPU (gfx90a) ---------------------------------------------------------------------------------------
+# ---- GPU ----------------------------------------------------------------------------------------------
 
 
-def _run(kernel, signature, buffers: dict, scalars: dict | None = None) -> None:
-    """Compile `kernel` for gfx90a and launch one wave on the host arrays `buffers` (and `scalars`),
-    copying every buffer back."""
+def _run(
+    kernel, arch: str, signature, buffers: dict, scalars: dict | None = None
+) -> None:
+    """Compile `kernel` for `arch`, the current GPU's (the value of the test's GPU fixture), and
+    launch one wave on the host arrays `buffers` (and `scalars`), copying every buffer back.
+    """
     from rocke.helpers.compile import compile_kernel
 
     launch_with_buffers(
-        compile_kernel(kernel, arch="gfx90a"),
+        compile_kernel(kernel, arch=arch),
         signature,
         buffers,
         grid=(1, 1, 1),
@@ -721,8 +1151,7 @@ def _tf32_round_trip_kernel():
     return b.kernel, signature, (rows, cols)
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
-def test_tf32_payload_round_trips_through_lds() -> None:
+def test_tf32_payload_round_trips_through_lds(gfx90a_gpu: str) -> None:
     # A tf32 tile is loaded from global memory with 4-element runs, stored into an LDS buffer that
     # holds it transposed, read back with runs along the other axis and stored to OUT. tf32 has no
     # arithmetic, so every 32-bit pattern, NaN payloads included, must come back unchanged.
@@ -730,7 +1159,7 @@ def test_tf32_payload_round_trips_through_lds() -> None:
     rng = np.random.default_rng(0)
     data = rng.integers(0, 2**32, size=(rows, cols), dtype=np.uint64).astype(np.uint32)
     result = np.zeros_like(data)
-    _run(kernel, signature, {"IN": data, "OUT": result})
+    _run(kernel, gfx90a_gpu, signature, {"IN": data, "OUT": result})
     np.testing.assert_array_equal(result, data)
 
 
@@ -809,20 +1238,18 @@ def _packed_round_trip_kernel(name, dtype, bits):
     return b.kernel, signature, a_desc, words
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
-def test_a_u8_tile_round_trips_through_lds() -> None:
+def test_a_u8_tile_round_trips_through_lds(gfx90a_gpu: str) -> None:
     # Every byte value, the high bit included, must come back unchanged through global memory and
     # LDS: a u8 fragment is a byte vector, never sign-extended.
     kernel, signature = _u8_round_trip_kernel()
     data = (np.arange(64 * 16, dtype=np.uint32) * 37 % 256).astype(np.uint8)
     out = np.zeros_like(data)
-    _run(kernel, signature, {"IN": data, "OUT": out})
+    _run(kernel, gfx90a_gpu, signature, {"IN": data, "OUT": out})
     np.testing.assert_array_equal(out, data)
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
 @pytest.mark.parametrize("name,dtype,bits", _PACKED, ids=[p[0] for p in _PACKED])
-def test_packed_operand_tile_round_trips(name, dtype, bits) -> None:
+def test_packed_operand_tile_round_trips(name, dtype, bits, gfx90a_gpu: str) -> None:
     # An A-operand tile (16 x 128, K contiguous) in gfx950's canonical f8f6f4 layout is loaded from a
     # packed tensor. WORDS receives every lane's registers, which must be the packing of the
     # elements the layout places there. The fragment is stored back to OUT directly, and to OUT_LDS
@@ -836,6 +1263,7 @@ def test_packed_operand_tile_round_trips(name, dtype, bits) -> None:
     lane_words = np.zeros((_WAVE, words), np.uint32)
     _run(
         kernel,
+        gfx90a_gpu,
         signature,
         {"IN": data, "OUT": result, "OUT_LDS": result_lds, "WORDS": lane_words},
     )
@@ -856,7 +1284,6 @@ def test_storage_word_kernels_lower_with_each_engine(name, engine) -> None:
     lower_with_engine(kernel, "gfx90a", engine=engine)
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
 @pytest.mark.parametrize(
     "runtime_bound", [False, True], ids=["compile_time", "runtime"]
 )
@@ -864,12 +1291,12 @@ def test_storage_word_kernels_lower_with_each_engine(name, engine) -> None:
     "name,dtype,bits", _PACKED[:2], ids=[p[0] for p in _PACKED[:2]]
 )
 def test_clipped_packed_window_masks_whole_words(
-    name, dtype, bits, runtime_bound
+    name, dtype, bits, runtime_bound, any_gpu: str
 ) -> None:
-    # The window is bounded at K = 64, a compile-time bound or a kernel argument stated to be on a
-    # word group. Its load reads zero words past the bound (OUT_FULL stores the whole tile
-    # unclipped), and its store drops the words past the bound (OUT keeps its 0xff fill there);
-    # before the bound both equal the input.
+    # The tensor's rows end at K = 64, a compile-time length or a kernel argument stated to be
+    # on a word group, inside a row stride of 128. A load through it reads zero words past its end
+    # (OUT_FULL stores the whole tile unclipped), and a store through it drops the words past its
+    # end (OUT keeps its 0xff fill there); before the end both equal the input.
     from rocke.helpers.spec import SignatureBuilder
 
     a_desc = _operand_desc(dtype)
@@ -881,9 +1308,9 @@ def test_clipped_packed_window_masks_whole_words(
     src = _param(b, "IN", I8, readonly=True)
     out_full = _param(b, "OUT_FULL", I8, writeonly=True)
     out = _param(b, "OUT", I8, writeonly=True)
-    kb = b.param("KB", I32) if runtime_bound else bound
+    kb = b.param("KB", I32, ge=0, le=cols) if runtime_bound else bound
     tid = b.thread_id_x()
-    clipped = make_window(td, (0, 0), (None, kb))
+    clipped = make_window(make_tensor_desc((rows, kb), (cols, 1), dtype), (0, 0))
     fragment = load_fragment(
         b, src, clipped, a_desc, tid, packed_runs_aligned=runtime_bound
     )
@@ -905,6 +1332,7 @@ def test_clipped_packed_window_masks_whole_words(
     result = np.full_like(data, 0xFF)
     _run(
         b.kernel,
+        any_gpu,
         signature,
         {"IN": data, "OUT_FULL": result_full, "OUT": result},
         {"KB": bound} if runtime_bound else None,
@@ -1004,11 +1432,12 @@ _TRANSFORMED = [
 ]
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
 @pytest.mark.parametrize(
     "name,dtype,carrier", _TRANSFORMED, ids=[t[0] for t in _TRANSFORMED]
 )
-def test_transform_fragment_round_trips_on_the_gpu(name, dtype, carrier) -> None:
+def test_transform_fragment_round_trips_on_the_gpu(
+    name, dtype, carrier, gfx90a_gpu: str
+) -> None:
     # The tile is loaded in `_REORDER_TILE`'s layout, transformed to `_RUNS_SWAPPED` (registers
     # 8-15 and 16-23 trade places) and stored in that layout: OUT equals IN only if every storage
     # register moved with its elements. A u8 tile is loaded as i8 and reinterpreted.
@@ -1050,5 +1479,5 @@ def test_transform_fragment_round_trips_on_the_gpu(name, dtype, carrier) -> None
     else:
         data = _packed_bytes(rng.integers(0, 16, size=count), 4)
     result = np.zeros_like(data)
-    _run(b.kernel, signature, {"IN": data, "OUT": result})
+    _run(b.kernel, gfx90a_gpu, signature, {"IN": data, "OUT": result})
     np.testing.assert_array_equal(result, data)

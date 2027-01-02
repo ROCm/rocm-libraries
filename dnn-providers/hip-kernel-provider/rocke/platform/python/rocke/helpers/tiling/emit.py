@@ -14,32 +14,51 @@ ops (``global_load`` / ``global_store`` / integer arithmetic) -- it does **not**
 ``b`` is the only rocke dependency here (the IRBuilder + a couple of element types). Everything
 about *where each element lives* comes from our encodings; the pure value objects live in
 :mod:`rocke.helpers.tiling.descriptors` and :mod:`rocke.helpers.tiling.fragments`.
+
+Which bound checks a global access needs is decided once, by the shared rule in
+:mod:`rocke.helpers.tiling.clipping` (the same decision ``explain_bounds_checks`` reports). A window
+proven inside its tensor with int strides is addressed here by one i32 element index; every other
+global access is handed, one split coordinate per tensor axis, to
+:mod:`rocke.helpers.tiling.safe_access`, which places its address and masks it by its validity.
 """
 
 from __future__ import annotations
 
-import math
-from collections.abc import Iterator, Sequence
-from typing import Any, Callable
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any
 
 from ...core.dtypes import dtype_info
-from ...core.ir import I8, Type, VectorType, fits_i32
-from ...core.passes import constant_int
+from ...core.ir import I8, Type, Value, VectorType, fits_i32
 from ...core.storage import (
-    element_bytes,
     elements_to_storage,
     is_register_packed,
     offset_to_storage,
-    storage_dtype,
     storage_group,
     storage_to_elements,
 )
-from ..mma_io import storage_element_type, storage_vector_type
-from .analysis.vectorization import widest_vector_units
+from ..mma_io import (
+    emit_offset_to_storage,
+    storage_element_type,
+    storage_unit_bytes,
+    storage_vector_type,
+)
+from .analysis.vectorization import widest_vector_units, widest_word_group
+from .clipping import (
+    GlobalForm,
+    check_packed_runs_aligned,
+    check_tile_rank,
+    contiguous_run,
+    is_lds,
+    leading_rank,
+    plan_window,
+    register_run,
+)
 from .descriptors import TensorDesc, TensorWindow
-from .encoding import WarpDistributionEncoding
+from .encoding import WarpDistributionEncoding, lane_terms, register_coord_offsets
 from .fragments import Fragment, TileDesc, storage_slots
 from .register_moves import move_registers_into
+from .safe_access import access_alignment, load_accesses, store_accesses
+from .tensor_transforms.ranges import AffineCoord, Congruence, Interval
 
 __all__ = [
     "emit_tensor_coordinates",
@@ -53,27 +72,35 @@ __all__ = [
 ]
 
 
-def _unit_bytes(dtype: Any) -> int:
-    """Bytes of one storage unit of `dtype` -- what one memory access moves per element of its
-    vector (:func:`rocke.core.storage.storage_dtype`). Also the access's natural alignment.
+def _refuse_nonzero_pad(verb: str, pad: Any) -> None:
+    """Refuse a ``pad`` other than 0: an element outside the tensor loads as 0 and no other fill
+    is implemented, so a non-zero ``pad`` would be ignored. An IR value is no pad at all.
     """
-    return element_bytes(storage_dtype(dtype.name))
+    if isinstance(pad, Value):
+        raise TypeError(
+            f"{verb}: pad is the IR value {pad.name} -- pad is a Python number, and only pad=0 "
+            "is implemented; leave pad at its default"
+        )
+    if pad != 0:
+        raise NotImplementedError(
+            f"{verb}: pad={pad!r} -- only pad=0 is implemented (an element outside the tensor "
+            "loads as 0); leave pad at its default"
+        )
 
 
-def _unit_index(b: Any, element_index: Any, dtype: Any) -> Any:
-    """Convert a flat element index into the storage-unit index an access is addressed by,
-    ``element_index * bits / unit_bits``. Emits nothing when one element is one unit (every
-    byte-or-wider dtype), so their IR is unchanged. A packed index is divided by the elements of one
-    whole-word group (:func:`rocke.core.storage.storage_group`) before it is multiplied
-    by that group's words, ``(element_index / 16) * 3`` for a 6-bit dtype: exact, because every
-    packed access starts on a whole word and so on a whole group (:func:`_check_packed_runs`), and
-    it never overflows i32 where the element index does not, as multiplying first would past a third
-    of the i32 range for a 6-bit dtype."""
-    registers, slots = storage_group(dtype.name)
-    if registers == 1:
-        return element_index
-    groups = b.div(element_index, b.const_i32(registers))
-    return groups if slots == 1 else b.mul(groups, b.const_i32(slots))
+def _refuse_coherency(verb: str, coherency: Any) -> None:
+    """Refuse a ``coherency`` other than 0: no cache-coherency control is implemented, so any
+    other value would be ignored. An IR value is no coherency at all."""
+    if isinstance(coherency, Value):
+        raise TypeError(
+            f"{verb}: coherency is the IR value {coherency.name} -- coherency is a Python int, and "
+            "only its default 0 is implemented; leave coherency at its default"
+        )
+    if coherency != 0:
+        raise NotImplementedError(
+            f"{verb}: coherency={coherency!r} -- no cache-coherency control is implemented; every "
+            "access uses the default cache behaviour, so leave coherency at its default (0)"
+        )
 
 
 def _cast_element(b: Any, value: Any, src: Any, dst: Any) -> Any:
@@ -199,46 +226,19 @@ def _as_value(b: Any, x: Any) -> Any:
     return b.const_i32(x) if isinstance(x, int) else x
 
 
-def _leading_rank(window: TensorWindow, tile_rank: int) -> int:
-    """How many leading tensor axes a rank-``tile_rank`` tile leaves to the window origin. A tile
-    covers the window's LAST axes, so tile axis ``i`` is tensor axis ``_leading_rank + i``.
-    """
-    return window.tensor.rank - tile_rank
-
-
-def _check_tile_rank(verb: str, window: TensorWindow, tile_desc: TileDesc) -> None:
-    """Fail fast unless the tile fits the window: a rank-t tile covers the window's last t axes."""
-    tile_rank, window_rank = len(tile_desc.shape), window.tensor.rank
-    if tile_rank > window_rank:
-        raise ValueError(
-            f"{verb}: the tile has rank {tile_rank} but the window has rank {window_rank} -- a "
-            f"rank-t tile covers the window's last t axes, so t <= r"
-        )
-
-
-def _check_leading_bounds(verb: str, window: TensorWindow, tile_desc: TileDesc) -> None:
-    """Fail fast on a clip bound for a leading axis. A leading axis has tile extent 1, so a tile is
-    wholly inside or wholly outside any bound on it; the clip only masks a tile that partly overhangs,
-    and keeping a tile off positions wholly outside is the caller's job on every axis. A bound there
-    would mask nothing, so it is refused rather than ignored."""
-    if window.bounds is None:
-        return
-    lead = _leading_rank(window, len(tile_desc.shape))
-    clipped = [axis for axis in range(lead) if window.bounds[axis] is not None]
-    if clipped:
-        raise ValueError(
-            f"{verb}: the window bounds axis {clipped[0]}, a leading axis of this rank-"
-            f"{len(tile_desc.shape)} tile -- a leading axis is placed by its origin and is never "
-            f"clipped; pass None for it and keep the origin inside the tensor (guard the index "
-            f"before the access if it can fall outside)"
-        )
+def _scaled(b: Any, position: Any, stride: Any) -> Any:
+    """``position * stride`` as IR: an int stride 1 adds nothing, another int stride is a
+    constant, a runtime stride is its Value."""
+    if isinstance(stride, Value):
+        return b.mul(position, stride)
+    return position if stride == 1 else b.mul(position, b.const_i32(stride))
 
 
 def _positions(b: Any, window: TensorWindow, coords: tuple[Any, ...]) -> list[Any]:
-    """Per-tile-axis GLOBAL position = origin + coord (the basis of both the address and the clip).
-    Tile axis ``i`` lies on tensor axis ``_leading_rank + i``, so it takes that axis's origin.
+    """Per-tile-axis position = origin + coord (the basis of the one-index address).
+    Tile axis ``i`` lies on tensor axis ``leading_rank + i``, so it takes that axis's origin.
     """
-    lead = _leading_rank(window, len(coords))
+    lead = leading_rank(window, len(coords))
     return [
         b.add(_as_value(b, window.origin[lead + axis]), coord)
         for axis, coord in enumerate(coords)
@@ -256,20 +256,34 @@ def _address(
     axis order. A leading axis's position is its origin (the tile covers one index of it) unless
     ``leading_positions`` gives it (a swizzle may move it, see :func:`_lds_index`).
     """
-    lead = _leading_rank(window, len(positions))
+    lead = leading_rank(window, len(positions))
     if leading_positions is None:
         leading_positions = [_as_value(b, window.origin[axis]) for axis in range(lead)]
     strides = window.tensor.strides
     address: Any = None
     for axis, position in enumerate(positions):
-        stride = strides[lead + axis]
-        term = position if stride == 1 else b.mul(position, b.const_i32(stride))
+        term = _scaled(b, position, strides[lead + axis])
         address = term if address is None else b.add(address, term)
     for axis, position in enumerate(leading_positions):
-        stride = strides[axis]
-        term = position if stride == 1 else b.mul(position, b.const_i32(stride))
+        term = _scaled(b, position, strides[axis])
         address = term if address is None else b.add(address, term)
     return address
+
+
+def _refuse_proven_overlap(tensor: TensorDesc) -> None:
+    """Refuse a store through ``tensor`` when two of its positions provably reach one element.
+    A view proven not to alias, or one the proofs cannot decide, passes."""
+    if tensor._strides_injective():
+        return
+    overlap = tensor._aliasing_positions()
+    if overlap is None:
+        return
+    first, second = overlap
+    raise ValueError(
+        f"store_fragment: positions {first} and {second} of the tensor reach the same element "
+        "-- a store through an aliasing view races; store through a view whose positions are "
+        "all different elements"
+    )
 
 
 def _check_lds_buffer(
@@ -314,44 +328,13 @@ def _check_lds_buffer(
         )
 
 
-def _register_coord_offsets(
-    encoding: WarpDistributionEncoding, register_index: int
-) -> tuple[int, ...]:
-    """The register's COMPILE-TIME contribution to each X coordinate (lane buckets contribute 0) --
-    the same value :func:`emit_coordinates_for_register` places, computed in pure Python. Lets the
-    global store emit ``address = base + <constant>``: the lane base-address is computed ONCE and this
-    fixed per-register offset (linearized by the tensor strides) is added, so consecutive registers'
-    addresses differ by a constant and the store vectorizer merges them into ``dwordx4``. It is
-    bit-exact with the per-register reconstruction by linearity of ``_address``."""
-    register_buckets = list(
-        zip(encoding.register_to_rh_major, encoding.register_to_rh_minor)
-    )
-    register_lengths = [encoding.bucket_length(*bucket) for bucket in register_buckets]
-    remainder = register_index
-    register_values = [0] * len(register_lengths)
-    for position in reversed(range(len(register_lengths))):
-        register_values[position] = remainder % register_lengths[position]
-        remainder //= register_lengths[position]
-    reg_const = dict(zip(register_buckets, register_values))
-    offsets: list[int] = []
-    for x_dim, levels in enumerate(encoding.hierarchical_lengths):
-        coord = 0
-        stride = 1
-        for level in reversed(range(len(levels))):
-            value = reg_const.get((x_dim + 1, level))
-            if value is not None:
-                coord += value * stride
-            stride *= levels[level]
-        offsets.append(coord)
-    return tuple(offsets)
-
-
 def _lane_base_index(
     b: Any, window: TensorWindow, tile_desc: TileDesc, thread: Any
 ) -> tuple[list[Any], Any]:
     """Register 0's positions and element index -- the lane-only part of every register's address,
     emitted ONCE per access. Returns ``(positions, index)``: the positions feed the per-register
-    positions (for the clip) and the index feeds :func:`_register_index`."""
+    positions of the bank-conflict address map and the index feeds :func:`_register_index`.
+    """
     coords = emit_coordinates_for_register(
         b, tile_desc.layout, emit_lane_contributors(b, tile_desc.layout, thread), 0
     )
@@ -364,7 +347,7 @@ def _register_positions(
 ) -> list[Any]:
     """The register's per-axis positions: the lane base positions plus the register's compile-time
     coordinate offset on each axis (an axis with no offset reuses the base value)."""
-    deltas = _register_coord_offsets(tile_desc.layout, register)
+    deltas = register_coord_offsets(tile_desc.layout, register)
     return [
         position if delta == 0 else b.add(position, b.const_i32(delta))
         for position, delta in zip(base_positions, deltas, strict=True)
@@ -381,19 +364,21 @@ def _register_index(
     dtype: Any,
 ) -> Any:
     """The register's storage-unit index: the lane base index (already in storage units, see
-    :func:`_unit_index`) plus the register's compile-time coordinate offset linearized by the tensor
-    strides and converted to units (:func:`rocke.core.storage.offset_to_storage`). Consecutive
+    :func:`~rocke.helpers.mma_io.emit_offset_to_storage`) plus the register's compile-time
+    coordinate offset linearized by the tensor strides and converted to units
+    (:func:`rocke.core.storage.offset_to_storage`). Consecutive
     registers' indices then differ by a constant, which the backend vectorizer can merge; it is
     bit-exact with :func:`_address` of the register's positions by linearity. The offset keeps its
-    sign: a negative stride (a reversed view) gives a negative offset.
+    sign: a negative stride (a reversed view) gives a negative offset. The strides are ints: the
+    one-i32-index form and LDS, this index's users, take no runtime stride.
 
     The base and the register's index both fit the i32 address arithmetic, but the distance
     between them need not: with large strides, two registers of one tile can lie further apart
     than an i32 constant reaches (base ``-2**31``, register ``0``). Such a register's index is
     computed from its own positions instead (:func:`_address`), as a wide load addresses its run.
     """
-    deltas = _register_coord_offsets(tile_desc.layout, register)
-    lead = _leading_rank(window, len(deltas))
+    deltas = register_coord_offsets(tile_desc.layout, register)
+    lead = leading_rank(window, len(deltas))
     offset = offset_to_storage(
         dtype.name,
         sum(
@@ -405,368 +390,36 @@ def _register_index(
         return base_index
     if not fits_i32(offset):
         coords = emit_tensor_coordinates(b, tile_desc.layout, thread, register)
-        return _unit_index(b, _address(b, window, _positions(b, window, coords)), dtype)
+        return emit_offset_to_storage(
+            b, dtype, _address(b, window, _positions(b, window, coords)), b.const_i32
+        )
     return b.add(base_index, b.const_i32(offset))
 
 
-def _origin_misaligned(origin: Any, extent: int) -> bool:
-    """True when `origin` is a COMPILE-TIME int NOT on the tile grid (`origin % extent != 0`): a tile
-    placed there straddles a tile boundary and can overhang the tensor's far edge even when the extent
-    is a tile multiple. A runtime (SSA) origin is TRUSTED grid-aligned -- every current caller positions
-    tiles at ``block_id * tile``. PARTIAL GUARD: an SSA mid-tile origin (attention's sliding window) is
-    NOT caught here; full mid-tile-origin handling is DEFERRED with attention support.
-    """
-    return isinstance(origin, int) and origin % extent != 0
-
-
-def _axis_bound(window: TensorWindow, axis: int) -> Any:
-    """The bound an access is clipped at on tensor `axis`: ``window.bounds[axis]``, or the tensor
-    length when the window gives none there."""
-    bound = window.bounds[axis] if window.bounds is not None else None
-    return window.tensor.lengths[axis] if bound is None else bound
-
-
-def _axis_may_overhang(window: TensorWindow, axis: int, extent: int) -> bool:
-    """False only when a tile of `extent` on tensor `axis` provably stays inside its bound
-    (:func:`_axis_bound`): the bound is a COMPILE-TIME multiple of the extent and the origin is on
-    the tile grid (:func:`_origin_misaligned` -- a runtime origin is trusted grid-aligned). Every
-    in-bounds decision is this one rule: the clip mask skips such an axis, and a tile none of whose
-    axes may overhang needs no mask at all (:func:`_tile_in_bounds`)."""
-    bound = _axis_bound(window, axis)
-    return not (
-        isinstance(bound, int)
-        and bound % extent == 0
-        and not _origin_misaligned(window.origin[axis], extent)
-    )
-
-
-def _clip_mask(
-    b: Any, window: TensorWindow, positions: list[Any], tile_shape: tuple[int, ...]
-) -> Any:
-    """In-bounds predicate (i1) for an element at the tile axes' `positions`: the AND of
-    ``position < bound`` (:func:`_axis_bound`) over the tile axes that may overhang
-    (:func:`_axis_may_overhang`), or `None` when none may -- an aligned kernel then emits no compare
-    and stays byte-identical to no-clip. Only the tile axes are checked: a leading axis (tile extent
-    1, positioned by its origin) is not clipped.
-    """
-    lead = _leading_rank(window, len(positions))
-    mask: Any = None
-    for tile_axis, position in enumerate(positions):
-        axis = lead + tile_axis
-        if not _axis_may_overhang(window, axis, tile_shape[tile_axis]):
-            continue
-        in_axis = b.cmp_lt(position, _as_value(b, _axis_bound(window, axis)))
-        mask = in_axis if mask is None else b.land(mask, in_axis)
-    return mask
-
-
-def _zero_scalar(b: Any, dtype: Any) -> Any:
-    """A scalar 0 of `dtype`'s storage unit -- the zero-pad value handed to ``masked_global_load``."""
-    return b.vec_extract(b.zero_vec(storage_element_type(dtype), 1), 0)
-
-
-# Storage elements moved with vector accesses: global loads, LDS loads and LDS stores
-# (global_load_vN, smem_load_vN, smem_store_vN). tf32 is held and moved as i32.
-_WIDE_OK = {
-    "f16",
-    "bf16",
-    "f32",
-    "i32",
-    "fp8e4m3",
-    "bf8e5m2",
-    "i8",
-}
-
-
-def _register_run(tile_desc: TileDesc, window: TensorWindow) -> tuple[int, int] | None:
-    """``(tensor axis, length)`` of the innermost register bucket when its registers are consecutive
-    elements in memory, else ``None``.
-
-    The innermost register bucket varies fastest in the register index. Its registers are
-    consecutive positions on their axis only when the bucket is that axis's INNERMOST hierarchical
-    level (levels of length 1 inside it do not count). A bucket on an outer level steps the position
-    by the product of the levels inside it -- an interleaved layout holds positions 0, 4, 8, 12 in
-    four consecutive registers -- so it gives no run. When the bucket is the innermost level of the
-    tensor's stride-1 axis, its registers are memory-contiguous. Because both spaces address an
-    element by ``sum(position * stride)``, that holds in LDS exactly as in global memory.
-    """
-    layout = tile_desc.layout
-    majors, minors = layout.register_to_rh_major, layout.register_to_rh_minor
-    if not majors:
-        return None
-    lead = _leading_rank(window, len(tile_desc.shape))
-    tile_axis = majors[-1] - 1  # innermost register bucket's X-dim -> tile axis
-    run_axis = lead + tile_axis
-    if tile_axis < 0 or window.tensor.strides[run_axis] != 1:
-        return None
-    inner_levels = layout.hierarchical_lengths[tile_axis][minors[-1] + 1 :]
-    if math.prod(inner_levels) != 1:
-        return None  # an outer level of its axis: consecutive registers are not consecutive positions
-    return run_axis, layout.bucket_length(majors[-1], minors[-1])
-
-
-def _tile_in_bounds(tile_desc: TileDesc, window: TensorWindow) -> bool:
-    """True when no tile axis may overhang (:func:`_axis_may_overhang`), so a GLOBAL access needs no
-    mask.
-
-    Every tile axis counts, not just the stride-1 run axis: a wide K-run at a fixed but OOB M row
-    (odd M, aligned K) is just as out of bounds as an overhanging run. The origin check is a PARTIAL
-    guard -- an SSA mid-tile origin (attention) is not caught; that is DEFERRED with attention support
-    (see _origin_misaligned). Only the tile axes are checked: a leading axis is positioned by its
-    origin and not clipped, exactly as in _clip_mask.
-    """
-    lead = _leading_rank(window, len(tile_desc.shape))
-    return not any(
-        _axis_may_overhang(window, lead + tile_axis, extent)
-        for tile_axis, extent in enumerate(tile_desc.shape)
-    )
-
-
-def _check_packed_runs(
-    verb: str,
-    tile_desc: TileDesc,
-    window: TensorWindow,
-    dtype: Any,
-    is_lds: bool,
-    *,
-    packed_runs_aligned: bool = False,
-) -> int:
-    """Fail fast unless every access of a packed `dtype` moves whole 32-bit words, and return the
-    run length in elements.
-
-    A lane cannot write part of a word another lane owns, so each lane's registers must form runs of
-    whole words along the tensor's stride-1 axis (:func:`_register_run`; a multiple of the dtype's
-    whole-word group, 8 elements for 4 bits, 16 for 6 bits), and each run must start on a group
-    boundary: every other stride and the origin on the run axis are multiples of the group. A
-    clipped GLOBAL window masks whole groups, so its bound along the stride-1 axis must be a
-    multiple of the group too. LDS accesses are unclipped.
-
-    A compile-time origin or bound (:func:`rocke.core.passes.constant_int`: an int or an integer
-    ``arith.constant``) is checked here. A runtime one cannot be, and a misaligned one would read or
-    write wrong elements without an error: an access moves whole words, so a runtime origin off a
-    group boundary is rounded down to it, and a runtime bound inside a group leaves the rest of that
-    group unmasked. A runtime origin or bound on the
-    run axis is therefore refused unless the caller states ``packed_runs_aligned=True``: that it is
-    a multiple of the group."""
-    group, _ = storage_group(dtype.name)
-    run = _register_run(tile_desc, window)
-    length = 1 if run is None else run[1]
-    # "an 8-element boundary", "a 16-element boundary"
-    article = "an" if str(group).startswith("8") else "a"
-    need = (
-        f"{verb} of {dtype.name} needs each lane's registers to form runs of whole 32-bit words "
-        f"along the tensor's stride-1 axis (multiples of {group} elements, starting on {article} "
-        f"{group}-element boundary)"
-    )
-    if run is None or length % group:
-        raise ValueError(
-            f"{need}; this layout gives runs of {length} "
-            f"{'element' if length == 1 else 'elements'} -- choose a layout whose innermost "
-            "register run lies along the stride-1 axis"
-        )
-    run_axis = run[0]
-    for axis, stride in enumerate(window.tensor.strides):
-        if axis != run_axis and stride % group:
-            raise ValueError(
-                f"{need}; tensor axis {axis} steps by {stride} elements, so its runs start off "
-                f"that boundary -- pad that stride to a multiple of {group}"
-            )
-    runtime = (
-        f"is a runtime value, which {verb} cannot check is a multiple of {group} elements (whole "
-        f"32-bit words of {dtype.name}) -- pass packed_runs_aligned=True if it always is"
-    )
-    origin = constant_int(window.origin[run_axis])
-    if origin is None:
-        if not packed_runs_aligned:
-            raise ValueError(
-                f"{verb}: the window origin on the stride-1 axis {runtime}"
-            )
-    elif origin % group:
-        raise ValueError(
-            f"{need}; the window origin on the stride-1 axis is {origin} -- place the window on a "
-            f"multiple of {group}"
-        )
-    if not is_lds:
-        bound = constant_int(_axis_bound(window, run_axis))
-        if bound is None:
-            if not packed_runs_aligned:
-                raise ValueError(
-                    f"{verb}: the window bound on the stride-1 axis {runtime}"
-                )
-        elif bound % group:
-            raise ValueError(
-                f"{verb} of a clipped {dtype.name} window needs its bound along the stride-1 axis "
-                f"to be a multiple of {group} elements (whole 32-bit words) -- got {bound}"
-            )
-    return length
-
-
-def _check_packed_runs_aligned_applies(
-    verb: str, window: TensorWindow, packed_runs_aligned: bool
-) -> None:
-    """Refuse ``packed_runs_aligned=True`` for a window whose dtype is not packed: the statement is
-    about whole 32-bit words of a sub-byte dtype, and any other dtype's runtime origins and bounds are
-    masked or trusted per element, so the flag would be read by nothing."""
-    dtype = window.tensor.dtype
-    if packed_runs_aligned and not is_register_packed(dtype.name):
-        raise ValueError(
-            f"{verb} failed - packed_runs_aligned=True with {dtype.name}, expected a packed "
-            f"sub-byte dtype (fp4, fp6, i4); {dtype.name} runtime origins and bounds need no "
-            "statement, so drop the argument"
-        )
-
-
-def _contiguous_run(
-    tile_desc: TileDesc,
-    window: TensorWindow,
-    dtype: Any,
-    is_lds: bool,
-    *,
-    verb: str = "load_fragment / store_fragment",
-    packed_runs_aligned: bool = False,
-) -> int:
-    """Storage units one access moves: the widest vector over the innermost stride-1 register run
-    (:func:`_register_run`) -> a single WIDE load; else 1 (one element). `dtype` is the logical
-    dtype; the width is counted in its storage units (:func:`_unit_bytes`), which are its elements for
-    every byte-or-wider dtype. Width is the largest supported vector size (16/8/4/2) of at most 16
-    bytes dividing the run.
-
-    A wide GLOBAL load is UNMASKED, so it is emitted only for a tile that is FULLY IN BOUNDS
-    (:func:`_tile_in_bounds`). A ragged/odd tensor, or a runtime clip that can't be proven aligned,
-    falls to the SCALAR path (which masks against the length) -- never an out-of-bounds wide read (the
-    page-fault risk Principle 4 kills). LDS is EXEMPT: the verbs check that the flat buffer holds the
-    descriptor's whole span (:func:`_check_lds_buffer`) and LDS accesses are unclipped, so the gate
-    applies to global only.
-
-    The width must also divide every OTHER stride, leading axes included: a run then starts at a
-    multiple of the width whatever the positions on the other axes, so the ``align`` the access claims
-    holds (an odd batch stride would otherwise start a wide run mid-vector).
-
-    A packed sub-byte dtype has no one-element access: its runs must be whole words
-    (:func:`_check_packed_runs`, which raises with `verb` otherwise, and reads
-    `packed_runs_aligned`). A global tile that may overhang moves one whole-word group per access,
-    masked as a unit; any other packed access is the widest whole-group vector of words dividing the
-    run."""
-    if is_register_packed(dtype.name):
-        return _packed_access_units(
-            verb,
-            tile_desc,
-            window,
-            dtype,
-            is_lds,
-            packed_runs_aligned=packed_runs_aligned,
-        )
-    if storage_element_type(dtype).name not in _WIDE_OK:
-        return 1
-    run = _register_run(tile_desc, window)
-    if run is None:
-        return 1
-    run_axis, length = run
-    if not is_lds and not _tile_in_bounds(tile_desc, window):
-        return 1
-    other_strides = [
-        stride for axis, stride in enumerate(window.tensor.strides) if axis != run_axis
-    ]
-    return widest_vector_units(
-        length, _unit_bytes(dtype) * 8, other_strides=other_strides
-    )
-
-
 def planned_global_access_units(tile_desc: TileDesc, window: TensorWindow) -> int:
-    """Storage units one global access of a lane's run of `window` should reach: the widest vector
-    of at most 16 bytes that divides the innermost stride-1 register run (:func:`_register_run`),
-    else 1. A packed sub-byte dtype's run is counted in 32-bit words, in whole-word groups.
+    """Storage units one global access of a lane's run of `window` should reach: the widest vector,
+    at most ``MAX_ACCESS_BITS`` wide, that divides the innermost stride-1 register run
+    (:func:`~rocke.helpers.tiling.clipping.register_run`), else 1. A packed sub-byte dtype's run is
+    counted in 32-bit words, in whole-word groups.
 
     It is a fact of the layout, not of how a verb emits the access: :func:`load_fragment` moves
-    the run in one wide load where its policy allows (:func:`_contiguous_run`: a dtype it moves
-    wide, a tile that cannot overhang, every other stride a multiple of the width), and otherwise,
-    as :func:`store_fragment` always does, one storage unit per access, addressed as the lane base
-    index plus a compile-time constant so the backend can merge the run to this width. Unlike
-    :func:`_contiguous_run`, the other strides do not narrow it: a run that starts unaligned is
-    still contiguous, and a global access needs no alignment. A masked access (a tile that may
-    overhang) does not reach it yet: each element is checked on its own.
+    the run in one wide load where the width rule allows
+    (:func:`~rocke.helpers.tiling.clipping.contiguous_run`: a storage unit it moves wide, every
+    other stride a multiple of the width; a checked access of packed data moves one whole-word
+    group), and :func:`store_fragment` on the one-32-bit-index form stores one storage unit per
+    access, addressed as the lane base index plus a compile-time constant so the backend can merge
+    the run to this width. Unlike ``contiguous_run``, the other strides do not narrow it: a run
+    that starts unaligned is still contiguous, and a global access needs no alignment.
     """
-    run = _register_run(tile_desc, window)
+    run = register_run(tile_desc, window)
     if run is None:
         return 1
     dtype = window.tensor.dtype
     if is_register_packed(dtype.name):
-        return _widest_word_group(
+        return widest_word_group(
             elements_to_storage(dtype.name, run[1]), storage_group(dtype.name)[1]
         )
-    return widest_vector_units(run[1], _unit_bytes(dtype) * 8)
-
-
-def _packed_access_units(
-    verb: str,
-    tile_desc: TileDesc,
-    window: TensorWindow,
-    dtype: Any,
-    is_lds: bool,
-    *,
-    packed_runs_aligned: bool = False,
-) -> int:
-    """The words one access of a packed `dtype` moves (see :func:`_contiguous_run`): one whole-word
-    group for a global tile that may overhang (masked as a unit), else the widest whole-group count
-    of at most 4 words (16 bytes) that divides the run and keeps every run start on a multiple of
-    itself. In LDS a run starts at the window origin plus multiples of the strides, so a
-    compile-time origin on the run axis must be a multiple of the access too; a runtime one is only
-    known to be on a group boundary, so it gets one group per access. (A global window's origin is
-    on the tile grid, which :func:`_tile_in_bounds` checks or trusts as for every dtype.)
-    """
-    length = _check_packed_runs(
-        verb, tile_desc, window, dtype, is_lds, packed_runs_aligned=packed_runs_aligned
-    )
-    _, group_words = storage_group(dtype.name)
-    if not is_lds and not _tile_in_bounds(tile_desc, window):
-        return group_words
-    run_axis, _ = _register_run(tile_desc, window)
-    run_words = elements_to_storage(dtype.name, length)
-    # Every other stride is a whole number of groups (_check_packed_runs), so it steps whole words.
-    other_stride_words = [
-        offset_to_storage(dtype.name, stride)
-        for axis, stride in enumerate(window.tensor.strides)
-        if axis != run_axis
-    ]
-    if is_lds:
-        origin = constant_int(window.origin[run_axis])
-        if origin is None:
-            return group_words
-        # The origin moves every run start, as a stride does.
-        other_stride_words.append(offset_to_storage(dtype.name, origin))
-    return _widest_word_group(run_words, group_words, other_stride_words)
-
-
-def _widest_word_group(
-    run_words: int, group_words: int, other_stride_words: Sequence[int] = ()
-) -> int:
-    """The widest access of whole `group_words`-word groups, at most 4 words (16 bytes), that
-    divides a run of `run_words` words and every one of `other_stride_words`. A run of whole
-    groups always admits one group."""
-    for words in (4, 3, 2, 1):
-        if (
-            words % group_words == 0
-            and run_words % words == 0
-            and all(stride % words == 0 for stride in other_stride_words)
-        ):
-            return words
-    raise AssertionError("a whole-word group always divides a checked packed run")
-
-
-def _access_align(units: int, dtype: Any) -> int:
-    """The alignment (bytes) an access of `units` storage units claims: the access size when it is a
-    power of two, else the largest power of two dividing it (a 3-word access claims one word).
-    """
-    return _unit_bytes(dtype) * (units & -units)
-
-
-def _is_lds(source: Any) -> bool:
-    """True when `source` is an LDS buffer (an ``smem<...>`` value from ``smem_alloc``) rather
-    than a global/constant ``ptr<...>``. Lets one verb serve both spaces -- the load/store op is
-    chosen from the SOURCE, so the caller just hands the buffer (global ptr OR LDS smem) it has.
-    """
-    name = getattr(getattr(source, "type", None), "name", "")
-    return isinstance(name, str) and name.startswith("smem")
+    return widest_vector_units(run[1], storage_unit_bytes(dtype) * 8)
 
 
 # The built-in swizzle (``lds_swizzle=True``) XORs block bits [3:6) of the last position: it moves
@@ -809,6 +462,7 @@ def _swizzled_row_length(tensor: TensorDesc) -> int:
         position (outer = 7)   0..7    8..15   ...  40..47
         swizzled               56..63  48..55  ...  16..23     <- 56..63 lies past the 48
     """
+    tensor._require_static_for_lds("the built-in LDS swizzle")
     length = tensor.lengths[-1]
     return -(-length // _SWIZZLE_GROUP) * _SWIZZLE_GROUP
 
@@ -890,7 +544,8 @@ def _lds_index(
 ) -> Any:
     """The flat LDS storage-unit index of `register`'s run start: ``sum(position * stride)`` over
     the window's descriptor -- the same address rule as global memory -- in units of `dtype`'s LDS
-    storage element (:func:`_unit_index`; the element index for every byte-or-wider dtype).
+    storage element (:func:`~rocke.helpers.mma_io.emit_offset_to_storage`; the element index for
+    every byte-or-wider dtype).
 
     Without a swizzle it is the lane base index (``base_index``, from :func:`_lane_base_index` in
     storage units, emitted once per access) plus the register's compile-time offset: consecutive runs
@@ -906,11 +561,13 @@ def _lds_index(
             b, window, tile_desc, thread, base_index, register, dtype
         )
     coords = emit_tensor_coordinates(b, tile_desc.layout, thread, register)
-    lead = _leading_rank(window, len(coords))
+    lead = leading_rank(window, len(coords))
     leading = [_as_value(b, window.origin[axis]) for axis in range(lead)]
     swizzle = _swizzle_lds_positions if lds_swizzle is True else lds_swizzle
     swizzled = swizzle(b, leading + _positions(b, window, coords))
-    return _unit_index(b, _address(b, window, swizzled[lead:], swizzled[:lead]), dtype)
+    return emit_offset_to_storage(
+        b, dtype, _address(b, window, swizzled[lead:], swizzled[:lead]), b.const_i32
+    )
 
 
 def _checked_lds_base_index(
@@ -932,7 +589,7 @@ def _checked_lds_base_index(
     if lds_swizzle:
         return None
     base_index = _lane_base_index(b, window, tile_desc, thread)[1]
-    return _unit_index(b, base_index, window.tensor.dtype)
+    return emit_offset_to_storage(b, window.tensor.dtype, base_index, b.const_i32)
 
 
 def _swizzle_vw(lds_swizzle: Any, dist_vw: int, align: int) -> int:
@@ -966,25 +623,18 @@ def lds_access_units(
     lds_swizzle: bool | Callable[[Any, list], list],
     *,
     verb: str,
-    packed_runs_aligned: bool = False,
 ) -> int:
     """Storage units one LDS access of `window`'s tensor moves for `tile_desc`, as
-    :func:`load_fragment` and :func:`store_fragment` choose it with the same `lds_swizzle` and
-    `packed_runs_aligned`: the widest contiguous register run along the stride-1 axis, at most 16
-    bytes, capped to the swizzle's granularity. It is the one width rule of the LDS verbs, which
-    :mod:`rocke.helpers.tiling.lds_conflict` maps. `verb` names the caller in any error: a packed
-    dtype whose runs are not whole 32-bit words raises ``ValueError`` (see :func:`load_fragment`).
+    :func:`load_fragment` and :func:`store_fragment` choose it with the same `lds_swizzle`: the
+    widest contiguous register run along the stride-1 axis, at most ``MAX_ACCESS_BITS`` wide
+    (:func:`~rocke.helpers.tiling.clipping.contiguous_run`), capped to the swizzle's granularity.
+    It is the one width rule of the LDS verbs, which :mod:`rocke.helpers.tiling.lds_conflict`
+    maps. `verb` names the caller in any error: a packed dtype whose runs are not whole 32-bit
+    words raises ``ValueError`` (see :func:`load_fragment`).
     """
     dtype = window.tensor.dtype
-    vw = _contiguous_run(
-        tile_desc,
-        window,
-        dtype,
-        True,
-        verb=verb,
-        packed_runs_aligned=packed_runs_aligned,
-    )
-    return _swizzle_vw(lds_swizzle, vw, _unit_bytes(dtype))
+    vw = contiguous_run(tile_desc, window, dtype, lds=True, verb=verb)
+    return _swizzle_vw(lds_swizzle, vw, storage_unit_bytes(dtype))
 
 
 def _lds_load_units(b: Any, buffer: Any, index: Any, unit: Any, count: int) -> Any:
@@ -999,6 +649,76 @@ def _lds_load_units(b: Any, buffer: Any, index: Any, unit: Any, count: int) -> A
         return b.smem_load_vN(buffer, index, dtype=unit, n=count)
     loaded = b.smem_load_vN(buffer, index, dtype=I8, n=count)
     return loaded if unit == I8 else b.vec_bitcast(loaded, VectorType(unit, count))
+
+
+def _access_coordinates(
+    b: Any,
+    window: TensorWindow,
+    tile_desc: TileDesc,
+    thread: Any,
+    origins: tuple[AffineCoord, ...],
+    width: int,
+) -> list[tuple[AffineCoord, ...]]:
+    """One coordinate tuple per access (``width`` registers from register ``0, width, ...``), one
+    split coordinate per tensor axis, for tensor_transforms' ``emit_accesses``.
+
+    A leading axis is its origin. A tile axis is its origin plus the layout's per-lane term
+    (emitted once per call; its exact range comes from the layout) plus the first register's
+    compile-time offset. An origin's own per-lane part (a wave offset) is added to the layout's,
+    once per call, so each coordinate keeps one per-lane part."""
+    layout = tile_desc.layout
+    lead = leading_rank(window, len(tile_desc.shape))
+    lanes = lane_terms(layout)
+    lane_values = emit_coordinates_for_register(
+        b, layout, emit_lane_contributors(b, layout, thread), 0
+    )
+    bases = list(origins)
+    for tile_axis, term in enumerate(lanes):
+        if term.extent == 1:
+            continue
+        axis = lead + tile_axis
+        origin = origins[axis]
+        lane, lane_range = lane_values[tile_axis], Interval(0, term.extent)
+        congruence = Congruence(term.step, 0)
+        if origin.lane is not None:
+            lane = b.add(origin.lane, lane)
+            lane_range = origin.lane_range.plus(lane_range)
+            congruence = origin.lane_congruence.plus(congruence)
+        bases[axis] = AffineCoord(
+            origin.const, origin.uniform, lane, lane_range, congruence
+        )
+    accesses = []
+    for register in range(0, tile_desc.register_count, width):
+        offsets = register_coord_offsets(layout, register)
+        accesses.append(
+            tuple(
+                (
+                    base + AffineCoord.of_int(offsets[axis - lead])
+                    if axis >= lead
+                    else base
+                )
+                for axis, base in enumerate(bases)
+            )
+        )
+    return accesses
+
+
+def _insert_loaded_units(
+    b: Any,
+    value: Any,
+    loaded: Any,
+    dtype: Any,
+    register_count: int,
+    register: int,
+    registers: int,
+) -> Any:
+    """`value` with the access `loaded` (one storage unit, or a vector of them) written into the
+    storage registers that hold registers ``[register, register + registers)``
+    (:func:`~rocke.helpers.tiling.fragments.storage_slots`)."""
+    slots = storage_slots(dtype, register_count, register, registers)
+    if len(slots) == 1:
+        return b.vec_insert(value, loaded, slots[0])
+    return move_registers_into(b, value, loaded, enumerate(slots))
 
 
 def load_fragment(
@@ -1018,117 +738,123 @@ def load_fragment(
     ONE verb for A, B, C (and later index/scale) -- the operand difference is the window's
     TensorDesc (strides) + the tile_desc. `ptr` is the SOURCE the fragment is loaded from: a global
     ``ptr<...>`` (VMEM) OR an LDS ``smem<...>`` buffer from ``smem_alloc`` -- the load op is chosen
-    from the source (:func:`_is_lds`), so the same verb stages global<->register and LDS<->register.
+    from the source (:func:`is_lds`), so the same verb stages global<->register and LDS<->register.
     The fragment's dtype IS ``window.tensor.dtype`` (nothing is baked in); its registers are read as
     that dtype's storage units (:attr:`Fragment.storage_type`: i32 for tf32, whole i32 words for a
-    packed sub-byte dtype, whose runs must be whole words). Where the window clips (an
-    element past its bound), OOB elements are filled with `pad` (`masked_global_load`); otherwise the
-    plain `global_load` fast path (byte-identical to no-clip). In both spaces an element's index is
-    ``sum(position * stride)`` over the window's descriptor. An LDS buffer is flat and the
-    descriptor is its layout: the buffer must be rank 1 and at least the :func:`lds_allocation` for
-    the tensor -- its storage element, with room for its span (refused otherwise); LDS loads are
-    unclipped.
-    `pad` default `0`; a non-zero `constant(value)` fill is reserved. `coherency` reserved.
+    packed sub-byte dtype, whose runs must be whole words). In both spaces an element's index is
+    ``sum(position * stride)`` over the window's descriptor.
+
+    A global load reads 0 for every element outside the tensor's ``[0, length)`` on some axis, and
+    never touches it. Which sides need a run-time check is decided at build time by the shared
+    bound-check rule (:func:`~rocke.helpers.tiling.clipping.explain_bounds_checks` reports the same
+    decision): a window proven inside the tensor loads unmasked, a checked one masks each access by
+    its validity. An LDS buffer is flat and the descriptor is its layout, so it takes int lengths
+    and strides only (rocKE allocates LDS statically, with a fixed size); the buffer must be rank 1
+    and at least the :func:`lds_allocation` for the tensor -- its storage element, with room for
+    its span (refused otherwise); LDS loads are unclipped.
+    `pad` is the fill of an element outside the tensor: only 0 is implemented, and any other
+    value is refused (``NotImplementedError``). `coherency` is reserved: any value but its default
+    0 is refused (``NotImplementedError``).
 
     A rank-t tile covers the window's last t axes (t <= the window's rank, refused otherwise); each
     leading axis is read at its origin.
 
-    A packed sub-byte dtype (fp4, fp6) is accessed in whole 32-bit words, so the window's origin and
-    bound on the stride-1 axis must be multiples of its whole-word group (8 elements for 4 bits, 16
-    for 6 bits). A compile-time origin or bound is checked; a runtime one is refused unless
-    ``packed_runs_aligned=True`` states that it is such a multiple, because a runtime origin off the
-    group would be rounded down and a runtime bound inside a group would leave the rest of the group
-    unmasked, both without an error. ``packed_runs_aligned=True`` with any other dtype raises
-    ``ValueError``: its runtime origins and bounds are already safe.
+    A packed sub-byte dtype (fp4, fp6) is accessed in whole 32-bit words, so the window's origin on
+    the stride-1 axis, and in global memory the tensor's length along it, must be multiples of its
+    whole-word group (8 elements for 4 bits, 16 for 6 bits); a runtime origin off the group would
+    be rounded down and a runtime length inside a group would leave the rest of the group
+    unmasked, both without an error. A compile-time origin or length is checked, and a runtime one
+    by its facts: the residue the IR range walk proves for an origin, a length's stated
+    multiple-of fact. One the facts neither prove nor rule out is refused unless
+    ``packed_runs_aligned=True`` states that it is such a multiple -- a statement the build does
+    not check. ``packed_runs_aligned=True`` with any other dtype raises ``ValueError``: its runtime
+    origins and lengths are already safe
+    (:func:`~rocke.helpers.tiling.clipping.check_packed_runs_aligned`).
     """
-    _check_packed_runs_aligned_applies("load_fragment", window, packed_runs_aligned)
-    _check_tile_rank("load_fragment", window, tile_desc)
-    _check_leading_bounds("load_fragment", window, tile_desc)
+    _refuse_nonzero_pad("load_fragment", pad)
+    _refuse_coherency("load_fragment", coherency)
+    check_tile_rank("load_fragment", window, tile_desc)
     dtype = window.tensor.dtype
-    lds = _is_lds(ptr)
-    # Storage units per access (>1 -> one wide load per run) and the registers they hold.
-    if lds:
-        vw = lds_access_units(
-            tile_desc,
+    register_count = tile_desc.register_count
+    if is_lds(ptr):
+        window.tensor._require_static_for_lds("load_fragment")
+        # Storage units per access (>1 -> one wide load per run) and the registers they hold.
+        vw = lds_access_units(tile_desc, window, lds_swizzle, verb="load_fragment")
+        check_packed_runs_aligned(
+            "load_fragment",
+            b,
             window,
-            lds_swizzle,
-            verb="load_fragment",
+            tile_desc,
+            lds=True,
             packed_runs_aligned=packed_runs_aligned,
         )
-    else:
-        vw = _contiguous_run(
-            tile_desc,
-            window,
-            dtype,
-            False,
-            verb="load_fragment",
-            packed_runs_aligned=packed_runs_aligned,
-        )
-    step = storage_to_elements(dtype.name, vw)
-    storage = storage_vector_type(dtype, tile_desc.register_count)
-    unit = storage.elem
-    value = b.zero_vec(unit, storage.count)
-    if lds:
+        step = storage_to_elements(dtype.name, vw)
+        storage = storage_vector_type(dtype, register_count)
+        unit = storage.elem
+        value = b.zero_vec(unit, storage.count)
         # LDS source: one flat storage-unit index per run (wide when contiguous), lane base once.
         base_index = _checked_lds_base_index(
             "load_fragment", b, ptr, window, tile_desc, thread, lds_swizzle
         )
-        for register in range(0, tile_desc.register_count, step):
+        for register in range(0, register_count, step):
             index = _lds_index(
                 b, window, tile_desc, thread, register, lds_swizzle, base_index, dtype
             )
             loaded = _lds_load_units(b, ptr, index, unit, vw)
-            slots = storage_slots(dtype, tile_desc.register_count, register, step)
+            slots = storage_slots(dtype, register_count, register, step)
             value = move_registers_into(b, value, loaded, enumerate(slots))
         return Fragment(tile_desc, dtype, value)
-    # _contiguous_run gives a wide width only to a tile that cannot overhang, except for a packed
-    # dtype, whose overhanging tile still moves one whole-word group per access, masked.
-    if vw > 1 and _tile_in_bounds(tile_desc, window):
-        # Contiguous stride-1 runs of a tile that cannot overhang: one vectorised global load per
-        # run (global_load_dwordxN), unmasked.
-        for register in range(0, tile_desc.register_count, step):
+    plan, origins = plan_window(
+        "load_fragment",
+        b,
+        ptr,
+        window,
+        tile_desc,
+        packed_runs_aligned=packed_runs_aligned,
+    )
+    vw = plan.vector_width
+    units = elements_to_storage(dtype.name, vw)
+    claim = access_alignment(b, ptr, window.tensor, origins, tile_desc, vw)
+    storage = storage_vector_type(dtype, register_count)
+    unit = storage.elem
+    value = b.zero_vec(unit, storage.count)
+    if plan.form is GlobalForm.INDEX32 and units > 1:
+        # Every side proven and every offset inside i32: one i32 storage-unit index from the
+        # pointer, and one vector load per run.
+        for register in range(0, register_count, vw):
             coords = emit_tensor_coordinates(b, tile_desc.layout, thread, register)
-            address = _unit_index(
-                b, _address(b, window, _positions(b, window, coords)), dtype
+            address = emit_offset_to_storage(
+                b,
+                dtype,
+                _address(b, window, _positions(b, window, coords)),
+                b.const_i32,
             )
-            loaded = b.global_load_vN(
-                ptr, address, unit, vw, align=_access_align(vw, dtype)
+            loaded = b.global_load_vN(ptr, address, unit, units, align=claim)
+            value = _insert_loaded_units(
+                b, value, loaded, dtype, register_count, register, vw
             )
-            slots = storage_slots(dtype, tile_desc.register_count, register, step)
-            value = move_registers_into(b, value, loaded, enumerate(slots))
         return Fragment(tile_desc, dtype, value)
-    # One load per storage unit (a packed whole-word group is masked as a unit), addressed as
-    # store_fragment addresses its stores: the lane base index once, then each register's
-    # compile-time offset, the form the backend vectorizers can merge (see store_fragment).
-    base_positions, base_index = _lane_base_index(b, window, tile_desc, thread)
-    base_index = _unit_index(b, base_index, dtype)
-    align = _unit_bytes(dtype)
-    zero: Any = None  # the pad scalar, emitted lazily on the first clipped access
-    for register in range(0, tile_desc.register_count, step):
-        positions = _register_positions(b, tile_desc, base_positions, register)
-        address = _register_index(
-            b, window, tile_desc, thread, base_index, register, dtype
+    if plan.form is GlobalForm.INDEX32:
+        # One storage unit per load, addressed as store_fragment addresses its stores: the lane
+        # base index once, then each register's compile-time offset, the form the backend
+        # vectorizers can merge (see store_fragment).
+        _, base_index = _lane_base_index(b, window, tile_desc, thread)
+        base_index = emit_offset_to_storage(b, dtype, base_index, b.const_i32)
+        for register in range(0, register_count, vw):
+            address = _register_index(
+                b, window, tile_desc, thread, base_index, register, dtype
+            )
+            loaded = b.global_load(ptr, address, unit, align=claim)
+            value = _insert_loaded_units(
+                b, value, loaded, dtype, register_count, register, vw
+            )
+        return Fragment(tile_desc, dtype, value)
+    accesses = _access_coordinates(b, window, tile_desc, thread, origins, vw)
+    loads = load_accesses(b, ptr, window.tensor, accesses, plan, claim)
+    for register, loaded in zip(range(0, register_count, vw), loads):
+        value = _insert_loaded_units(
+            b, value, loaded, dtype, register_count, register, vw
         )
-        slots = storage_slots(dtype, tile_desc.register_count, register, step)
-        mask = _clip_mask(b, window, positions, tile_desc.shape)
-        if mask is not None:
-            if pad != 0:
-                # Only a zero clip pad is implemented; a per-stage pad (e.g. -inf for a max) is
-                # reserved for the reduction stages.
-                raise NotImplementedError(
-                    f"non-zero clip pad (non-GEMM stage identity) is reserved for the reduction "
-                    f"stages -- pad={pad!r}"
-                )
-            if zero is None:
-                zero = _zero_scalar(b, dtype)
-        for unit_address, slot in zip(_unit_addresses(b, address, len(slots)), slots):
-            if mask is None:
-                loaded = b.global_load(ptr, unit_address, unit, align=align)
-            else:
-                loaded = b.masked_global_load(
-                    ptr, unit_address, mask, zero, unit, align=align
-                )
-            value = b.vec_insert(value, loaded, slot)
     return Fragment(tile_desc, dtype, value)
 
 
@@ -1145,6 +871,20 @@ def _stored_unit(b: Any, fragment: Fragment, slot: int, out_dtype: Any) -> Any:
     return _cast_element(
         b, b.vec_extract(fragment.value, slot), fragment.dtype, out_dtype
     )
+
+
+def _stored_vector(
+    b: Any, fragment: Fragment, slots: Sequence[int], out_dtype: Any
+) -> Any:
+    """Storage registers `slots` of `fragment` gathered for one access and cast to `out_dtype`:
+    the one unit of a single slot, else a vector of the units in slot order, built element by
+    element (:func:`_stored_unit`)."""
+    if len(slots) == 1:
+        return _stored_unit(b, fragment, slots[0], out_dtype)
+    vector = b.zero_vec(storage_element_type(out_dtype), len(slots))
+    for i, slot in enumerate(slots):
+        vector = b.vec_insert(vector, _stored_unit(b, fragment, slot, out_dtype), i)
+    return vector
 
 
 def _global_store_units(
@@ -1171,63 +911,49 @@ def store_fragment(
 
     M1 keeps the explicit per-element scatter + cast; the general MMA->memory relayout is
     reserved -- this is not a transparent memcpy. `ptr` is the DEST: a global ``ptr<...>`` OR an LDS
-    ``smem<...>`` buffer -- the store op is chosen from the dest (:func:`_is_lds`). If the window has
-    a clip, OOB global writes are **dropped** (guarded by ``scf_if``); C2's branchless buffer
-    ``_OOB_SENTINEL`` drop is the reserved efficient path. LDS stores address the flat buffer through
-    the window's strides, exactly like global stores, after the same buffer checks as
+    ``smem<...>`` buffer -- the store op is chosen from the dest (:func:`is_lds`). A global store
+    writes no element outside the tensor's ``[0, length)`` on some axis, and touches none; the
+    checks are decided as for :func:`load_fragment`. LDS stores address the flat buffer through the
+    window's strides, exactly like global stores, after the same buffer checks as
     :func:`load_fragment` (unclipped). A rank-t fragment covers the window's last t axes, as in
-    :func:`load_fragment`. A packed sub-byte dtype follows :func:`load_fragment`'s rule for the
-    window's origin and bound on the stride-1 axis, ``packed_runs_aligned`` included.
+    :func:`load_fragment`. `coherency` is reserved: any value but its default 0 is refused
+    (``NotImplementedError``). A packed sub-byte dtype follows :func:`load_fragment`'s rule for the
+    window's origin and the tensor's length on the stride-1 axis, ``packed_runs_aligned``
+    included.
 
-    A register run headed for LDS is gathered into one vector element by element, each cast on its
-    way out, so it is not a pure register move.
+    A store through a view whose strides provably map two positions to one element (a stride 0,
+    rows longer than their int stride, a sliding-window view) is refused at build: two lanes would
+    race on that element. A view the build can decide neither way (a runtime row stride over a
+    runtime row length with no stated relation between them) is trusted, as the caller describes
+    it. Loading through any view is fine.
+
+    A register run is gathered into one vector element by element, each cast on its way out, so it
+    is not a pure register move.
     """
-    _check_packed_runs_aligned_applies("store_fragment", window, packed_runs_aligned)
-    _check_tile_rank("store_fragment", window, fragment.tile_desc)
-    _check_leading_bounds("store_fragment", window, fragment.tile_desc)
+    _refuse_coherency("store_fragment", coherency)
     tile_desc = fragment.tile_desc
+    check_tile_rank("store_fragment", window, tile_desc)
+    if is_lds(ptr):
+        window.tensor._require_static_for_lds("store_fragment")
+    _refuse_proven_overlap(window.tensor)
     out_dtype = window.tensor.dtype
-    align = _unit_bytes(out_dtype)
-    lds = _is_lds(ptr)
-    # Wide LDS stores when the innermost register run is contiguous (ds_write_b{32,64,128}); the
-    # global store stays scalar (the C epilogue is one-shot + may clip/cast): one element, or one
-    # whole-word group of a packed dtype, per access.
-    if lds:
-        vw = lds_access_units(
-            tile_desc,
-            window,
-            lds_swizzle,
-            verb="store_fragment",
-            packed_runs_aligned=packed_runs_aligned,
-        )
-    elif is_register_packed(out_dtype.name):
-        _check_packed_runs(
+    register_count = tile_desc.register_count
+    if is_lds(ptr):
+        # Wide LDS stores when the innermost register run is contiguous (ds_write_b{32,64,128}).
+        vw = lds_access_units(tile_desc, window, lds_swizzle, verb="store_fragment")
+        check_packed_runs_aligned(
             "store_fragment",
-            tile_desc,
+            b,
             window,
-            out_dtype,
-            False,
+            tile_desc,
+            lds=True,
             packed_runs_aligned=packed_runs_aligned,
         )
-        vw = storage_group(out_dtype.name)[1]
-    else:
-        vw = 1
-    step = storage_to_elements(out_dtype.name, vw)
-    unit = storage_element_type(out_dtype)
-
-    # Global path: compute the LANE base-address ONCE (register 0 = the thread-only address, no register
-    # offset), then emit each store as base + <compile-time constant> -- the fixed per-register coordinate
-    # offset linearized by the strides. Consecutive registers' addresses then differ by a constant, which
-    # the backend store vectorizer merges into wide dwordx4 transactions; re-deriving the full address per
-    # register (the lane mod/div rebuilt each time) instead leaves every store a distinct expression it
-    # cannot relate, so ANY strided global store this verb emits stays scalar/narrow -- the C epilogue is
-    # just the visible case. Bit-exact with the per-register reconstruction by linearity of _address. The
-    # LDS path uses the same base-plus-constant form per wide run (see _lds_index).
-    if lds:
+        step = storage_to_elements(out_dtype.name, vw)
         lds_base_index = _checked_lds_base_index(
             "store_fragment", b, ptr, window, tile_desc, thread, lds_swizzle
         )
-        for register in range(0, tile_desc.register_count, step):
+        for register in range(0, register_count, step):
             index = _lds_index(
                 b,
                 window,
@@ -1238,37 +964,54 @@ def store_fragment(
                 lds_base_index,
                 out_dtype,
             )
-            slots = storage_slots(
-                fragment.dtype, tile_desc.register_count, register, step
-            )
-            if vw == 1:
-                b.smem_store_vN(
-                    ptr, [index], _stored_unit(b, fragment, slots[0], out_dtype), 1
-                )
-            elif vw & (vw - 1):
+            slots = storage_slots(fragment.dtype, register_count, register, step)
+            if vw & (vw - 1):
                 # No LDS vector store of this width (a 3-word packed group): one store per word.
                 for i, slot in enumerate(slots):
                     el = _stored_unit(b, fragment, slot, out_dtype)
                     b.smem_store_vN(ptr, [b.add(index, b.const_i32(i))], el, 1)
             else:
-                vec = b.zero_vec(unit, vw)
-                for i, slot in enumerate(slots):
-                    el = _stored_unit(b, fragment, slot, out_dtype)
-                    vec = b.vec_insert(vec, el, i)
-                b.smem_store_vN(ptr, [index], vec, vw)
+                b.smem_store_vN(
+                    ptr, [index], _stored_vector(b, fragment, slots, out_dtype), vw
+                )
         return
-    base_positions, base_index = _lane_base_index(b, window, tile_desc, thread)
-    base_index = _unit_index(b, base_index, out_dtype)
-    for register in range(0, tile_desc.register_count, step):
-        positions = _register_positions(b, tile_desc, base_positions, register)
-        address = _register_index(
-            b, window, tile_desc, thread, base_index, register, out_dtype
+    plan, origins = plan_window(
+        "store_fragment",
+        b,
+        ptr,
+        window,
+        tile_desc,
+        packed_runs_aligned=packed_runs_aligned,
+    )
+    vw = plan.store_width
+    claim = access_alignment(b, ptr, window.tensor, origins, tile_desc, vw)
+    if plan.form is GlobalForm.INDEX32:
+        # Every side proven and every offset inside i32: compute the LANE base index ONCE (register
+        # 0 = the thread-only index), then emit each store as base + <compile-time constant> -- the
+        # fixed per-register coordinate offset linearized by the strides. Consecutive registers'
+        # addresses then differ by a constant, which the backend store vectorizer merges into wide
+        # dwordx4 transactions; re-deriving the full address per register (the lane mod/div rebuilt
+        # each time) leaves every store a distinct expression it cannot relate. Bit-exact with the
+        # per-register reconstruction by linearity of _address. Each access is one element, or the
+        # words of one whole-word group of packed data, stored one at a time.
+        _, base_index = _lane_base_index(b, window, tile_desc, thread)
+        base_index = emit_offset_to_storage(b, out_dtype, base_index, b.const_i32)
+        for register in range(0, register_count, vw):
+            address = _register_index(
+                b, window, tile_desc, thread, base_index, register, out_dtype
+            )
+            slots = storage_slots(fragment.dtype, register_count, register, vw)
+            stored = [_stored_unit(b, fragment, slot, out_dtype) for slot in slots]
+            _global_store_units(b, ptr, address, stored, claim)
+        return
+    accesses = _access_coordinates(b, window, tile_desc, thread, origins, vw)
+    values = [
+        _stored_vector(
+            b,
+            fragment,
+            storage_slots(fragment.dtype, register_count, register, vw),
+            out_dtype,
         )
-        slots = storage_slots(fragment.dtype, tile_desc.register_count, register, step)
-        units = [_stored_unit(b, fragment, slot, out_dtype) for slot in slots]
-        mask = _clip_mask(b, window, positions, tile_desc.shape)
-        if mask is None:
-            _global_store_units(b, ptr, address, units, align)
-        else:
-            with b.scf_if(mask):
-                _global_store_units(b, ptr, address, units, align)
+        for register in range(0, register_count, vw)
+    ]
+    store_accesses(b, ptr, window.tensor, accesses, values, plan, claim)

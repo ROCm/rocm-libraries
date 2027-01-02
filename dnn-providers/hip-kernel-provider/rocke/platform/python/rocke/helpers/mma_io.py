@@ -22,9 +22,11 @@ from ..core.ir import (
 from ..core.storage import (
     FragmentPacking,
     MatrixFragmentLayout,
+    element_bytes,
     is_register_packed,
     register_packing,
     storage_dtype,
+    storage_group,
 )
 
 
@@ -48,6 +50,13 @@ def storage_element_type(dtype: Type) -> Type:
     return dtype_to_ir_type(storage_dtype(dtype.name))
 
 
+def storage_unit_bytes(dtype: Type) -> int:
+    """Bytes of one :func:`storage_element_type` unit of ``dtype``, the unit the tiling verbs move
+    in memory, and its natural alignment: the element's own bytes for a dtype held one to one, 4
+    for tf32 and for a packed sub-byte dtype, whose units are 32-bit words."""
+    return element_bytes(storage_dtype(dtype.name))
+
+
 def storage_vector_type(dtype: Type, count: int) -> VectorType:
     """The vector type that holds ``count`` elements of ``dtype`` in registers:
     ``vec<storage_element_type(dtype) x count>`` for a dtype held one to one, else the
@@ -57,6 +66,24 @@ def storage_vector_type(dtype: Type, count: int) -> VectorType:
     if packing is not None:
         return VectorType(I32, packing.carrier_count)
     return VectorType(storage_element_type(dtype), count)
+
+
+def emit_offset_to_storage(
+    b: IRBuilder, dtype: Type, offset: Value, constant: Callable[[int], Value]
+) -> Value:
+    """The IR counterpart of :func:`rocke.core.storage.offset_to_storage`: ``offset``, a count or
+    offset of ``dtype`` elements that is a whole number of the dtype's word groups, in
+    :func:`storage_element_type` units. A dtype held one to one emits nothing. A packed one is
+    divided by the elements of one whole-word group before it is multiplied by that group's words,
+    ``(offset / 16) * 3`` at 6 bits: exact on whole groups, and it never overflows where ``offset``
+    does not, as multiplying first would past a third of the i32 range at 6 bits. ``constant``
+    builds a constant of ``offset``'s integer type (``b.const_i32`` or ``b.const_i64``).
+    """
+    group_elements, group_units = storage_group(dtype.name)
+    if group_elements == 1:
+        return offset
+    groups = b.div(offset, constant(group_elements))
+    return groups if group_units == 1 else b.mul(groups, constant(group_units))
 
 
 def mma_operand_ir_type(dtype: str, count: int) -> VectorType:

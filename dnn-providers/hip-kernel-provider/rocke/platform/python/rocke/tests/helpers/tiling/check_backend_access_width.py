@@ -14,8 +14,9 @@ store in the code object to move exactly the planned width.
 The cases cover the classes that fragmented: a run the layer keeps scalar because of its dtype
 (u8) with a block origin and with a parameter origin, one and four row blocks per lane; an f16
 run kept scalar by an odd row stride; and, as the control, an f16 run the layer loads wide.
-Every case's stores are per element. A tile that may overhang its tensor masks each load on its
-own and is not covered here.
+Every case's stores are per element. Every case's window is proven inside its tensor (its block
+origins are guarded); a window that is not keeps its vector width and masks each access by its
+validity, and is not covered here.
 
 It needs COMGR, llvm-objdump and llvm-readelf but no GPU. Without them it skips, or fails under
 ``ROCKE_REQUIRE_COMPILER_TOOLS=1``, which its installed CTest entry sets where ROCM_PATH supplies

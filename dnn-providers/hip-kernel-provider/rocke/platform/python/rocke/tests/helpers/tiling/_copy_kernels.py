@@ -5,14 +5,16 @@
 
 A :class:`CopyCase` names a layout and a tensor; :func:`copy_kernel` builds the kernel that loads
 the case's tile from ``src`` and stores it to ``dst`` through one window, at origins only known at
-run time. :func:`window_copy_kernel` does the same for any tile and tensor at a compile-time origin.
-The tests that check how the verbs address a lane's run (its IR form, the widths the backend
-reaches) read them.
+run time: a block origin, guarded in the prologue (``exit_if_tile_outside``), or a kernel
+parameter whose stated range keeps the tile inside the columns, so the bound-check rule can prove
+the tile inside the tensor. :func:`window_copy_kernel` does the same for any tile and tensor at a
+compile-time origin. The tests that check how the verbs address a lane's run (its IR form, the
+widths the backend reaches) read them.
 
-A :class:`CopyCase`'s layout: 16 lanes along the stride-1 column axis, each holding ``run`` consecutive columns; the
-wave's other lanes stack along the rows, and each lane repeats over ``rows_per_lane`` row blocks,
-so register ``r * run + i`` holds row ``lane_row + lane_rows * r`` and column
-``lane_column * run + i`` of the tile.
+A :class:`CopyCase`'s layout: 16 lanes along the stride-1 column axis, each holding ``run``
+consecutive columns; the wave's other lanes stack along the rows, and each lane repeats over
+``rows_per_lane`` row blocks, so register ``r * run + i`` holds row ``lane_row + lane_rows * r``
+and column ``lane_column * run + i`` of the tile.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from rocke.helpers.tiling import (
     TensorDesc,
     TensorWindow,
     TileDesc,
+    exit_if_tile_outside,
     load_fragment,
     make_tensor_desc,
     make_tile_desc,
@@ -43,9 +46,10 @@ class CopyCase:
     """One copy kernel: the layout (`run`, `rows_per_lane`, `wave_size`) and the tensor (`rows` x
     `columns`, rows `row_stride` elements apart). `column_origin` places the tile's columns at
     ``block_id_x * tile width`` (``"block"``) or at a kernel parameter ``col0`` (``"param"``, an
-    origin whose alignment the compiler cannot prove); its rows are always at
-    ``block_id_y * tile height``. A `rows` that is not a multiple of the tile height makes every
-    access masked."""
+    origin whose alignment the compiler cannot prove, stated inside the columns); its rows are
+    always at ``block_id_y * tile height``. A block origin is guarded against its tensor length, so
+    the tile is proven inside the tensor, except that a `rows` that is not a multiple of the tile
+    height leaves the rows of every access checked (masked)."""
 
     name: str
     dtype: Type
@@ -86,11 +90,15 @@ def copy_kernel(case: CopyCase) -> tuple[KernelDef, TileDesc, TensorWindow]:
     )
     tile = case.tile()
     tile_rows, tile_columns = tile.shape
-    row_origin = b.mul(b.block_id_y(), b.const_i32(tile_rows))
+    row_origin = exit_if_tile_outside(
+        b, b.mul(b.block_id_y(), b.const_i32(tile_rows)), case.rows
+    )
     if case.column_origin == "param":
         column_origin = b.param("col0", I32, ge=0, le=case.columns - tile_columns)
     else:
-        column_origin = b.mul(b.block_id_x(), b.const_i32(tile_columns))
+        column_origin = exit_if_tile_outside(
+            b, b.mul(b.block_id_x(), b.const_i32(tile_columns)), case.columns
+        )
     tensor = make_tensor_desc((case.rows, case.columns), (case.stride, 1), case.dtype)
     window = make_window(tensor, (row_origin, column_origin))
     _copy_tile(b, source, destination, window, tile)

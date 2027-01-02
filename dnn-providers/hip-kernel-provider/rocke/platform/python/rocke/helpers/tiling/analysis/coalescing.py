@@ -152,7 +152,6 @@ def analyze_coalescing(
         lambda r, c: addr(r, c),
         dtype_bits,
         order_by=order,
-        max_bits=128,
         space=space,
     )
 

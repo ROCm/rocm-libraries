@@ -6,13 +6,17 @@ The recorder DECORATES the tiling VERBS for the duration of a build so every mem
 movement and register op announces itself as a frozen node -- with **no core edits** and **no
 author burden**. It rebinds the verb NAMES in the build function's module globals (where bare
 `store_fragment(...)` calls actually resolve) plus the emit / package-alias namespaces, and
-`TileMma.__call__` on the class, captures a node BEFORE delegating to the original (so the emitted
-IR is byte-identical), and restores every binding on exit -- even on exception.
+`TileMma.__call__` on the class, captures a node beside each call to the original (the recorder
+emits no IR of its own, so the emitted IR is byte-identical), and restores every binding on exit --
+even on exception.
 
-The `b`-witness completeness gate then counts the memory/mma ops actually emitted into
-`kernel.body.ops` and reconciles them against the recorded nodes' fan-out, raising
-:class:`CoverageError` on any unaccounted movement -- a LOUD refusal, never a silent wrong render
-(a kernel that moves data outside the registered verbs, e.g. a raw ``b.mma``, is caught here).
+The `b`-witness completeness gate then counts the memory reads, the global and LDS stores of the
+kinds the verbs emit, and the MMA ops actually emitted into `kernel.body.ops`, and reconciles them
+against the memory instructions each recorded verb call emitted (measured around the call) and the
+MMA atoms the recorded ``TileMma`` calls issued, raising :class:`CoverageError` on any of them
+unaccounted -- a LOUD refusal, never a silent wrong render (a kernel that moves data outside the
+registered verbs, e.g. a raw ``b.global_load``, ``b.global_store`` or ``b.mma``, is caught here;
+a store of another kind, such as a buffer store, is not counted).
 
 PROTOTYPE MARKER (Milestone 0 / Phase A): :func:`verify_roundtrip` is a minimal addressing round-trip
 that will move to ``visualization/auto_pipeline.py`` in Phase C (with the buffer-half key + the MMA
@@ -20,12 +24,15 @@ soundness gate). The recorder + witness below are the durable Phase-A surface.
 """
 from __future__ import annotations
 
+import numbers
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from math import ceil
 from typing import Any, Callable, Iterator
 
 from ...core.ir import Type
+from ...core.storage import storage_to_elements
+from ...core.value_sources import MEMORY_READ_OPS
 
 # --------------------------------------------------------------------------------------------------
 # Recorded node model
@@ -52,7 +59,7 @@ class PipelineTransaction:
     lengths: tuple[Any, ...] | None
     origin: tuple[Any, ...] | None
     register_count: int
-    vw: int  # per-access fan-out width (registers per hardware op)
+    vw: int  # registers per access, as the verb decided it
     swizzle: Any
     produces: int | None = (
         None  # id() of the SSA Value this node yields (the loaded/filled fragment)
@@ -60,10 +67,36 @@ class PipelineTransaction:
     consumes: tuple[
         int, ...
     ] = ()  # id()s of the SSA Values this node reads (the stored fragment)
+    # The memory instructions the verb call emitted, counted around it (0 for a fill): one per
+    # access, or more where an access is split -- a 3-word packed group stored a word at a time,
+    # a vector that straddles a bound accessed element by element where it is partly valid.
+    memory_ops: int = 0
 
     @property
     def encoding(self) -> Any:
         return self.tile_desc.layout
+
+    def static_strides(self) -> tuple[int, ...]:
+        """The recorded strides as ints, for an analysis that computes concrete addresses. A
+        runtime stride (a kernel-parameter Value) has no value at build time, so it is refused.
+        """
+        if self.strides is None:
+            raise ValueError(
+                f"transaction {self.kind}/{self.space_name} carries no strides (a register-only fill?)"
+            )
+        runtime = [
+            (axis, stride)
+            for axis, stride in enumerate(self.strides)
+            if not isinstance(stride, numbers.Integral)
+        ]
+        if runtime:
+            axis, stride = runtime[0]
+            raise ValueError(
+                f"transaction {self.kind}/{self.space_name}: strides[{axis}] is a runtime "
+                f"value ({stride!r}) -- this analysis computes concrete addresses; record a "
+                "kernel built with int strides"
+            )
+        return tuple(int(stride) for stride in self.strides)
 
     @property
     def tensor(self) -> Any:
@@ -80,7 +113,9 @@ class PipelineTransaction:
 
     @property
     def op_fanout(self) -> int:
-        """Hardware mem-ops this verb emits: one wide op per ``vw`` registers."""
+        """The accesses this verb makes: one per ``vw`` registers. An access is one memory
+        instruction unless the verb splits it; ``memory_ops`` counts the instructions.
+        """
         if self.kind == "fill":
             return 0
         return ceil(self.register_count / self.vw)
@@ -204,25 +239,31 @@ class _Recorder:
 
     def add_memory(
         self,
+        b: Any,
         kind: str,
         ptr: Any,
         window: Any,
         tile_desc: Any,
         swizzle: Any,
         *,
+        packed_runs_aligned: bool = False,
+        memory_ops: int,
         produces: int | None = None,
         consumes: tuple[int, ...] = (),
     ) -> None:
-        from .emit import _is_lds
+        from .clipping import is_lds
 
-        space = "lds" if _is_lds(ptr) else "global"
+        space = "lds" if is_lds(ptr) else "global"
         tensor = window.tensor
-        # Mirror emit's vw EXACTLY: a global store is scalar (store_fragment `vw = ... if lds else 1`,
-        # emit.py:326); everything else takes the contiguous run (+ swizzle cap for LDS).
-        if kind == "store" and space == "global":
-            vw = 1
-        else:
-            vw = _access_vw(tile_desc, tensor, swizzle)
+        vw = _access_vw(
+            b,
+            kind,
+            ptr,
+            window,
+            tile_desc,
+            swizzle,
+            packed_runs_aligned=packed_runs_aligned,
+        )
         node = PipelineTransaction(
             kind=kind,
             seq=self._next(),
@@ -239,6 +280,7 @@ class _Recorder:
             swizzle=swizzle,
             produces=produces,
             consumes=tuple(consumes),
+            memory_ops=memory_ops,
         )
         self.pipeline.nodes.append(node)
         self.pipeline.spaces[node.space_id] = node.space_name
@@ -343,11 +385,35 @@ class _Recorder:
             )
 
 
-def _access_vw(tile_desc: Any, tensor: Any, swizzle: Any) -> int:
-    """The vw the emit would choose for this access (reuse the validated bank-conflict helper)."""
+def _access_vw(
+    b: Any,
+    kind: str,
+    ptr: Any,
+    window: Any,
+    tile_desc: Any,
+    swizzle: Any,
+    *,
+    packed_runs_aligned: bool = False,
+) -> int:
+    """The registers one access of the verb covers, as the verb decided it (an access is one
+    memory instruction unless the verb splits it: a 3-word packed group is stored a word at a
+    time). An LDS access by the verbs' run rule (the validated bank-conflict helper), whose storage
+    units are turned into registers (a word of packed data holds several); a global access by its
+    bound-check plan (``explain_bounds_checks`` with the verb's ``packed_runs_aligned``, the
+    decision the verb took; a store is its plan's ``store_width`` wide: one element, or one
+    whole-word group of packed data, on the one-index form)."""
+    from .clipping import explain_bounds_checks, is_lds
     from .lds_conflict import access_width
 
-    return access_width(tile_desc, tensor, swizzle)
+    if is_lds(ptr):
+        units = access_width(tile_desc, window.tensor, swizzle)
+        return storage_to_elements(window.tensor.dtype.name, units)
+    plan = explain_bounds_checks(
+        b, ptr, window, tile_desc, packed_runs_aligned=packed_runs_aligned
+    )
+    if kind == "store":
+        return plan.store_width
+    return plan.vector_width
 
 
 def _namespaces(build_fn: Callable) -> list[dict]:
@@ -379,15 +445,19 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
 
     def _wrap_load(orig):
         def w(b, ptr, window, tile_desc, thread, **kw):
+            before = _memory_op_count(op_histogram(b.kernel))
             res = orig(
                 b, ptr, window, tile_desc, thread, **kw
             )  # delegate first: capture the produced value
             rec.add_memory(
+                b,
                 "load",
                 ptr,
                 window,
                 tile_desc,
                 kw.get("lds_swizzle", False),
+                packed_runs_aligned=kw.get("packed_runs_aligned", False),
+                memory_ops=_memory_op_count(op_histogram(b.kernel)) - before,
                 produces=id(res.value),
             )
             return res
@@ -396,15 +466,21 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
 
     def _wrap_store(orig):
         def w(b, ptr, window, fragment, thread, **kw):
+            # Delegate first, so a store the verb refuses is refused in the verb's own words.
+            before = _memory_op_count(op_histogram(b.kernel))
+            res = orig(b, ptr, window, fragment, thread, **kw)
             rec.add_memory(
+                b,
                 "store",
                 ptr,
                 window,
                 fragment.tile_desc,
                 kw.get("lds_swizzle", False),
+                packed_runs_aligned=kw.get("packed_runs_aligned", False),
+                memory_ops=_memory_op_count(op_histogram(b.kernel)) - before,
                 consumes=(id(fragment.value),),
             )
-            return orig(b, ptr, window, fragment, thread, **kw)
+            return res
 
         return w
 
@@ -508,18 +584,27 @@ def record_build(
 # The `b`-witness completeness gate
 # --------------------------------------------------------------------------------------------------
 
-_MEM_OP_NAMES = frozenset(
+# The ops the witness counts as moving data between memory and registers: every op that reads
+# memory (core's one list, MEMORY_READ_OPS) and the global and LDS stores the tiling verbs emit.
+# Other stores (buffer stores, flag stores, async LDS-to-global copies) are not counted.
+_MEM_OP_NAMES = MEMORY_READ_OPS | frozenset(
     {
-        "memref.global_load_vN",
-        "memref.global_load",
-        "memref.masked_global_load",
+        "memref.global_store",
         "memref.global_store_typed",
         "memref.global_store_vN",
-        "tile.smem_load_vN",
+        "tile.smem_store",
         "tile.smem_store_vN",
+        "tile.smem_store_vN_f32",
     }
 )
 _MMA_OP_NAMES = frozenset({"tile.mma"})
+
+
+def _memory_op_count(histogram: dict[str, int]) -> int:
+    """The ops of an op histogram (:func:`op_histogram`) that move data between memory and
+    registers (``_MEM_OP_NAMES``): the count the witness reconciles, and the count each recorded
+    verb call is measured by."""
+    return sum(histogram.get(name, 0) for name in _MEM_OP_NAMES)
 
 
 def op_histogram(kernel: Any) -> dict[str, int]:
@@ -560,17 +645,23 @@ class WitnessReport:
 def witness(
     pipeline: RecordedPipeline, kernel: Any, *, raise_on_gap: bool = True
 ) -> WitnessReport:
-    """Reconcile emitted memory/mma ops against the recorded nodes' fan-out.
+    """Reconcile the kernel's memory and MMA ops against the recorded nodes: every op that reads
+    memory, and every global or LDS store of the kinds the tiling verbs emit (``_MEM_OP_NAMES``),
+    must have been emitted by a recorded verb call (each call's count is measured around it, so a
+    packed group stored a word at a time and a straddling vector's per-element accesses are
+    accounted for), and every ``tile.mma`` issued by a recorded ``TileMma`` call. A store of another
+    kind (a buffer store, a flag store, an async LDS-to-global copy) is not counted, so one outside
+    the verbs goes unseen.
 
     Raises :class:`CoverageError` (when ``raise_on_gap``) if either category is unaccounted -- the
-    LOUD refusal that turns a cross-module / non-verb miss (e.g. a raw ``b.mma``) into a hard stop
-    rather than a silently short pipeline.
+    LOUD refusal that turns a cross-module / non-verb miss (e.g. a raw ``b.global_load``, a raw
+    ``b.global_store`` or ``b.mma``) into a hard stop rather than a silently short pipeline.
     """
     hist = op_histogram(kernel)
     mem_expected = sum(
-        t.op_fanout for t in pipeline.transactions if t.kind in ("load", "store")
+        t.memory_ops for t in pipeline.transactions if t.kind in ("load", "store")
     )
-    mem_counted = sum(hist.get(n, 0) for n in _MEM_OP_NAMES)
+    mem_counted = _memory_op_count(hist)
     mma_expected = sum(o.atom_count for o in pipeline.ops if o.kind == "mma")
     mma_counted = sum(hist.get(n, 0) for n in _MMA_OP_NAMES)
     report = WitnessReport(mem_expected, mem_counted, mma_expected, mma_counted, hist)

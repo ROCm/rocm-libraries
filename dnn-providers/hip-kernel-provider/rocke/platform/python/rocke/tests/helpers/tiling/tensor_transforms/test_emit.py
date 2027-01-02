@@ -205,11 +205,17 @@ def _apply(op, a: list[int], bits: int) -> int:
 
 
 def _address(address: tt.ElementAddress, leaves: dict[int, int]) -> int:
-    """The element address one lane computes: every part run on the host and summed."""
+    """The element address one lane computes: every part run on the host and summed (each
+    ranged part checked against its reported range)."""
     memo: dict[int, int] = {}
     total = address.const
     for term in address.uniform:
         total += _run(term.value, leaves, memo)
+    if address.uniform_delta is not None:
+        delta = _run(address.uniform_delta, leaves, memo)
+        lo, hi = address.uniform_delta_range
+        assert lo <= delta < hi
+        total += delta
     if address.lane is not None:
         lane = _run(address.lane, leaves, memo)
         lo, hi = address.lane_range
@@ -846,6 +852,38 @@ def test_a_lane_part_starting_at_zero_emits_no_rebase():
     assert _count(b, "arith.add") == 0
 
 
+# --- a reversed axis ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("row_stride", [-16, -17])
+def test_a_negative_stride_keeps_every_lane_part_at_zero_or_above(row_stride):
+    # Rows running backward from the pointer, with a lane part on the reversed row axis (tid / 4)
+    # and one on the column axis: times a negative stride the row part would fall below 0, so the
+    # fold reflects it, and every lane's address still equals the golden. The block's row origin
+    # is a per-wave part, which a negative stride turns into a negative uniform term.
+    b = _builder()
+    tid = b.thread_id_x()
+    row0 = _guarded(b, b.mul(b.block_id_x(), _c(b, 16)), 64)
+    row = b.add(row0, b.div(tid, _c(b, 4)))
+    col = b.mul(b.mod(tid, _c(b, 4)), _c(b, 4))
+    tensor = TensorDesc((64, 16), (row_stride, 1), F32)
+    graph = identity_graph((64, 16))
+    addresses = emit_addresses(b, graph, tensor, [(row, col), (row, 3)])
+    for address in addresses:
+        assert address.lane_range[0] == 0
+    tid_leaf, bx = _leaf(b, "thread_id"), _leaf(b, "bx")
+    _check_against_golden(
+        graph,
+        tensor,
+        addresses,
+        lambda ctx, i: (ctx[1] * 16 + ctx[0] // 4, (ctx[0] % 4) * 4 if i == 0 else 3),
+        (
+            ({id(tid_leaf): t, id(bx): x}, (t, x))
+            for t, x in itertools.product(range(WAVE), range(4))
+        ),
+    )
+
+
 # --- emitted IR text ------------------------------------------------------------------------------
 
 
@@ -1036,11 +1074,6 @@ def test_every_malformed_access_is_refused_before_anything_is_emitted():
         ValueError, "graph has 2 outputs ('axis0', 'axis1') but the tensor has rank 1"
     ):
         emit_addresses(b, graph, TensorDesc((64,), (1,), F32), [(tid, 0)])
-    with _raises(
-        ValueError,
-        "structured address needs non-negative strides; tensor axis 0 has stride -16",
-    ):
-        emit_addresses(b, graph, TensorDesc((64, 16), (-16, 1), F32), [(tid, 0)])
     assert _op_count(b) == before
 
 

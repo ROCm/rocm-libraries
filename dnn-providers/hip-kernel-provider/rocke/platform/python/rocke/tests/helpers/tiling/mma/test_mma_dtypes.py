@@ -48,8 +48,12 @@ def _wave_tile_kernel(dtype, mma: TileMma):
     wave_m, wave_n, wave_k = mma.shape
     b = IRBuilder(f"mma_dtypes_{dtype.name}")
     b.kernel.attrs["max_workgroup_size"] = mma.wave_size
-    a_ptr = b.param("A", PtrType(dtype, "global"), noalias=True, readonly=True)
-    b_ptr = b.param("B", PtrType(dtype, "global"), noalias=True, readonly=True)
+    a_ptr = b.param(
+        "A", PtrType(dtype, "global"), noalias=True, readonly=True, align=16
+    )
+    b_ptr = b.param(
+        "B", PtrType(dtype, "global"), noalias=True, readonly=True, align=16
+    )
     c_ptr = b.param("C", PtrType(F32, "global"), noalias=True, writeonly=True)
     lane = b.thread_id_x()
     zero = b.const_i32(0)

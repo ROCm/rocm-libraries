@@ -157,18 +157,12 @@ def test_a_graph_whose_outputs_do_not_match_the_tensor_rank_raises():
         transform_address_of(identity_graph((4, 8)), tensor, (0, 0))
 
 
-def test_a_negative_stride_raises_the_stride_message():
-    tensor = TensorDesc((4, 8), (8, -1), F16)
-    with _raises(
-        ValueError,
-        "structured address needs non-negative strides; tensor axis 1 has stride -1",
-    ):
-        address_of(tensor, (0, 0))
-    with _raises(
-        ValueError,
-        "structured address needs non-negative strides; tensor axis 1 has stride -1",
-    ):
-        transform_address_of(identity_graph((4, 8)), tensor, (0, 0))
+def test_a_negative_stride_addresses_back_from_the_pointer():
+    # A reversed view: row r, column c of rows 8 apart running backward is element c - 8 * r.
+    tensor = TensorDesc((4, 8), (-8, 1), F16)
+    assert address_of(tensor, (3, 2)) == -22
+    assert transform_address_of(identity_graph((4, 8)), tensor, (3, 2)) == -22
+    assert address_of(TensorDesc((4, 8), (8, -1), F16), (1, 2)) == 6
 
 
 @pytest.mark.parametrize(

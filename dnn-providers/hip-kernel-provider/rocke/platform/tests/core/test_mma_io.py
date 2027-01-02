@@ -36,6 +36,7 @@ from rocke.helpers.mma_io import (
     pack_fragment_bits,
     storage_element_type,
     storage_ir_type,
+    storage_unit_bytes,
     storage_vector_type,
 )
 from rocke.tests.engines import ENGINES, assert_engine_rejects_hip
@@ -551,6 +552,25 @@ def test_storage_vector_type_holds_the_registers_of_a_dtype(dtype, count, storag
 )
 def test_storage_element_type_is_the_scalar_registers_and_lds_hold(dtype, element):
     assert storage_element_type(dtype_to_ir_type(dtype)).name == element
+
+
+@pytest.mark.parametrize(
+    "dtype, unit_bytes",
+    [
+        ("fp4e2m1", 4),
+        ("fp6e2m3", 4),
+        ("i4", 4),
+        ("tf32", 4),
+        ("e8m0", 1),
+        ("fp8e4m3", 1),
+        ("bf16", 2),
+        ("f32", 4),
+        ("f64", 8),
+    ],
+)
+def test_storage_unit_bytes_is_the_size_of_the_storage_element(dtype, unit_bytes):
+    # A packed sub-byte dtype and tf32 move in 32-bit words; every other dtype in its element.
+    assert storage_unit_bytes(dtype_to_ir_type(dtype)) == unit_bytes
 
 
 def test_storage_vector_type_refuses_a_partial_register():

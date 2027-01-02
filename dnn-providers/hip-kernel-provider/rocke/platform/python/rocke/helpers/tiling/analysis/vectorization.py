@@ -10,13 +10,22 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
+from ....core.storage import REGISTER_BITS
+
 __all__ = [
+    "MAX_ACCESS_BITS",
     "MEMORY_SPACES",
     "addr_fn_from_strides",
     "check_memory_space",
     "vector_transactions",
     "widest_vector_units",
+    "widest_word_group",
 ]
+
+# The widest access one lane makes to global memory or LDS, in bits: one 16-byte vector (a global
+# ``dwordx4`` or an LDS ``b128``). The one home of that cap: every width rule and alignment claim of
+# the tiling verbs reads it.
+MAX_ACCESS_BITS = 128
 
 # The memory spaces a transaction model distinguishes: an LDS access must be aligned to its width, a global
 # access need not be.
@@ -48,12 +57,13 @@ def widest_vector_units(
     run_units: int,
     unit_bits: int,
     *,
-    max_bits: int = 128,
+    max_bits: int = MAX_ACCESS_BITS,
     other_strides: Sequence[int] = (),
 ) -> int:
     """The widest vector access over a contiguous run of `run_units` units of `unit_bits` each: the
-    largest power-of-two count of at least 2 units, at most `max_bits` wide (default 128 bits, one
-    ``dwordx4``), that divides the run and every one of `other_strides`; else 1. A longer run takes
+    largest power-of-two count of at least 2 units, at most `max_bits` wide (default
+    :data:`MAX_ACCESS_BITS`, one ``dwordx4``), that divides the run and every one of
+    `other_strides`; else 1. A longer run takes
     several such accesses. A global access needs no alignment, so this is the width a lane's global
     run reaches: the one rule both the emitter
     (:func:`rocke.helpers.tiling.emit.planned_global_access_units`) and the transaction model
@@ -73,6 +83,29 @@ def widest_vector_units(
     return 1
 
 
+def widest_word_group(
+    run_words: int, group_words: int, other_stride_words: Sequence[int] = ()
+) -> int:
+    """The widest access of whole `group_words`-word groups of 32-bit words (a packed sub-byte
+    dtype's whole-word group, :func:`rocke.core.storage.storage_group`), at most
+    :data:`MAX_ACCESS_BITS` wide, that divides a run of `run_words` words and every one of
+    `other_stride_words`. Unlike :func:`widest_vector_units` it may be no power of two: a 6-bit
+    group is 3 words. A run and strides of whole groups always admit one group; any other input is
+    refused."""
+    for words in range(MAX_ACCESS_BITS // REGISTER_BITS, 0, -1):
+        if (
+            words % group_words == 0
+            and run_words % words == 0
+            and all(stride % words == 0 for stride in other_stride_words)
+        ):
+            return words
+    raise ValueError(
+        f"widest_word_group failed - run_words={run_words}, group_words={group_words}, "
+        f"other_stride_words={tuple(other_stride_words)}, expected a run and strides of whole "
+        f"{group_words}-word groups, a group at most {MAX_ACCESS_BITS // REGISTER_BITS} words"
+    )
+
+
 def addr_fn_from_strides(strides):
     """Return ``addr(*coord) -> ELEMENT address`` = ``sum(coord_i * strides_i)``. The strides come from the
     memory tensor descriptor, so which axis is stride-1 (the contiguous axis) is decided by the DATA, never
@@ -86,7 +119,7 @@ def vector_transactions(
     addr_fn: Callable[[int, int], int],
     dtype_bits: int,
     order_by: str = "reg",
-    max_bits: int = 128,
+    max_bits: int = MAX_ACCESS_BITS,
     *,
     space: str,
 ) -> tuple[dict[tuple[int, int], int], int]:

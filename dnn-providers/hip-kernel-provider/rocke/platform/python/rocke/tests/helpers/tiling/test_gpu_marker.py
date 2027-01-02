@@ -27,6 +27,7 @@ _GPU_TESTS = {
     "test_runs.py::test_gpu_a_vector_straddling_a_runtime_length_has_an_exact_valid_span",
     "test_runs.py::test_gpu_the_conv_k_vector_span_is_exact_against_the_k_tail",
     "test_leading_axes.py::test_rank_3_load_then_store_is_bit_exact",
+    "test_leading_axes.py::test_a_negative_origin_reads_zeros_and_writes_nothing_before_the_tensor",
 }
 
 
