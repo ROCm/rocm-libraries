@@ -107,7 +107,7 @@ namespace TensileLite
                 const std::string perfUnit
                     = (metric == PerformanceMetric::CUEfficiency ? SpeedGFlopsPerCu : SpeedGFlops);
 
-                return std::shared_ptr<LogReporter>(new LogReporter(level,
+                auto reporter = std::shared_ptr<LogReporter>(new LogReporter(level,
                                                                     {BenchmarkRunNumber,
                                                                      ProblemProgress,
 #if TENSILELITE_CLIENT_ENABLE_ROCPROFSDK
@@ -145,6 +145,20 @@ namespace TensileLite
                                                                     stream,
                                                                     dumpTensors,
                                                                     PrintWinnersOnly));
+
+                // Information-only columns, present only when the diagnostic is on so
+                // the default row format is unchanged.
+                if(args.count("rounding-bias-check") && args["rounding-bias-check"].as<bool>())
+                {
+                    for(auto const& key : {RoundingBias,
+                                           RoundingBiasZ,
+                                           RoundingBiasZMagnitude,
+                                           RoundingBiasMeanUlp,
+                                           RoundingBiasBelow,
+                                           RoundingBiasAbove})
+                        reporter->m_csvOutput.setHeaderForKey(key, key);
+                }
+                return reporter;
             }
 
             static std::shared_ptr<LogReporter> Default(po::variables_map const& args)
