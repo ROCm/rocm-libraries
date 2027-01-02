@@ -9,6 +9,7 @@ Documentation for rocRAND is available at
 
 * gfx1251 support.
 * Added `CODE_COVERAGE` summary if `BUILD_TEST=ON`.
+* Added `rocrand_philox4x32_10(uint4 counter, uint2 key)`, a stateless device and host function that computes one Philox4x32-10 block. It is the equivalent of cuRAND's `curand_Philox4x32_10`.
 
 ### Changed
 * Renamed the CMake option `CODE_COVERAGE` to `ROCRAND_ENABLE_COVERAGE`.
