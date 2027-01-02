@@ -34,6 +34,7 @@
 #include <hipblaslt/hipblaslt-types.h>
 
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -155,7 +156,9 @@ namespace
                                      uint32_t           ldB,
                                      uint32_t           ldC,
                                      uint32_t           batchSize,
-                                     uint32_t           batchStride,
+                                     int64_t            batchStrideA,
+                                     int64_t            batchStrideB,
+                                     int64_t            batchStrideC,
                                      bool               transA,
                                      bool               transB,
                                      hipStream_t        stream,
@@ -181,7 +184,9 @@ namespace
             kArgs.appendAligned("ldA", ldA);
             kArgs.appendAligned("ldB", ldB);
             kArgs.appendAligned("ldC", ldC);
-            kArgs.appendAligned("batchStride", batchStride);
+            kArgs.appendAligned("batchStrideA", batchStrideA);
+            kArgs.appendAligned("batchStrideB", batchStrideB);
+            kArgs.appendAligned("batchStrideC", batchStrideC);
             kArgs.appendAligned("transA", transA);
             kArgs.appendAligned("transB", transB);
         }
@@ -211,7 +216,9 @@ namespace
             kArgs.appendAligned("ldA", ldA);
             kArgs.appendAligned("ldB", ldB);
             kArgs.appendAligned("ldC", ldC);
-            kArgs.appendAligned("batchStride", batchStride);
+            kArgs.appendAligned("batchStrideA", batchStrideA);
+            kArgs.appendAligned("batchStrideB", batchStrideB);
+            kArgs.appendAligned("batchStrideC", batchStrideC);
             kArgs.appendAligned("transA", transA);
             kArgs.appendAligned("transB", transB);
         }
@@ -251,7 +258,9 @@ namespace
         uint32_t           ldB,                                                                 \
         uint32_t           ldC,                                                                 \
         uint32_t           batchSize,                                                           \
-        uint32_t           batchStride,                                                         \
+        int64_t            batchStrideA,                                                        \
+        int64_t            batchStrideB,                                                        \
+        int64_t            batchStrideC,                                                        \
         bool               opA,                                                                 \
         bool               opB,                                                                 \
         hipStream_t        stream,                                                              \
@@ -275,7 +284,9 @@ namespace
                                                     ldB,                                        \
                                                     ldC,                                        \
                                                     batchSize,                                  \
-                                                    batchStride,                                \
+                                                    batchStrideA,                               \
+                                                    batchStrideB,                               \
+                                                    batchStrideC,                               \
                                                     opA,                                        \
                                                     opB,                                        \
                                                     stream,                                     \
@@ -299,7 +310,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStride,                                                     \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -324,7 +337,9 @@ namespace
                  ldB,                                                                           \
                  ldC,                                                                           \
                  batchSize,                                                                     \
-                 batchStride,                                                                   \
+                 batchStrideA,                                                                  \
+                 batchStrideB,                                                                  \
+                 batchStrideC,                                                                  \
                  opA,                                                                           \
                  opB,                                                                           \
                  stream,                                                                        \
@@ -348,7 +363,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStride,                                                     \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -373,7 +390,9 @@ namespace
                  ldB,                                                                           \
                  ldC,                                                                           \
                  batchSize,                                                                     \
-                 batchStride,                                                                   \
+                 batchStrideA,                                                                  \
+                 batchStrideB,                                                                  \
+                 batchStrideC,                                                                  \
                  opA,                                                                           \
                  opB,                                                                           \
                  stream,                                                                        \
@@ -397,7 +416,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStride,                                                     \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -422,7 +443,9 @@ namespace
                  ldB,                                                                           \
                  ldC,                                                                           \
                  batchSize,                                                                     \
-                 batchStride,                                                                   \
+                 batchStrideA,                                                                  \
+                 batchStrideB,                                                                  \
+                 batchStrideC,                                                                  \
                  opA,                                                                           \
                  opB,                                                                           \
                  stream,                                                                        \
@@ -446,7 +469,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStride,                                                     \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -471,7 +496,9 @@ namespace
                  ldB,                                                                           \
                  ldC,                                                                           \
                  batchSize,                                                                     \
-                 batchStride,                                                                   \
+                 batchStrideA,                                                                  \
+                 batchStrideB,                                                                  \
+                 batchStrideC,                                                                  \
                  opA,                                                                           \
                  opB,                                                                           \
                  stream,                                                                        \
@@ -495,7 +522,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStride,                                                     \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -520,7 +549,9 @@ namespace
                  ldB,                                                                           \
                  ldC,                                                                           \
                  batchSize,                                                                     \
-                 batchStride,                                                                   \
+                 batchStrideA,                                                                  \
+                 batchStrideB,                                                                  \
+                 batchStrideC,                                                                  \
                  opA,                                                                           \
                  opB,                                                                           \
                  stream,                                                                        \
@@ -544,7 +575,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStride,                                                     \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -569,7 +602,9 @@ namespace
                  ldB,                                                                           \
                  ldC,                                                                           \
                  batchSize,                                                                     \
-                 batchStride,                                                                   \
+                 batchStrideA,                                                                  \
+                 batchStrideB,                                                                  \
+                 batchStrideC,                                                                  \
                  opA,                                                                           \
                  opB,                                                                           \
                  stream,                                                                        \
@@ -594,7 +629,9 @@ namespace
                uint32_t           ldB,                                                          \
                uint32_t           ldC,                                                          \
                uint32_t           batchSize,                                                    \
-               uint32_t           batchStride,                                                  \
+               int64_t            batchStrideA,                                                 \
+               int64_t            batchStrideB,                                                 \
+               int64_t            batchStrideC,                                                 \
                bool               opA,                                                          \
                bool               opB,                                                          \
                hipStream_t        stream,                                                       \
@@ -619,7 +656,9 @@ namespace
                     ldB,                                                                        \
                     ldC,                                                                        \
                     batchSize,                                                                  \
-                    batchStride,                                                                \
+                    batchStrideA,                                                               \
+                    batchStrideB,                                                               \
+                    batchStrideC,                                                               \
                     opA,                                                                        \
                     opB,                                                                        \
                     stream,                                                                     \
@@ -645,7 +684,9 @@ namespace
                                                              uint32_t,
                                                              uint32_t,
                                                              uint32_t,
-                                                             uint32_t,
+                                                             int64_t,
+                                                             int64_t,
+                                                             int64_t,
                                                              bool,
                                                              bool,
                                                              hipStream_t,
@@ -793,6 +834,32 @@ rocblaslt_status rocblaslt_matrix_transform(rocblaslt_handle                 han
         return rocblaslt_status_invalid_value;
     }
 
+    constexpr int64_t maxDim = std::numeric_limits<uint32_t>::max();
+    const auto        fitsDim = [](int64_t v) { return v >= 0 && v <= maxDim; };
+
+    for(const auto layout : {layoutA, layoutB})
+    {
+        if(layout && (layout->type != layoutC->type || layout->batch_count != layoutC->batch_count))
+        {
+            return rocblaslt_status_invalid_value;
+        }
+    }
+
+    for(const auto layout : {layoutA, layoutB, layoutC})
+    {
+        if(layout && !fitsDim(layout->ld))
+        {
+            return rocblaslt_status_invalid_value;
+        }
+    }
+
+    if(!fitsDim(layoutC->m) || !fitsDim(layoutC->n) || layoutC->batch_count < 1)
+    {
+        return rocblaslt_status_invalid_value;
+    }
+
+    const auto refLayout = A ? layoutA : (B ? layoutB : layoutC);
+
     if(!A && !layoutA)
     {
         layoutA = dummyMatrixLayout();
@@ -805,7 +872,7 @@ rocblaslt_status rocblaslt_matrix_transform(rocblaslt_handle                 han
 
     size_t vw  = layoutC->m < 4 || layoutC->n < 4 ? 1 : 4;
     auto   key = std::make_tuple(
-        layoutA->type, desc->scaleType, layoutA->order, layoutB->order, layoutC->order, vw);
+        refLayout->type, desc->scaleType, layoutA->order, layoutB->order, layoutC->order, vw);
 
     if(!transformKernels.count(key))
     {
@@ -828,8 +895,10 @@ rocblaslt_status rocblaslt_matrix_transform(rocblaslt_handle                 han
                                               layoutA->ld,
                                               layoutB->ld,
                                               layoutC->ld,
-                                              layoutA->batch_count,
+                                              refLayout->batch_count,
                                               layoutA->batch_stride,
+                                              layoutB->batch_stride,
+                                              layoutC->batch_stride,
                                               transA,
                                               transB,
                                               stream,
