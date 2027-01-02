@@ -323,7 +323,7 @@ namespace rocwmma
         struct wmma_f32_16x16x16_fp8_bf8_gfx12
         {
             using Key       = wmma_key<float8_t, bfloat8_t, float32_t, 16u, 16u, 16u>;
-            using PaddableK = wmma_k_list<>;
+            using PaddableK = wmma_k_list<8u>;
 
             using ARegsT = VRegF32x2;
             using BRegsT = VRegF32x2;
@@ -358,7 +358,7 @@ namespace rocwmma
         struct wmma_f32_16x16x16_bf8_fp8_gfx12
         {
             using Key       = wmma_key<bfloat8_t, float8_t, float32_t, 16u, 16u, 16u>;
-            using PaddableK = wmma_k_list<>;
+            using PaddableK = wmma_k_list<8u>;
 
             using ARegsT = VRegF32x2;
             using BRegsT = VRegF32x2;
