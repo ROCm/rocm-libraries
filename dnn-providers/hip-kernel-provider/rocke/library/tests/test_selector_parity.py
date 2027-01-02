@@ -46,6 +46,9 @@ from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx942TiledSpec,
     build_gfx942_4warp_gqa,
 )
+from kernels.gfx942.attention_tiled_2d import (
+    build_unified_attention_2d_tiled as build_gfx942_tiled_2d,
+)
 from kernels.gfx950.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx950TiledSpec,
 )
@@ -773,9 +776,10 @@ class TestKvAddrLimit(unittest.TestCase):
         self.assertEqual(meta.kv_addr_limit, _no_i64_path(2**31))
 
     def test_gfx942_4warp_route_meta_has_no_i64_path(self):
-        # D128 sliding-window bf16 rides build_gfx942_4warp_gqa, which indexes
-        # K/V with i32 element offsets whatever the problem decides.
-        p = _prob(128, 32, 32, 8, sliding_window=128)
+        # D128 sliding-window bf16 past the ring cohort's window rides
+        # build_gfx942_4warp_gqa, which indexes K/V with i32 element offsets
+        # whatever the problem decides.
+        p = _prob(128, 32, 32, 8, sliding_window=1024)
         with _patch_arch("gfx942"), _clear_launch_memos():
             self.assertIsNotNone(_au._gfx942_4warp_route(p, "gfx942"))
             meta = _au._get_2d_launch_meta(
@@ -783,11 +787,41 @@ class TestKvAddrLimit(unittest.TestCase):
             )
         self.assertEqual(meta.kv_addr_limit, _no_i64_path(2 * 2**31))
 
+    def test_gfx942_window_ring_route_takes_i64_on_a_large_cache(self):
+        # D128 GQA window 128 rides the sliced-K ring (the tiled 2D builder, not
+        # build_gfx942_4warp_gqa). Its K slices read each page through the paged
+        # descriptor, whose i64 form gives every slice its page's own resource, so
+        # a 4 GiB cache compiles the i64 ring with no launch limit and a small one
+        # the i32 ring bounded by the buffer range.
+        for blocks, i64, limit in ((0, False, _I32_BUFFER), (_BUG_BLOCKS, True, None)):
+            p = _prob(128, 32, 32, 8, sliding_window=128, num_kv_blocks=blocks)
+            with self.subTest(i64=i64), _patch_arch("gfx942"), _clear_launch_memos():
+                self.assertTrue(_au._gfx942_window_ring_prefill(p, "gfx942"))
+                self.assertIsNone(_au._gfx942_4warp_route(p, "gfx942"))
+                spec = _asb._tiled_spec_from_problem(p, "gfx942")
+                meta = _au._get_2d_launch_meta(
+                    p, _au._tiled_cache_key(p, "gfx942"), arch="gfx942"
+                )
+                self.assertTrue(spec.use_k_sliced_ring)
+                self.assertEqual(spec.use_i64_kv_addr, i64)
+                self.assertEqual(meta.kv_addr_limit, limit)
+
+    def test_gfx942_ring_builder_honours_i64(self):
+        # The ring builds under use_i64_kv_addr=True with 64-bit page bases for its
+        # K slices; the numeric i64 check is the ring case of
+        # test_attention_gfx942_kv_pages.py.
+        p = _prob(128, 32, 32, 8, sliding_window=128, num_kv_blocks=_BUG_BLOCKS)
+        with _patch_arch("gfx942"):
+            spec = _asb._tiled_spec_from_problem(p, "gfx942")
+        self.assertTrue(spec.use_k_sliced_ring and spec.use_i64_kv_addr)
+        kernel = build_gfx942_tiled_2d(spec, arch="gfx942")
+        self.assertIsNotNone(kernel)
+
     def test_gfx1250_spec_has_no_i64_field(self):
         self.assertNotIn("use_i64_kv_addr", {f.name for f in fields(Gfx1250TiledSpec)})
 
     def test_4warp_builder_rejects_i64(self):
-        p = _prob(128, 32, 32, 8, sliding_window=128, num_kv_blocks=_BUG_BLOCKS)
+        p = _prob(128, 32, 32, 8, sliding_window=1024, num_kv_blocks=_BUG_BLOCKS)
         with _patch_arch("gfx942"):
             spec = _asb._tiled_spec_from_problem(p, "gfx942")
         spec = replace(spec, use_i64_kv_addr=True)

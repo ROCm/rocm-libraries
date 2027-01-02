@@ -297,8 +297,9 @@ def test_masked_leading_tile_keeps_rows_with_keys(branch, dtype, score, bs, head
 
 def test_masked_leading_tile_auto_route_d64_bf16():
     # No tuning spec: the production route. At D64 bf16 with a sliding window it
-    # is the default builder with several warps per CTA (gfx942: 4 warps, tile
-    # 16; gfx950: 2 warps, tile 64), not the gfx942 4-warp GQA kernel.
+    # is the default builder with several warps per CTA (gfx942: the 4-warp
+    # K-sliced ring, tile 64; gfx950: 2 warps, tile 64), not the gfx942 4-warp
+    # GQA kernel.
     problem = _problem("bf16", 256, 256, 256 // 16 + 3, 16, 64)
     assert _gfx942_4warp_route(problem, _ARCH) is None
     assert _tiled_spec_from_problem(problem, _ARCH).num_warps > 1

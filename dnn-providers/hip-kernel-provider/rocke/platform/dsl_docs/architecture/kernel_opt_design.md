@@ -61,7 +61,8 @@ VGPRs + no swizzle bus traffic.
 - `_enable_mfma_32x32(problem)` (line ~515)
 - `_enable_transposed_qk_32x32(problem)` (line ~544): gates the 32×32 path on
   `dtype=bf16`, `head_size in {64, 128}`, `max_seqlen_q > 256 and num_seqs >= 2`,
-  `not (softcap > 0 or use_sinks)`, `not (sliding_window > 0 and not use_fp8)`,
+  `not softcap > 0`, `not use_sinks` (except the gfx950 multi-batch sink
+  cohort, `_gfx950_multibatch_sink_prefill`), `not (sliding_window > 0 and not use_fp8)`,
   `not (use_alibi or use_qq_bias)`, `not use_fp8`.
 - `_enable_register_pv(problem)` (find via grep)
 - `_select_2d_block_m_per_warp(problem)` (line ~617): empirically picks BMW=32

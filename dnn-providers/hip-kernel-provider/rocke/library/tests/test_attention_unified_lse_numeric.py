@@ -830,8 +830,9 @@ def test_tiled_2d_lse_one_query_head_per_kv_head(cdna3_or_4, dtype, q_lens, kv_l
 @pytest.mark.parametrize("window", [64, 4096])
 @pytest.mark.parametrize("backend", ["auto", "tiled"])
 def test_tiled_2d_lse_with_sliding_window(cdna3_or_4, backend, window, dtype):
-    """D128 sliding window: on gfx942 the LSE-off route is the 4-warp GQA body,
-    so this is where the LSE-on fallback to the default builder is exercised. Seq 0
+    """D128 sliding window: on gfx942 the LSE-off route for window 4096 is the
+    4-warp GQA body, so this is where the LSE-on fallback to the default builder
+    is exercised; window 64 takes the K-sliced ring body, which writes LSE. Seq 0
     (256 queries over 5000 keys) is cut by both windows; seq 1 (64/64) only by 64."""
     q_lens, kv_lens = [256, 64], [5000, 64]
     problem, data = _case2d(q_lens, kv_lens, dtype=dtype, sliding_window=window)
