@@ -10,6 +10,8 @@
 #include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_comp_v3.hpp"
 #include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_scheduler.hpp"
 #include "ck_tile/ops/gemm/kernel/gemm_kernel.hpp"
+#include "ck_tile/ops/gemm/kernel/gemm_tile_partitioner.hpp"
+#include "ck_tile/ops/epilogue/cshuffle_epilogue.hpp"
 #include "ck_tile/ops/epilogue/tdm_epilogue.hpp"
 #include "ck_tile/host.hpp"
 
@@ -155,21 +157,38 @@ struct GroupedGemmKernel
     static constexpr bool UsePersistentKernel = Base::PersistentKernel;
 
     /// @brief True for the gfx125 TDM pipelines (see UniversalGemmKernel::kIsTdmPipeline).
-    /// A misdetected non-TDM pipeline cannot silently take the TDM path: it would also need
-    /// a TdmEpilogue to pass the static_asserts below.
     static constexpr bool kIsTdmPipeline = Base::kIsTdmPipeline;
 
-    static_assert(!Base::kIsPlainGemmOnlyPipeline,
+    template <typename T>
+    using supports_grouped_gemm = decltype(T::kSupportsGroupedGemm);
+    template <typename T>
+    using supports_grouped_cshuffle = decltype(T::kSupportsGroupedCShuffle);
+
+    static constexpr bool kGroupedTdmStore = [] {
+        if constexpr(is_detected<supports_grouped_gemm, GemmPipeline>{})
+            return GemmPipeline::kSupportsGroupedGemm;
+        return !Base::kIsPlainGemmOnlyPipeline;
+    }();
+    static constexpr bool kGroupedCShuffle = [] {
+        if constexpr(is_detected<supports_grouped_cshuffle, GemmPipeline>{})
+            return GemmPipeline::kSupportsGroupedCShuffle &&
+                   is_specialization_of<EpiloguePipeline, CShuffleEpilogue>::value &&
+                   std::is_same_v<CLayout, tensor_layout::gemm::RowMajor>;
+        return false;
+    }();
+
+    static_assert(!Base::kIsPlainGemmOnlyPipeline ||
+                      (kIsTdmPipeline && (kGroupedTdmStore || kGroupedCShuffle)),
                   "Grouped GEMM does not support this pipeline (plain GEMM only)");
 
     static_assert(!kIsTdmPipeline || !UsePersistentKernel,
                   "TDM grouped GEMM: persistent/tile-loop not supported yet");
     static_assert(!kIsTdmPipeline || !Base::ClusterLaunch,
                   "TDM grouped GEMM: cluster launch unsupported (1-D group-offset grid)");
-    static_assert(!kIsTdmPipeline || NumDTensor_ == 0,
-                  "TDM grouped GEMM: TdmEpilogue supports no D tensors");
-    static_assert(!kIsTdmPipeline || is_tdm_epilogue_v<EpiloguePipeline>,
-                  "TDM grouped GEMM requires TdmEpilogue");
+    static_assert(!kIsTdmPipeline || NumDTensor_ == 0, "TDM grouped GEMM supports no D tensors");
+    static_assert(!kIsTdmPipeline || (kGroupedTdmStore && is_tdm_epilogue_v<EpiloguePipeline>) ||
+                      kGroupedCShuffle,
+                  "TDM grouped GEMM requires a supported TDM or row-major CShuffle epilogue");
     // TDM clips A/B/E against the tensor-view extents, so padded views would move the clip
     // bound past the real M/N/K and let tail tiles touch adjacent data.
     static_assert(!kIsTdmPipeline ||
@@ -246,6 +265,8 @@ struct GroupedGemmKernel
         index_t grid_size = 0;
         for(const auto& it_desc : gemm_descs)
         {
+            if(it_desc.M == 0 || it_desc.N == 0 || it_desc.K == 0)
+                continue;
             const auto local_grid_size = TilePartitioner::GridSize(it_desc.M, it_desc.N);
             grid_size += local_grid_size * it_desc.k_batch;
         }
@@ -314,6 +335,12 @@ struct GroupedGemmKernel
             for(const auto& karg : kargs)
             {
                 const auto& g = karg.group_karg;
+                if constexpr(kGroupedCShuffle)
+                {
+                    // An unpadded CShuffle store must never wrap into the next row.
+                    if(g.stride_E < g.N || !Base::IsCTensorSupported(g))
+                        return false;
+                }
                 if(!Base::IsTdmArgumentSupported(
                        "grouped GEMM", g.k_batch, g.K, g.as_ptr[0], g.bs_ptr[0], g.e_ptr))
                 {

@@ -3,7 +3,12 @@
 
 #include "test_gemm_streamk_types.hpp"
 
-template <typename Input, typename Pipeline, typename Reduction, typename Persistence>
+template <typename Input,
+          typename Pipeline,
+          typename Reduction,
+          typename Persistence,
+          typename BlockK = I64,
+          typename WarpK  = ck_tile::number<sizeof(Input) == 2 ? 32 : 64>>
 using Gfx1250StreamKParams = std::tuple<Row,
                                         Col,
                                         Row,
@@ -13,23 +18,24 @@ using Gfx1250StreamKParams = std::tuple<Row,
                                         std::conditional_t<std::is_same_v<Input, BF16>, BF16, F16>,
                                         I128,
                                         I128,
-                                        ck_tile::number<64>,
+                                        BlockK,
                                         I16,
                                         I16,
-                                        ck_tile::number<sizeof(Input) == 2 ? 32 : 64>,
+                                        WarpK,
                                         Persistence,
                                         Pipeline,
                                         Reduction>;
 
 #if GFX1250_STREAMK_SMOKE
 // The gfx1250 emulator runs one workgroup at a time, so a Linear or Tree tile owner would wait
-// forever for later workgroups. Cover both pipelines, persistence modes and input widths with
+// forever for later workgroups. Cover the pipelines, persistence modes and input widths with
 // atomic reduction instead.
 using Gfx1250StreamKTypes =
     ::testing::Types<Gfx1250StreamKParams<F16, CompV3, Atomic, NonPersistent>,
                      Gfx1250StreamKParams<F16, CompV4, Atomic, Persistent>,
                      Gfx1250StreamKParams<BF16, CompV4, Atomic, NonPersistent>,
-                     Gfx1250StreamKParams<F8, CompV3, Atomic, NonPersistent>>;
+                     Gfx1250StreamKParams<F8, CompV3, Atomic, NonPersistent>,
+                     Gfx1250StreamKParams<BF16, CompAsync, Atomic, NonPersistent>>;
 #else
 using Gfx1250StreamKTypes =
     ::testing::Types<Gfx1250StreamKParams<F16, CompV3, Atomic, NonPersistent>,
@@ -56,6 +62,15 @@ using Gfx1250StreamKTypes =
                      Gfx1250StreamKParams<F8, CompV4, Atomic, NonPersistent>,
                      Gfx1250StreamKParams<F8, CompV4, Linear, NonPersistent>,
                      Gfx1250StreamKParams<F8, CompV4, Tree, NonPersistent>,
+#if CK_TILE_USE_BUFFER_ADDRESSING_BUILTIN
+                     // gfx1250 global-to-LDS loads are unavailable in the legacy backend.
+                     Gfx1250StreamKParams<BF16, CompAsync, Atomic, NonPersistent>,
+                     Gfx1250StreamKParams<BF16, CompAsync, Linear, NonPersistent>,
+                     Gfx1250StreamKParams<BF16, CompAsync, Tree, NonPersistent>,
+                     Gfx1250StreamKParams<F8, CompAsync, Atomic, NonPersistent, I128, I128>,
+                     Gfx1250StreamKParams<F8, CompAsync, Linear, NonPersistent, I128, I128>,
+                     Gfx1250StreamKParams<F8, CompAsync, Tree, NonPersistent, I128, I128>,
+#endif
                      Gfx1250StreamKParams<BF8, CompV3, Atomic, NonPersistent>,
                      Gfx1250StreamKParams<BF8, CompV3, Linear, NonPersistent>,
                      Gfx1250StreamKParams<BF8, CompV3, Tree, NonPersistent>,
@@ -74,9 +89,9 @@ TYPED_TEST_SUITE(TestGfx1250StreamK, Gfx1250StreamKTypes);
 TYPED_TEST(TestGfx1250StreamK, SplitKTails)
 {
     // Eight workgroups contribute to one tile. Exercise per-workgroup K-loop counts
-    // 1, 2, 3, 4 and 5, including both tails of CompV4's double-buffered pipeline.
+    // 1 through 5, including the one-, two- and three-step async tails.
     for(int loops : {1, 2, 3, 4, 5})
-        this->Run(128, 128, 8 * 64 * loops, 0, 0, 0, 8, true);
+        this->Run(128, 128, 8 * TestFixture::K_Tile * loops, 0, 0, 0, 8, true);
 }
 
 TYPED_TEST(TestGfx1250StreamK, UnevenSplitsAndPadding)

@@ -37,9 +37,18 @@ from unified_gemm_codegen import (  # noqa: E402
     KernelConfig,
     TraitConfig,
     CKTileKernelGenerator,
+    KernelNaming,
+    UnifiedGemmCodegen,
 )
 
-from gemm_utils import _fnuz_decode_table  # noqa: E402
+from gemm_utils import (  # noqa: E402
+    _ctypes_source_name,
+    _fnuz_decode_table,
+    expand_sweep,
+    with_streamk_budgets,
+)
+
+GROUPED_CONFIGS = DISPATCHER_DIR.parent / "tile_engine/ops/gemm/grouped_gemm/configs"
 
 GROUPED_CTYPES_LIB = (
     DISPATCHER_DIR / "bindings" / "ctypes" / "grouped_gemm_ctypes_lib.cpp"
@@ -49,13 +58,24 @@ GROUPED_CTYPES_LIB = (
 def _grouped_config() -> KernelConfig:
     """A minimal valid grouped-GEMM kernel config (fp16/rcr, cshuffle)."""
     tile = TileConfig(
-        tile_m=128, tile_n=128, tile_k=32,
-        warp_m=2, warp_n=2, warp_k=1,
-        warp_tile_m=32, warp_tile_n=32, warp_tile_k=16,
+        tile_m=128,
+        tile_n=128,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        warp_k=1,
+        warp_tile_m=32,
+        warp_tile_n=32,
+        warp_tile_k=16,
     )
     trait = TraitConfig(
-        pipeline="compv3", epilogue="cshuffle", scheduler="intrawave",
-        pad_m=False, pad_n=False, pad_k=False, persistent=False,
+        pipeline="compv3",
+        epilogue="cshuffle",
+        scheduler="intrawave",
+        pad_m=False,
+        pad_n=False,
+        pad_k=False,
+        persistent=False,
     )
     return KernelConfig(tile=tile, trait=trait, variant=GemmVariant.GROUPED)
 
@@ -63,6 +83,95 @@ def _grouped_config() -> KernelConfig:
 class TestGroupedVariant(unittest.TestCase):
     def test_enum_value(self):
         self.assertEqual(GemmVariant.GROUPED.value, "grouped")
+
+    def test_gfx1250_sweeps(self):
+        families = {
+            "mem",
+            "compv3",
+            "compv4",
+            "comp_async",
+            "comp_tdm",
+            "comp_tdm_v2",
+            "comp_tdm_v3",
+            "comp_tdm_pc",
+            "comp_tdm_ra",
+        }
+        for dtype in ("bf16", "fp8"):
+            direct = expand_sweep(
+                GROUPED_CONFIGS / f"gfx1250_{dtype}.json",
+                "gfx1250",
+                dtype,
+                "rcr",
+                "grouped",
+            )
+            self.assertEqual({c.pipeline for c in direct}, families)
+            self.assertTrue(
+                any(c.pipeline == "comp_tdm_ra" and c.run_ahead == 2 for c in direct)
+            )
+            path = GROUPED_CONFIGS / f"gfx1250_streamk_{dtype}.json"
+            sk = expand_sweep(path, "gfx1250", dtype, "rcr", "grouped_stream_k")
+            # The fp8 sweep omits compv4. With 8-bit inputs, Stream-K compv4 can fault
+            # on gfx1250 at 256x256 tiles with 2x2x1 waves, and a sweep config cannot
+            # exclude a single combination.
+            sk_families = families - {"compv4"} if dtype == "fp8" else families
+            for strategy in ("atomic", "linear", "tree"):
+                self.assertEqual(
+                    {c.pipeline for c in sk if c.reduction_strategy == strategy},
+                    sk_families,
+                )
+            for c in direct + sk:
+                if c.pipeline == "comp_async":
+                    self.assertEqual(
+                        (c.epilogue, c.pad_m, c.pad_n, c.pad_k),
+                        ("cshuffle", True, True, True),
+                    )
+                    if dtype == "fp8":
+                        self.assertEqual(c.warp_tile_str, "16x16x128")
+            self.assertFalse(
+                any(
+                    c.persistent
+                    or (c.epilogue == "tdm" and c.reduction_strategy == "atomic")
+                    for c in sk
+                )
+            )
+            self.assertFalse(
+                expand_sweep(path, "gfx950", dtype, "rcr", "grouped_stream_k")
+            )
+
+    def test_grouped_streamk_roundtrip(self):
+        import json
+        import tempfile
+
+        cfgs = expand_sweep(
+            GROUPED_CONFIGS / "gfx1250_streamk_bf16.json",
+            "gfx1250",
+            "bf16",
+            "rcr",
+            "grouped_stream_k",
+        )
+        cfg = next(
+            c
+            for c in cfgs
+            if c.pipeline == "comp_tdm_ra"
+            and c.num_slots == 3
+            and c.epilogue == "tdm"
+            and c.reduction_strategy == "tree"
+        )
+        full, half = with_streamk_budgets([cfg], [100, 50])
+        self.assertEqual(full.kernel_config, half.kernel_config)
+        self.assertNotEqual(full.name, half.name)
+        self.assertEqual(_ctypes_source_name(cfg), "grouped_gemm_ctypes_lib.cpp")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            path.write_text(json.dumps(cfg.to_codegen_json()))
+            gen = UnifiedGemmCodegen(Path(td), "bf16", "rcr", "gfx1250", path)
+            (kernel,) = gen._get_configs_for_variant(GemmVariant.GROUPED_STREAM_K)
+            self.assertEqual(KernelNaming.generate(kernel, "bf16", "rcr"), cfg.name)
+            src = gen.ck_gen.generate(kernel)
+            self.assertIn("GroupedStreamKKernel<", src)
+            self.assertIn("StreamKReductionStrategy::Tree", src)
+            self.assertIn("CompTDMRunAheadPolicy<3, 2>", src)
+            self.assertIn("TdmEpilogue<EpilogueProblem>", src)
 
 
 class TestGroupedCodegen(unittest.TestCase):

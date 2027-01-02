@@ -8,6 +8,7 @@
 #include "ck_tile/core/arch/named_barrier.hpp"
 #include "ck_tile/ops/gemm/kernel/gemm_kernel.hpp"
 #include "ck_tile/ops/gemm/kernel/wavelet_utils.hpp"
+#include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_comp_async.hpp"
 #include "ck_tile/ops/common.hpp"
 #include "ck_tile/ops/common/utils.hpp"
 #include "ck_tile/host/concat.hpp"
@@ -184,6 +185,28 @@ struct StreamKKernel
         BlockGemmShape::kclusterM * BlockGemmShape::kclusterN * BlockGemmShape::kclusterK > 1;
     static_assert(!UniversalGemmKernel::kIsTdmPipeline || !kClusterLaunch,
                   "TDM Stream-K GEMM: cluster launch unsupported (per-workgroup K ranges)");
+
+    // The async copy and the CShuffle store must also handle a short final K segment.
+    static constexpr bool kIsCompAsyncPipeline =
+        is_specialization_of<GemmPipeline, GemmPipelineAgBgCrCompAsync>::value;
+#if defined(__gfx125__) && !CK_TILE_USE_BUFFER_ADDRESSING_BUILTIN
+    static_assert(!kIsCompAsyncPipeline,
+                  "Stream-K comp_async requires the built-in async global-to-LDS load");
+#endif
+    static_assert(
+        !kIsCompAsyncPipeline ||
+            (!kClusterLaunch && BlockGemmShape::BlockWarps::at(number<2>{}) == 1 &&
+             GemmPipeline::kPadM && GemmPipeline::kPadN && GemmPipeline::kPadK &&
+             std::is_same_v<ALayout, tensor_layout::gemm::RowMajor> &&
+             std::is_same_v<BLayout, tensor_layout::gemm::ColumnMajor> &&
+             std::is_same_v<CLayout, tensor_layout::gemm::RowMajor> &&
+             is_specialization_of<EpiloguePipeline, CShuffleEpilogue>::value),
+        "Stream-K comp_async requires fully padded RCR, CShuffle, one K wave and no cluster");
+    static_assert(!kIsCompAsyncPipeline || (sizeof(ADataType) != 1 && sizeof(BDataType) != 1) ||
+                      (BlockGemmShape::WarpTile::at(number<0>{}) == 16 &&
+                       BlockGemmShape::WarpTile::at(number<1>{}) == 16 &&
+                       BlockGemmShape::WarpTile::at(number<2>{}) == 128),
+                  "Stream-K comp_async with 8-bit inputs requires a 16x16x128 warp tile");
 
     /**
      *@brief True for comp_tdm, comp_tdm_v2, comp_tdm_v3 and comp_tdm_ra: the TDM pipelines other
@@ -390,6 +413,12 @@ struct StreamKKernel
 
     CK_TILE_HOST static bool IsSupportedArgument(const StreamKKernelArgs& kargs)
     {
+        return IsSupportedArgumentImpl<true>(kargs);
+    }
+
+    template <bool CheckSpinResidency>
+    CK_TILE_HOST static bool IsSupportedArgumentImpl(const StreamKKernelArgs& kargs)
+    {
         const auto reject = [](const char* reason) {
             if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
             {
@@ -397,6 +426,11 @@ struct StreamKKernel
             }
             return false;
         };
+        if constexpr(kIsCompAsyncPipeline)
+        {
+            if(!is_gfx125_supported())
+                return reject("comp_async requires a gfx125 device");
+        }
         if(kargs.M < 1 || kargs.N < 1 || kargs.K < 1)
         {
             return reject("M, N, and K must be at least 1");
@@ -492,7 +526,7 @@ struct StreamKKernel
         // Stream-K workgroups on the last XCCs), so it does not by itself make them all
         // co-resident. hipOccupancy* ignores the named-barrier pool, so the caller's
         // max_active_wgs is checked against the capped Occupancy().
-        if constexpr(!std::is_void_v<barrier_pipeline> &&
+        if constexpr(CheckSpinResidency && !std::is_void_v<barrier_pipeline> &&
                      TilePartitioner::ReductionStrategy != StreamKReductionStrategy::Atomic)
         {
             if(kargs.tile_partitioner.get_sk_ctas() > NumCU() * Occupancy())
@@ -581,6 +615,18 @@ struct StreamKKernel
                                     void* smem_ptr_0,
                                     const BarrierToken barriers) const
     {
+        StreamKGemmImpl(kargs, cta_idx, smem_ptr_0, barriers, nullptr);
+    }
+
+    // A grouped launch cannot spin on another CTA being resident. It supplies a writer
+    // for split tiles only; the second kernel reduces them after all writers have finished.
+    template <typename PartialWriter>
+    CK_TILE_DEVICE void StreamKGemmImpl(StreamKKernelArgs& kargs,
+                                        index_t cta_idx,
+                                        void* smem_ptr_0,
+                                        const BarrierToken barriers,
+                                        PartialWriter write_partial) const
+    {
         const StreamKOps sk_ops{};
         index_t iter_start, iter_end;
         kargs.tile_partitioner.get_iter_boundaries(iter_start, iter_end, cta_idx);
@@ -647,6 +693,19 @@ struct StreamKKernel
                 {
                     RunTileEpilogue<TilePartitioner::MemoryOperation>(
                         c_ptr, kargs, i_m, i_n, c_block_tile, ds_block_window, smem_ptr_0);
+                }
+            }
+            else if constexpr(!std::is_same_v<PartialWriter, std::nullptr_t>)
+            {
+                if(num_loop_sk == kargs.tile_partitioner.get_iters_per_tile())
+                {
+                    RunTileEpilogue<memory_operation_enum::set>(
+                        c_ptr, kargs, i_m, i_n, c_block_tile, ds_block_window, smem_ptr_0);
+                }
+                else if(IsMathWave<GemmPipeline>())
+                {
+                    write_partial(
+                        kargs.workspace_ptr, cta_idx, local_iter_start == 0, c_block_tile);
                 }
             }
             else if constexpr(TilePartitioner::ReductionStrategy ==

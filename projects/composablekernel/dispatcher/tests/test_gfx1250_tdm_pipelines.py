@@ -95,7 +95,9 @@ class TestArchFilter(unittest.TestCase):
 
     def test_tdm_valid_on_gfx1250(self):
         for pipe in TDM_PIPELINES:
-            self.assertTrue(self._valid("gfx1250", pipeline=pipe, epilogue=epi_of(pipe)))
+            self.assertTrue(
+                self._valid("gfx1250", pipeline=pipe, epilogue=epi_of(pipe))
+            )
 
     def test_tdm_rejected_off_gfx1250(self):
         for arch in ("gfx942", "gfx950", "gfx90a"):
@@ -537,6 +539,21 @@ class TestArchFilterGfx1250Rejects(unittest.TestCase):
         tile = dict(tile_m=512, tile_n=512, tile_k=64)
         self.assertFalse(self._valid(pipeline="comp_tdm", epilogue="tdm", **tile))
         self.assertTrue(self._valid(pipeline="compv3", **tile))
+
+    def test_streamk_async_lds_includes_descriptor_padding(self):
+        # 256x64x256 would fit the per-buffer limit exactly without row padding.
+        for op in (OperatorType.GEMM_STREAMK, OperatorType.GEMM_GROUPED_STREAMK):
+            tile = dict(
+                operator=op,
+                tile_n=64,
+                tile_k=256,
+                layout="rcr",
+                pipeline="comp_async",
+                epilogue="cshuffle",
+                **self.PADS_TTT,
+            )
+            self.assertTrue(self._valid(tile_m=128, **tile), op)
+            self.assertFalse(self._valid(tile_m=256, **tile), op)
 
     def test_tdm_lds_padding_64x256x256_rejected_by_both_gates(self):
         # fp16 64x256x256: A = 32768B + 1008B pad, B = 131072B + 4080B pad,
@@ -986,20 +1003,22 @@ class TestUnifiedCodegenGolden(unittest.TestCase):
         self.assertTrue(names)
         self.assertFalse(any("comp_async" in n or "comp_tdm" in n for n in names))
 
-    def test_grouped_no_gfx1250_pipelines(self):
+    def test_grouped_gfx1250_pipelines(self):
         _, names = self._gen("gfx1250", "grouped")
-        self.assertTrue(names)
-        self.assertFalse(any("comp_async" in n or "comp_tdm" in n for n in names))
+        self.assertTrue(any("_comp_tdm_tdm_intrawave_" in n for n in names))
+        self.assertTrue(any("_comp_async_cshuffle_intrawave_" in n for n in names))
+        self.assertFalse(any("_tdmstaged_" in n for n in names))
 
     def test_stream_k_gfx1250_pipelines(self):
         # Without a streamk_config only atomic reduction is built, which needs the
-        # cshuffle epilogue. Of the gfx1250-only pipelines, only those in
-        # STREAMK_GFX1250_PIPELINES (comp_tdm, comp_tdm_v2 and comp_tdm_pc) are built;
-        # test_streamk_tdm_gfx1250.py covers the comp_tdm/comp_tdm_v2 rules and
-        # TestStreamKCodegen the comp_tdm_pc ones.
+        # cshuffle epilogue. Async must be fully padded; TDM must be unpadded.
         _, names = self._gen("gfx1250", "stream_k")
         self.assertTrue(names)
-        self.assertFalse(any("comp_async" in n for n in names))
+        async_names = [n for n in names if "_comp_async_" in n]
+        self.assertTrue(async_names)
+        for n in async_names:
+            self.assertIn("_cshuffle_intrawave_True_True_True_", n)
+            self.assertTrue(n.endswith("_streamk.hpp"), n)
         for pipe in ("comp_tdm", "comp_tdm_v2", "comp_tdm_pc", "comp_tdm_ra"):
             built = any(f"_{pipe}_cshuffle_" in n for n in names)
             self.assertEqual(built, pipe in STREAMK_GFX1250_PIPELINES, pipe)
@@ -1394,7 +1413,9 @@ class TestCompTdmRaRing(unittest.TestCase):
         self.assertFalse(ok(ring=(3, 3)))
         self.assertFalse(ok("cshuffle"))
         self.assertFalse(ok(waves=(1, 2, 2)))
-        for variant in ("batched", "stream_k", "multi_d", "grouped", "multi_abd"):
+        self.assertTrue(ok(variant="grouped", ring=(3, 2)))
+        self.assertTrue(ok("cshuffle", variant="grouped"))
+        for variant in ("batched", "stream_k", "multi_d", "multi_abd"):
             self.assertFalse(ok(variant=variant), variant)
 
     def test_lds_budget_follows_slots(self):
@@ -1578,9 +1599,10 @@ class TestCtypesValidateCompTdmRa(unittest.TestCase):
                     pipeline=pipeline,
                 )
 
-    def test_non_plain_variants_rejected(self):
+    def test_only_plain_and_grouped_variants_accepted(self):
         self.assertRejected(COMP_TDM_RA_BATCHED_REJECT_REASON, variant="batched")
-        for variant in ("grouped", "multi_d", "multi_abd", "stream_k"):
+        self.assertTrue(self._validate(variant="grouped").is_valid)
+        for variant in ("multi_d", "multi_abd", "stream_k"):
             self.assertRejected(
                 f"pipeline=comp_tdm_ra is not supported for {variant}", variant=variant
             )
@@ -1737,11 +1759,26 @@ class TestStreamKTraitRejectReason(unittest.TestCase):
             )
             self.assertTrue(streamk_trait_reject_reason("compv3", "default", strategy))
 
-    def test_comp_async_not_supported(self):
-        self.assertIn(
-            "not supported for stream_k",
-            streamk_trait_reject_reason("comp_async", "cshuffle", "linear"),
-        )
+    def test_comp_async_needs_padded_cshuffle(self):
+        for grouped, strategy in itertools.product(
+            (False, True), ("atomic", "linear", "tree")
+        ):
+            with self.subTest(grouped=grouped, strategy=strategy):
+
+                def reason(epi, pads):
+                    return streamk_trait_reject_reason(
+                        "comp_async", epi, strategy, pads=pads, grouped=grouped
+                    )
+
+                self.assertEqual(reason("cshuffle", (True,) * 3), "")
+                self.assertIn("cshuffle", reason("tdm", (True,) * 3))
+                self.assertIn("cshuffle", reason("default", (True,) * 3))
+                for pads in itertools.product((True, False), repeat=3):
+                    if not all(pads):
+                        self.assertEqual(
+                            reason("cshuffle", pads),
+                            GFX1250_COMP_ASYNC_PAD_REJECT_REASON,
+                        )
 
     def test_tdm_pads_and_unknown_strategy(self):
         self.assertEqual(
@@ -1783,7 +1820,9 @@ class TestStreamKTraitRejectReason(unittest.TestCase):
         for epilogue in ("cshuffle", "tdm"):
             for persistent in (False, True):
                 self.assertEqual(reason("comp_tdm_pc", epilogue, persistent), "")
-        self.assertIn("not supported for stream_k", reason("comp_async", "cshuffle"))
+        self.assertEqual(
+            reason("comp_async", "cshuffle"), GFX1250_COMP_ASYNC_PAD_REJECT_REASON
+        )
 
 
 class TestCompTdmV3(unittest.TestCase):
@@ -1816,17 +1855,34 @@ class TestCompTdmV3(unittest.TestCase):
     }
 
     @staticmethod
-    def _gate(epi="cshuffle", waves=(2, 2, 1), dtype="bf16", layout="rcr",
-              variant="standard", persist=False, pads=(False, False, False),
-              arch="gfx1250"):
+    def _gate(
+        epi="cshuffle",
+        waves=(2, 2, 1),
+        dtype="bf16",
+        layout="rcr",
+        variant="standard",
+        persist=False,
+        pads=(False, False, False),
+        arch="gfx1250",
+    ):
         return gfx1250_pipeline_reject_reason(
-            arch, "comp_tdm_v3", epi, "intrawave",
-            num_waves=waves[0] * waves[1] * waves[2], warp_tile_k=32,
-            dtype_a=dtype, dtype_b=dtype, layout=layout,
+            arch,
+            "comp_tdm_v3",
+            epi,
+            "intrawave",
+            num_waves=waves[0] * waves[1] * waves[2],
+            warp_tile_k=32,
+            dtype_a=dtype,
+            dtype_b=dtype,
+            layout=layout,
             variant_supported=variant in ("standard", "batched", "stream_k"),
-            variant_name=variant, persistent=persist, pads=pads,
-            batched=variant == "batched", warp_k=waves[2],
-            streamk=variant == "stream_k", waves=waves,
+            variant_name=variant,
+            persistent=persist,
+            pads=pads,
+            batched=variant == "batched",
+            warp_k=waves[2],
+            streamk=variant == "stream_k",
+            waves=waves,
         )
 
     def test_gate(self):
@@ -1843,8 +1899,16 @@ class TestCompTdmV3(unittest.TestCase):
         for waves in ((4, 2, 1), (2, 4, 1), (4, 1, 1), (1, 2, 2)):
             self.assertIn("wave maps", self._gate(waves=waves))
         # K sub-tiles are whole warp-tile K steps: tile_k / warp_tile_k is a power of two.
-        for tile_k, ok in ((64, True), (128, True), (256, True), (192, False), (96, False)):
-            reason = cc.comp_tdm_v3_reject_reason("bf16", "bf16", tile_k=tile_k, warp_tile_k=32)
+        for tile_k, ok in (
+            (64, True),
+            (128, True),
+            (256, True),
+            (192, False),
+            (96, False),
+        ):
+            reason = cc.comp_tdm_v3_reject_reason(
+                "bf16", "bf16", tile_k=tile_k, warp_tile_k=32
+            )
             self.assertEqual(reason == "", ok, (tile_k, reason))
         self.assertIn(
             "power of two",
@@ -1867,13 +1931,19 @@ class TestCompTdmV3(unittest.TestCase):
     def test_wave_maps(self):
         shared = [[2, 2, 1], [4, 2, 1]]
         for arch in ("gfx1250", "gfx1250:xnack-"):
-            self.assertIn([4, 4, 1], cc.pipeline_warp_combos("comp_tdm_v3", arch, shared))
+            self.assertIn(
+                [4, 4, 1], cc.pipeline_warp_combos("comp_tdm_v3", arch, shared)
+            )
         for pipe, arch in (("comp_tdm", "gfx1250"), ("comp_tdm_v3", "gfx950")):
             self.assertEqual(cc.pipeline_warp_combos(pipe, arch, shared), shared)
         tile = dict(TDM_TILE, tile_m=256, tile_n=256, warp_m=4, warp_n=4)
         filt = ArchFilter("gfx1250")
-        self.assertTrue(filt.is_kernel_valid(pipeline="comp_tdm_v3", epilogue="cshuffle", **tile))
-        self.assertFalse(filt.is_kernel_valid(pipeline="comp_tdm", epilogue="tdm", **tile))
+        self.assertTrue(
+            filt.is_kernel_valid(pipeline="comp_tdm_v3", epilogue="cshuffle", **tile)
+        )
+        self.assertFalse(
+            filt.is_kernel_valid(pipeline="comp_tdm", epilogue="tdm", **tile)
+        )
         if te is not None:
             self.assertEqual(
                 te.PIPELINE_EXTRA_WARP_COMBINATIONS, cc.PIPELINE_EXTRA_WARP_COMBINATIONS
@@ -1937,7 +2007,9 @@ class TestCompTdmV3(unittest.TestCase):
     def test_maps_lds_and_flags(self):
         m = CommonTypeMappings
         self.assertEqual(m.PIPELINE_TO_CK["comp_tdm_v3"], "GemmPipelineAgBgCrCompTDMV3")
-        self.assertEqual(m.PIPELINE_TO_BASE["comp_tdm_v3"], "BaseGemmPipelineAgBgCrCompTDM")
+        self.assertEqual(
+            m.PIPELINE_TO_BASE["comp_tdm_v3"], "BaseGemmPipelineAgBgCrCompTDM"
+        )
         self.assertEqual(m.PIPELINE_TO_DISPATCHER["comp_tdm_v3"], "Pipeline::CompTDMV3")
         self.assertEqual(get_lds_limit("gfx1250", "comp_tdm_v3"), 163840)
         self.assertEqual(
@@ -1961,7 +2033,7 @@ class TestCompTdmV3(unittest.TestCase):
             self.assertIn("GemmTile1DPartitioner<TileShape>", text)
             self.assertIn("CShuffleEpilogue<", text)
             self.assertIn("static constexpr bool DoubleSmemBuffer = true;", text)
-            wrapper = (out / "dispatcher_wrappers" / f"dispatcher_wrapper_{names[0]}")
+            wrapper = out / "dispatcher_wrappers" / f"dispatcher_wrapper_{names[0]}"
             self.assertIn("Pipeline::CompTDMV3", wrapper.read_text())
             out = Path(td) / "sk"
             names = _run_codegen(out, "gfx1250", "stream_k", cfg)
@@ -1969,14 +2041,22 @@ class TestCompTdmV3(unittest.TestCase):
             # linear/tree).
             self.assertEqual(len(names), 20, names)
             for persistent in ("True", "False"):
-                self.assertTrue(any(f"_False_{persistent}_256x256x64_4x4x1_" in n for n in names))
+                self.assertTrue(
+                    any(f"_False_{persistent}_256x256x64_4x4x1_" in n for n in names)
+                )
             text = (out / names[0]).read_text()
-            self.assertIn("ck_tile::StreamKKernel<SkStreamKTilePartitioner, SkGemmPipeline", text)
+            self.assertIn(
+                "ck_tile::StreamKKernel<SkStreamKTilePartitioner, SkGemmPipeline", text
+            )
             self.assertIn("GemmPipelineAgBgCrCompTDMV3<SkUniversalGemmProblem>", text)
             self.assertIn("MakeKargs(args, budget_pct)", text)
             self.assertIn("budget_pct < 1 || budget_pct > 100", text)
-            self.assertIn("SkKernelArgs(args, budget_wgs, kargs.num_xccs, num_cu)", text)
-            self.assertIn("else if (StreamKGemmKernel::GetWorkSpaceSize(kargs) > 0)", text)
+            self.assertIn(
+                "SkKernelArgs(args, budget_wgs, kargs.num_xccs, num_cu)", text
+            )
+            self.assertIn(
+                "else if (StreamKGemmKernel::GetWorkSpaceSize(kargs) > 0)", text
+            )
             self.assertIn("else if (flags_bytes > 0)", text)
 
 
@@ -2015,7 +2095,9 @@ class TestGemmUtilsSweepGate(unittest.TestCase):
         self.assertFalse(self._ok("comp_tdm", "cshuffle"))
         self.assertFalse(self._ok("comp_tdm", "tdm", persist=True))
         self.assertFalse(self._ok("comp_tdm", "tdm", sched="interwave"))
-        for variant in ("multi_d", "grouped", "multi_abd"):
+        self.assertTrue(self._ok("comp_tdm", "tdm", variant="grouped"))
+        self.assertFalse(self._ok("comp_tdm", "tdm", variant="grouped", persist=True))
+        for variant in ("multi_d", "multi_abd"):
             self.assertFalse(self._ok("comp_tdm", "tdm", variant=variant), variant)
         # Stream-K takes comp_tdm_pc with either epilogue, persistent or not; the
         # epilogue is checked per reduction strategy by streamk_trait_reject_reason.
@@ -2057,7 +2139,17 @@ class TestGemmUtilsSweepGate(unittest.TestCase):
         self.assertTrue(self._async(persist=True))
         self.assertTrue(self._async(variant="batched"))
         self.assertFalse(self._async(arch="gfx942"))
-        for variant in ("multi_d", "grouped", "multi_abd", "stream_k"):
+        self.assertTrue(self._async(variant="grouped"))
+        self.assertFalse(self._async(variant="grouped", persist=True))
+        for variant in ("stream_k", "grouped_stream_k"):
+            self.assertTrue(self._async(variant=variant, layout="rcr"))
+            self.assertFalse(self._async(variant=variant, layout="rrr"))
+            self.assertFalse(self._async(variant=variant, layout="rcc"))
+            self.assertFalse(self._async(variant=variant, waves=(1, 2, 2)))
+            self.assertFalse(self._async(variant=variant, arch="gfx950"))
+            self.assertFalse(self._async(variant=variant, dtype="fp8", warp_tile_k=64))
+            self.assertFalse(self._async(variant=variant, dtype="int8", warp_tile_k=64))
+        for variant in ("multi_d", "multi_abd"):
             self.assertFalse(self._async(variant=variant), variant)
         self.assertFalse(self._async(sched="interwave"))
         self.assertFalse(self._async("tdm"))
@@ -2284,7 +2376,8 @@ class TestTdmStagedEpilogue(unittest.TestCase):
         for pipe in self.TDM_EPILOGUE_PIPELINES:
             self.assertTrue(self._valid(pipeline=pipe, epilogue="tdmstaged"), pipe)
         self.assertEqual(
-            self._reason("comp_tdm_v3"), "pipeline=comp_tdm_v3 requires epilogue=cshuffle"
+            self._reason("comp_tdm_v3"),
+            "pipeline=comp_tdm_v3 requires epilogue=cshuffle",
         )
 
     def test_column_major_c_rejected(self):
@@ -2359,6 +2452,9 @@ class TestTdmStagedEpilogue(unittest.TestCase):
         for pipe, extra in itertools.product(
             TDM_PIPELINES + ("comp_async", "compv3"), variations
         ):
+            if extra.get("variant") == "grouped":
+                self.assertFalse(ok(pipe, "tdmstaged", layout="rcr", **extra))
+                continue
             self.assertEqual(
                 ok(pipe, "tdmstaged", layout="rcr", **extra),
                 ok(pipe, "tdm", layout="rcr", **extra),

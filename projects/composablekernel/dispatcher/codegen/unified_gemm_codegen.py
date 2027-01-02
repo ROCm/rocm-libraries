@@ -113,6 +113,7 @@ class GemmVariant(Enum):
     BATCHED = "batched"
     MULTI_ABD = "multi_abd"
     GROUPED = "grouped"
+    GROUPED_STREAM_K = "grouped_stream_k"
     # Stream-K. COVERAGE LIMITATION: the dispatcher does NOT yet emit the full
     # Old-TE Stream-K tile surface. The kernels generated here are driven by the
     # tile list passed to this codegen, which is narrower than tile_engine's:
@@ -276,7 +277,7 @@ class KernelConfig:
             parts.append(f"dly_{self.d_layout}")
         # Stream-K variant: reduction strategy distinguishes otherwise-identical
         # kernels (each strategy is a separate compiled binary).
-        if self.variant == GemmVariant.STREAM_K:
+        if self.variant in (GemmVariant.STREAM_K, GemmVariant.GROUPED_STREAM_K):
             parts.append(f"redux_{self.reduction_strategy}")
 
         # Occupancy parameters (only if non-default)
@@ -353,8 +354,12 @@ class KernelNaming:
             )
         elif config.variant == GemmVariant.GROUPED:
             name += "_grouped"
-        elif config.variant == GemmVariant.STREAM_K:
-            name += "_streamk"
+        elif config.variant in (GemmVariant.STREAM_K, GemmVariant.GROUPED_STREAM_K):
+            name += (
+                "_grouped_streamk"
+                if config.variant == GemmVariant.GROUPED_STREAM_K
+                else "_streamk"
+            )
             # Atomic keeps the bare "_streamk" suffix for name parity with the
             # original single-strategy bridge; linear/tree are disambiguated.
             if config.reduction_strategy != "atomic":
@@ -424,7 +429,7 @@ class CKTileKernelGenerator:
 #include "ck_tile/ops/gemm/kernel/gemm_multi_abd_kernel.hpp"
 """
 
-        if config.variant == GemmVariant.GROUPED:
+        if config.variant in (GemmVariant.GROUPED, GemmVariant.GROUPED_STREAM_K):
             includes += """
 #include <vector>
 #include <hip/hip_runtime.h>
@@ -735,7 +740,8 @@ using CLayout = {ns_name}::CLayout;
 #define GEMM_KEY_DOUBLE_BUFFER {int(tr.pipeline in DOUBLE_SMEM_BUFFER_PIPELINES)}
 #define GEMM_KEY_PRESHUFFLE {int(config.preshuffle)}
 #define GEMM_KEY_TRANSPOSE_C 0
-#define GEMM_KEY_GROUPED 0
+#define GEMM_KEY_GROUPED {int(config.variant in (GemmVariant.GROUPED, GemmVariant.GROUPED_STREAM_K))}
+#define GEMM_KEY_GROUPED_STREAMK {int(config.variant == GemmVariant.GROUPED_STREAM_K)}
 #define GEMM_KEY_BATCHED {int(config.variant == GemmVariant.BATCHED)}
 #define GEMM_KEY_SPLIT_K 1
 #define GEMM_KEY_VECTOR_SIZE_A {tr.vector_size_a}
@@ -813,7 +819,7 @@ using CLayout = {ns_name}::CLayout;
             return self._launch_function_multi_d(config)
         if config.variant == GemmVariant.BATCHED:
             return self._launch_function_batched(config)
-        if config.variant == GemmVariant.GROUPED:
+        if config.variant in (GemmVariant.GROUPED, GemmVariant.GROUPED_STREAM_K):
             return self._launch_function_grouped(config)
         if config.variant == GemmVariant.STREAM_K:
             return self._launch_function_streamk(config)
@@ -965,17 +971,17 @@ using CLayout = {ns_name}::CLayout;
         workspace, and the device pointer + group count are passed to the kernel.
         """
         persistent = config.trait.persistent
+        grouped_sk = config.variant == GemmVariant.GROUPED_STREAM_K
+        budget = ", int budget_pct = 100" if grouped_sk else ""
         grid_expr = (
             "GemmKernel::MaxOccupancyGridSize(stream)"
             if persistent
             else "dim3(kargs.empty() ? 0 : kargs.back().block_end, 1, 1)"
         )
-        return f"""
+        prologue = f"""
     static float launch(const std::vector<ck_tile::GroupedGemmHostArgs<>>& gemm_descs,
-                        const stream_config& stream) {{
+                        const stream_config& stream{budget}) {{
         if(gemm_descs.empty()) return 0.0f;
-
-        float ave_time{{0}};
 
         constexpr auto scheduler = {self.tm.SCHEDULER_TO_CK[config.trait.scheduler]};
 
@@ -989,10 +995,28 @@ using CLayout = {ns_name}::CLayout;
 
         using GemmPipeline = {self._pipeline_type(config, "UniversalGemmProblem")};
         {self._epilogue_code(config)}
+"""
+        if grouped_sk:
+            strategy = {"atomic": "Atomic", "linear": "Linear", "tree": "Tree"}[
+                config.reduction_strategy
+            ]
+            return (
+                prologue
+                + f"""
+        using Partitioner = ck_tile::StreamKTilePartitioner<
+            TileShape, ck_tile::StreamKReductionStrategy::{strategy}, UsePersistentKernel>;
+        using Kernel = ck_tile::GroupedStreamKKernel<Partitioner, GemmPipeline, GemmEpilogue>;
+        return Kernel::Launch(gemm_descs, stream, budget_pct);
+    }}"""
+            )
 
+        return (
+            prologue
+            + f"""
         using GemmKernel = ck_tile::GroupedGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>;
 
         auto kargs = GemmKernel::MakeKargs(gemm_descs);
+        if(kargs.empty()) return 0.0f;
         if(!GemmKernel::IsSupportedArgument(kargs)) {{
             throw std::runtime_error("Arguments not supported for grouped gemm kernel");
         }}
@@ -1010,13 +1034,12 @@ using CLayout = {ns_name}::CLayout;
         const dim3 blocks = GemmKernel::BlockSize();
 
         constexpr int kBlockPerCu = {config.k_block_per_cu};
-        ave_time = launch_kernel(stream,
+        return launch_kernel(stream,
             make_kernel<kBlockPerCu>(GemmKernel{{}}, grids, blocks, 0,
                 cast_pointer_to_constant_address_space(workspace_dev.GetDeviceBuffer()),
                 kargs.size()));
-
-        return ave_time;
     }}"""
+        )
 
     @staticmethod
     def _requires_full_nk_tiles(config: KernelConfig) -> bool:
@@ -1500,9 +1523,9 @@ using CLayout = {ns_name}::CLayout;
         "tdm" emits TdmEpilogue; "tdmstaged" emits
         TdmEpilogueStagedForPipeline<EpilogueProblem, 1, GemmPipeline>, so every
         launcher must define GemmPipeline before the epilogue. Only the plain,
-        preshuffle and batched GEMM variants can host both; Stream-K hosts tdm only
-        (its launcher names the pipeline SkGemmPipeline, and it pairs tdm with
-        linear/tree reduction only, see streamk_trait_reject_reason). The TDM
+        preshuffle and batched GEMM variants can host both; grouped and Stream-K
+        host tdm only (for Stream-K, only with linear/tree reduction, see
+        streamk_trait_reject_reason). The TDM
         epilogues have no D tensors and ignore the split-K memory operation.
         """
         epilogue = config.trait.epilogue
@@ -1514,8 +1537,14 @@ using CLayout = {ns_name}::CLayout;
         staged_reason = tdm_staged_layout_reject_reason(epilogue, self.layout)
         if staged_reason:
             raise ValueError(staged_reason)
-        if epilogue == TDM_STAGED_EPILOGUE and config.variant == GemmVariant.STREAM_K:
-            raise ValueError(f"epilogue={epilogue} is not supported for stream_k")
+        if epilogue == TDM_STAGED_EPILOGUE and config.variant in (
+            GemmVariant.STREAM_K,
+            GemmVariant.GROUPED,
+            GemmVariant.GROUPED_STREAM_K,
+        ):
+            raise ValueError(
+                f"epilogue={epilogue} is not supported for {config.variant.value}"
+            )
         if config.variant == GemmVariant.BATCHED:
             transpose_c = "UniversalGemmProblem::TransposeC"
             num_wave_groups = "1"
@@ -1523,6 +1552,8 @@ using CLayout = {ns_name}::CLayout;
             GemmVariant.STANDARD,
             GemmVariant.PRESHUFFLE,
             GemmVariant.STREAM_K,
+            GemmVariant.GROUPED,
+            GemmVariant.GROUPED_STREAM_K,
         ):
             transpose_c = "TransposeC"
             num_wave_groups = "NumWaveGroups"
@@ -1848,6 +1879,7 @@ class UnifiedGemmCodegen:
                     results["failed"].append(str(e))
                     log.error(f"Failed: {e}")
 
+        results["wrappers"] = [w for w in results["wrappers"] if w is not None]
         if results["wrappers"]:
             self._generate_registration_header(results["wrappers"])
 
@@ -1969,7 +2001,11 @@ class UnifiedGemmCodegen:
                 ):
                     continue
 
-            if variant in (GemmVariant.STANDARD, GemmVariant.BATCHED):
+            if variant in (
+                GemmVariant.STANDARD,
+                GemmVariant.BATCHED,
+                GemmVariant.GROUPED,
+            ):
                 # CShuffle-store correctness gate: skip non-pow2 repeat tiles
                 # only for the cshuffle epilogue (see _cshuffle_repeat_ok). The
                 # "default" epilogue is correct with non-pow2 repeats, so it is
@@ -1979,7 +2015,13 @@ class UnifiedGemmCodegen:
                     continue
                 configs.append(KernelConfig(tile=tile, trait=trait, variant=variant))
 
-            elif variant == GemmVariant.STREAM_K:
+            elif variant in (GemmVariant.STREAM_K, GemmVariant.GROUPED_STREAM_K):
+                if (
+                    variant == GemmVariant.GROUPED_STREAM_K
+                    and trait.epilogue == "cshuffle"
+                    and not self._cshuffle_repeat_ok(tile)
+                ):
+                    continue
                 # Stream-K reuses the standard trait space. Each reduction strategy
                 # (atomic/linear/tree) is a distinct compiled kernel, so we expand one
                 # config per requested strategy the trait supports (the epilogue
@@ -1993,6 +2035,7 @@ class UnifiedGemmCodegen:
                         trait.epilogue,
                         reduction_strategy,
                         pads=(bool(trait.pad_m), bool(trait.pad_n), bool(trait.pad_k)),
+                        grouped=variant == GemmVariant.GROUPED_STREAM_K,
                     )
                     if reason:
                         log.debug(f"Rejected stream_k {trait.pipeline}: {reason}")
@@ -2104,11 +2147,6 @@ class UnifiedGemmCodegen:
                         d_layout=self.d_layout,
                     )
                 )
-
-            elif variant == GemmVariant.GROUPED:
-                # Grouped GEMM uses the same tile/trait configs as STANDARD —
-                # the only difference is the kernel type (GroupedGemmKernel vs GemmKernel)
-                configs.append(KernelConfig(tile=tile, trait=trait, variant=variant))
 
         for reason, count in sorted(vector_rejects.items()):
             log.info(f"Rejected {count} {variant.value} config(s): {reason}")
@@ -2244,6 +2282,8 @@ class UnifiedGemmCodegen:
                 GemmVariant.BATCHED,
                 GemmVariant.PRESHUFFLE,
                 GemmVariant.STREAM_K,
+                GemmVariant.GROUPED,
+                GemmVariant.GROUPED_STREAM_K,
             ),
             variant_name=variant.value,
             persistent=bool(trait.persistent),
@@ -2251,7 +2291,8 @@ class UnifiedGemmCodegen:
             batched=variant == GemmVariant.BATCHED,
             tile_mn=(tile.tile_m, tile.tile_n),
             warp_k=tile.warp_k,
-            streamk=variant == GemmVariant.STREAM_K,
+            streamk=variant in (GemmVariant.STREAM_K, GemmVariant.GROUPED_STREAM_K),
+            grouped=variant in (GemmVariant.GROUPED, GemmVariant.GROUPED_STREAM_K),
             waves=(tile.warp_m, tile.warp_n, tile.warp_k),
             tile_k=tile.tile_k,
             ring=(trait.num_slots, trait.ring_param),
@@ -2301,7 +2342,9 @@ class UnifiedGemmCodegen:
             scheduler = "intrawave"  # Default
         if epilogue is None:
             epilogue = (
-                tdm_pipeline_epilogue(pipeline) if pipeline in TDM_PIPELINES else "cshuffle"
+                tdm_pipeline_epilogue(pipeline)
+                if pipeline in TDM_PIPELINES
+                else "cshuffle"
             )
 
         if OperatorType is not None and variant is not None:
@@ -2314,6 +2357,7 @@ class UnifiedGemmCodegen:
                 # against the GEMM_MULTI_D operator rules.
                 GemmVariant.MULTI_ABD: OperatorType.GEMM_MULTI_D,
                 GemmVariant.GROUPED: OperatorType.GEMM_GROUPED,
+                GemmVariant.GROUPED_STREAM_K: OperatorType.GEMM_GROUPED_STREAMK,
                 GemmVariant.STREAM_K: OperatorType.GEMM_STREAMK,
             }
             operator = variant_to_operator.get(variant, OperatorType.GEMM)
@@ -2405,7 +2449,7 @@ class UnifiedGemmCodegen:
 
         return configs
 
-    def _generate_one(self, config: KernelConfig) -> Tuple[str, str]:
+    def _generate_one(self, config: KernelConfig) -> Tuple[str, Optional[str]]:
         """Generate one kernel and wrapper"""
         kernel_name = KernelNaming.generate(config, self.datatype, self.layout)
 
@@ -2414,10 +2458,12 @@ class UnifiedGemmCodegen:
         kernel_path = self.kernel_dir / f"{kernel_name}.hpp"
         kernel_path.write_text(kernel_code)
 
-        # Generate dispatcher wrapper
-        wrapper_code = self.disp_gen.generate(config, kernel_path, self.kernel_dir)
-        wrapper_path = self.wrapper_dir / f"dispatcher_wrapper_{kernel_name}.hpp"
-        wrapper_path.write_text(wrapper_code)
+        wrapper_path = None
+        if config.variant not in (GemmVariant.GROUPED, GemmVariant.GROUPED_STREAM_K):
+            wrapper_path = self.wrapper_dir / f"dispatcher_wrapper_{kernel_name}.hpp"
+            wrapper_path.write_text(
+                self.disp_gen.generate(config, kernel_path, self.kernel_dir)
+            )
 
         # Generate .cpp compilation unit for per-kernel parallel builds
         cpp_path = self.kernel_dir / f"{kernel_name}.cpp"
@@ -2433,7 +2479,7 @@ namespace ck_tile {{ namespace generated {{
 '''
         cpp_path.write_text(cpp_code)
 
-        return str(kernel_path), str(wrapper_path)
+        return str(kernel_path), str(wrapper_path) if wrapper_path is not None else None
 
     def _generate_registration_header(self, wrapper_paths: List[str]):
         """Generate master registration header"""
@@ -2594,6 +2640,7 @@ def main():
             "batched",
             "multi_abd",
             "grouped",
+            "grouped_stream_k",
         ],
         default=["standard"],
         help="Variants to generate",

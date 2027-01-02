@@ -3,9 +3,9 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""GPU correctness test for the GROUPED GEMM dispatcher bridge (PR #9000).
+"""GPU correctness tests for the grouped GEMM and grouped Stream-K bridges.
 
-The grouped bridge (Tile Engine -> Dispatcher) launches one persistent kernel
+The grouped bridge (Tile Engine -> Dispatcher) launches one grouped operation
 over a batch of independent (M, N, K) sub-problems. This test builds a real
 grouped dispatcher .so, runs it on-device via ``GpuGroupedGemmRunner``, and
 compares every group's output to an independent fp32 numpy reference
@@ -16,7 +16,7 @@ It is a REAL numeric check -- no trivial/always-pass asserts:
   * device output validated element-wise vs. a fp32 matmul reference,
   * a non-zero / finite guard so an all-zero (mis-launched) kernel FAILS.
 
-Runs green on gfx942 (MI300X). SKIPs cleanly when no GPU / hipcc / static lib
+Runs green on gfx942 (MI300X). SKIPs cleanly when no GPU / hipcc
 is present, so it never reds CPU-only CI.
 
 Run:
@@ -24,13 +24,14 @@ Run:
   python3 tests/test_grouped_gemm_gpu_correctness.py            # standalone
 """
 
+import os
 import shutil
 import sys
 import unittest
 from pathlib import Path
 
 import numpy as np
-import pytest
+from unittest.mock import patch
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
 DISPATCHER_DIR = SCRIPT_DIR.parent
@@ -57,6 +58,7 @@ def _detect_arch():
     # token is a real gfx string before returning it. Mirrors
     # dispatcher/python/ctypes_utils.py:detect_gpu_arch.
     import subprocess
+
     try:
         result = subprocess.run(
             ["rocminfo"], capture_output=True, text=True, timeout=10
@@ -80,7 +82,6 @@ def _max_rel_err(got: np.ndarray, ref: np.ndarray) -> float:
     return float(np.max(np.abs(g - r) / den))
 
 
-@pytest.mark.usefixtures("dispatcher_static_lib")
 class TestGroupedGemmGpu(unittest.TestCase):
     ARCH = _detect_arch()
 
@@ -89,34 +90,45 @@ class TestGroupedGemmGpu(unittest.TestCase):
             self.skipTest("no GPU / rocminfo not available")
         if shutil.which("hipcc") is None and not Path("/opt/rocm/bin/hipcc").exists():
             self.skipTest("hipcc not found")
-        # grouped is registry-routed and links libck_tile_dispatcher.a. Build it
-        # here too: ctest runs this module through run_unittest_77.py, where the
-        # pytest dispatcher_static_lib fixture never fires.
-        from dispatcher_build import ensure_dispatcher_static_lib
-
-        try:
-            ensure_dispatcher_static_lib()
-        except RuntimeError as exc:
-            self.fail(str(exc))
 
     def _run_dtype(self, dtype: str):
         from arch_specs_generated import get_warp_tile_combos
 
         layout = "rcr"  # grouped C is always row-major; rcr = A row, B col.
-        tiles = [tuple(t) for t in get_warp_tile_combos(
-            self.ARCH.split(":", 1)[0], f"{dtype}_{dtype}_fp32"
-        )]
+        tiles = [
+            tuple(t)
+            for t in get_warp_tile_combos(
+                self.ARCH.split(":", 1)[0], f"{dtype}_{dtype}_fp32"
+            )
+        ]
         self.assertTrue(tiles, f"No {dtype} warp tile for {self.ARCH}")
         wm, wn, wk = (32, 32, 16) if (32, 32, 16) in tiles else tiles[0]
         cfg = GemmKernelConfig(
-            dtype_a=dtype, dtype_b=dtype, dtype_c=dtype, dtype_acc="fp32",
-            layout_a="row", layout_b="col", layout_c="row",
-            tile_m=128, tile_n=128, tile_k=32,
-            wave_m=2, wave_n=2, wave_k=1,
-            warp_tile_m=wm, warp_tile_n=wn, warp_tile_k=wk,
-            pipeline="compv4", scheduler="intrawave", epilogue="cshuffle",
-            pad_m=True, pad_n=True, pad_k=True, persistent=False,
-            variant="grouped", gfx_arch=self.ARCH,
+            dtype_a=dtype,
+            dtype_b=dtype,
+            dtype_c=dtype,
+            dtype_acc="fp32",
+            layout_a="row",
+            layout_b="col",
+            layout_c="row",
+            tile_m=128,
+            tile_n=128,
+            tile_k=32,
+            wave_m=2,
+            wave_n=2,
+            wave_k=1,
+            warp_tile_m=wm,
+            warp_tile_n=wn,
+            warp_tile_k=wk,
+            pipeline="compv4",
+            scheduler="intrawave",
+            epilogue="cshuffle",
+            pad_m=True,
+            pad_n=True,
+            pad_k=True,
+            persistent=False,
+            variant="grouped",
+            gfx_arch=self.ARCH,
         )
         so_paths = setup_multiple_gemm_dispatchers([cfg], verbose=False)
         so = so_paths[0]
@@ -129,16 +141,16 @@ class TestGroupedGemmGpu(unittest.TestCase):
 
         rng = np.random.default_rng(7)
         A_list, B_list = [], []
-        for (M, N, K) in groups:
+        for M, N, K in groups:
             A_list.append(rng.uniform(-1.0, 1.0, (M, K)).astype(np.float32))
             B_list.append(rng.uniform(-1.0, 1.0, (K, N)).astype(np.float32))
 
         runner = GpuGroupedGemmRunner(so, dtype=dtype, layout=layout)
         result = runner.run(A_list, B_list, problem)
-        self.assertEqual(result.status, 0,
-                         f"grouped {dtype} run status={result.status}")
-        self.assertGreater(result.time_ms, 0.0,
-                           f"grouped {dtype} time_ms not positive")
+        self.assertEqual(
+            result.status, 0, f"grouped {dtype} run status={result.status}"
+        )
+        self.assertGreater(result.time_ms, 0.0, f"grouped {dtype} time_ms not positive")
 
         # The runner casts A/B to the kernel's host codec (fp16 -> np.float16,
         # bf16 -> ml_dtypes.bfloat16) and returns C in that same codec WITHOUT
@@ -153,25 +165,115 @@ class TestGroupedGemmGpu(unittest.TestCase):
             C_ref = (A_q @ B_q).astype(np.float32)
             C_got = np.asarray(C_gpu).astype(np.float32)
 
-            self.assertFalse(np.all(C_got == 0.0),
-                             f"grouped {dtype} group {gi} output all-zero")
-            self.assertTrue(np.all(np.isfinite(C_got)),
-                            f"grouped {dtype} group {gi} output has NaN/Inf")
+            self.assertFalse(
+                np.all(C_got == 0.0), f"grouped {dtype} group {gi} output all-zero"
+            )
+            self.assertTrue(
+                np.all(np.isfinite(C_got)),
+                f"grouped {dtype} group {gi} output has NaN/Inf",
+            )
             mre = _max_rel_err(C_got, C_ref)
             worst = max(worst, mre)
             self.assertLessEqual(
-                mre, _TOL[dtype],
+                mre,
+                _TOL[dtype],
                 f"grouped {dtype} group {gi} max_rel={mre:.4f} "
                 f"> tol={_TOL[dtype]} (M={M} N={N} K={K})",
             )
-        print(f"[grouped/{dtype}] worst max_rel={worst:.4e}, "
-              f"time_ms={result.time_ms:.3f}")
+        print(
+            f"[grouped/{dtype}] worst max_rel={worst:.4e}, time_ms={result.time_ms:.3f}"
+        )
 
     def test_fp16(self):
         self._run_dtype("fp16")
 
     def test_bf16(self):
         self._run_dtype("bf16")
+
+    @unittest.skipUnless(ARCH == "gfx1250", "requires gfx1250")
+    def test_grouped_streamk(self):
+        # Different K lengths, a multi-tile group, and a short DP-only group. Exact
+        # small integer products expose stale partials across repeated launches.
+        for dtype, pipe, strategy, store in (
+            ("bf16", "comp_tdm", "atomic", "cshuffle"),
+            ("bf16", "comp_tdm_ra", "linear", "tdm"),
+            ("fp8", "comp_tdm_v3", "tree", "cshuffle"),
+            ("fp8", "comp_tdm_v2", "tree", "tdm"),
+            ("bf16", "comp_async", "atomic", "cshuffle"),
+            ("bf16", "comp_async", "linear", "cshuffle"),
+            ("bf16", "comp_async", "tree", "cshuffle"),
+            ("fp8", "comp_async", "atomic", "cshuffle"),
+            ("fp8", "comp_async", "linear", "cshuffle"),
+            ("fp8", "comp_async", "tree", "cshuffle"),
+        ):
+            with self.subTest(dtype=dtype, pipeline=pipe, reduction=strategy):
+                k = 128 if dtype == "fp8" else 64
+                wm = 32 if pipe == "comp_tdm_v3" else 16
+                pad = pipe == "comp_async"
+                wk = 128 if dtype == "fp8" and (wm == 32 or pad) else k // 2
+                cfg = GemmKernelConfig(
+                    dtype_a=dtype,
+                    dtype_b=dtype,
+                    dtype_acc="fp32",
+                    dtype_c="fp16" if dtype == "fp8" else "bf16",
+                    gfx_arch=self.ARCH,
+                    variant="grouped_stream_k",
+                    pipeline=pipe,
+                    reduction_strategy=strategy,
+                    epilogue=store,
+                    tile_m=128,
+                    tile_n=128,
+                    tile_k=k,
+                    warp_tile_m=wm,
+                    warp_tile_n=wm,
+                    warp_tile_k=wk,
+                    pad_m=pad,
+                    pad_n=pad,
+                    pad_k=pad,
+                )
+                errors = {}
+                (lib,) = setup_multiple_gemm_dispatchers(
+                    [cfg], verbose=False, errors=errors
+                )
+                self.assertIsNotNone(lib, errors)
+                n = 264 if store == "tdm" or pad else 256
+                problem = GroupedGemmProblem(
+                    [(64, 128, 257 * k), (136, n, 43 * k + 16), (8, 128, 16)]
+                )
+                rng = np.random.default_rng(42)
+                inputs = [
+                    (
+                        rng.integers(-1, 2, (m, depth)).astype(np.float32),
+                        rng.integers(-1, 2, (depth, cols)).astype(np.float32),
+                    )
+                    for m, cols, depth in problem.groups
+                ]
+                if strategy != "atomic" or pipe == "comp_async":
+                    # First K tile contributes 4097; the last contributes -4096.
+                    a, b = inputs[0]
+                    a[0].fill(0)
+                    a[0, [0, 1, -1]] = (64, 1, -64)
+                    b[[0, 1, -1], 0] = (64, 1, 64)
+                runner = GpuGroupedGemmRunner(lib, dtype=dtype, arch=self.ARCH)
+                with patch.dict(
+                    os.environ,
+                    CK_TILE_BENCH_WARMUP="1",
+                    CK_TILE_BENCH_REPEAT="3",
+                    CK_TILE_STREAMK_BUDGET_PCT="10",
+                ):
+                    result = runner.run(*zip(*inputs), problem)
+                self.assertTrue(result.success, result.status)
+                self.assertEqual(len(result.outputs), problem.group_count)
+                if strategy != "atomic" or pipe == "comp_async":
+                    expected = 0.0 if strategy == "atomic" else 1.0
+                    self.assertEqual(float(result.outputs[0][0, 0]), expected)
+                for (a, b), output in zip(inputs, result.outputs):
+                    ref = a @ b
+                    got = output.astype(np.float32)
+                    self.assertTrue(np.isfinite(got).all() and np.any(got))
+                    np.testing.assert_allclose(
+                        got, ref, atol=0.02 * np.max(np.abs(ref)), rtol=0
+                    )
 
 
 if __name__ == "__main__":
