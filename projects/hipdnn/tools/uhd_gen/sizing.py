@@ -324,7 +324,10 @@ def _write_subset(
     dataset: str, metric: str, rows: list, destination: Path, only=None
 ) -> Path:
     """A dataset holding only `rows`, under the newest contribution's binding: one curve point's
-    training data, trained from exactly as the full dataset is."""
+    training data, trained from exactly as the full dataset is. It publishes every
+    contribution's fields: a subset may hold rows of operations only an older contribution
+    measured (a convolution beside a newer batchnorm), and a proposal reads only published
+    fields."""
     _, chosen = dataset_contributions(dataset, role=ROLE, only=only)
     template = chosen[-1]
     entry = {
@@ -341,6 +344,9 @@ def _write_subset(
         "purpose": "training",
         # Every contribution's addressing: a subset may hold rows any of them measured.
         "knob_encodings": template.get("knob_encodings", {}),
+        "published": sorted(
+            {field for contribution in chosen for field in contribution["published"]}
+        ),
     }
     store.add(destination, entry, {metric: rows})
     return destination
