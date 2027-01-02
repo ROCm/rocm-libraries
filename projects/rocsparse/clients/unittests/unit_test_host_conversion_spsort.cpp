@@ -118,8 +118,8 @@ TEST_F(ConversionSpsort, analysis_after_compute_is_invalid_value)
                                          row_ptr.ptr,
                                          col_ind.ptr,
                                          val.ptr,
-                                         rocsparse_indextype_i32,
-                                         rocsparse_indextype_i32,
+                                         rocsparse_ut::it_of<rocsparse_int>(),
+                                         rocsparse_ut::it_of<rocsparse_int>(),
                                          rocsparse_index_base_zero,
                                          rocsparse_datatype_f32_r),
               rocsparse_status_success);
@@ -198,8 +198,8 @@ TEST_F(ConversionSpsort, analysis_buffer_size_is_zero)
                                                  ptr.ptr,
                                                  col_ind.ptr,
                                                  val.ptr,
-                                                 rocsparse_indextype_i32,
-                                                 rocsparse_indextype_i32,
+                                                 rocsparse_ut::it_of<rocsparse_int>(),
+                                                 rocsparse_ut::it_of<rocsparse_int>(),
                                                  rocsparse_index_base_zero,
                                                  rocsparse_datatype_f32_r),
                       rocsparse_status_success);
@@ -212,8 +212,8 @@ TEST_F(ConversionSpsort, analysis_buffer_size_is_zero)
                                                  ptr.ptr,
                                                  row_ind.ptr,
                                                  val.ptr,
-                                                 rocsparse_indextype_i32,
-                                                 rocsparse_indextype_i32,
+                                                 rocsparse_ut::it_of<rocsparse_int>(),
+                                                 rocsparse_ut::it_of<rocsparse_int>(),
                                                  rocsparse_index_base_zero,
                                                  rocsparse_datatype_f32_r),
                       rocsparse_status_success);
@@ -226,7 +226,7 @@ TEST_F(ConversionSpsort, analysis_buffer_size_is_zero)
                                                  row_ind.ptr,
                                                  col_ind.ptr,
                                                  val.ptr,
-                                                 rocsparse_indextype_i32,
+                                                 rocsparse_ut::it_of<rocsparse_int>(),
                                                  rocsparse_index_base_zero,
                                                  rocsparse_datatype_f32_r),
                       rocsparse_status_success);

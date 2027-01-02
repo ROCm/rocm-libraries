@@ -332,11 +332,11 @@ namespace
         device_vector<I> dptr{as_rocsparse_int(a.ptr)};
         device_vector<J> dind{as_rocsparse_int(a.ind)};
         device_vector<T> dval{a.val};
-        device_vector<I> dlptr{as_rocsparse_int(split.lptr)};
-        device_vector<J> dlind{as_rocsparse_int(split.lind)};
+        device_vector<I> dlptr{split.lptr};
+        device_vector<J> dlind{split.lind};
         device_vector<T> dlval{l0};
-        device_vector<I> duptr{as_rocsparse_int(split.uptr)};
-        device_vector<J> duind{as_rocsparse_int(split.uind)};
+        device_vector<I> duptr{split.uptr};
+        device_vector<J> duind{split.uind};
         device_vector<T> duval{u0};
         device_vector<T> ddval{d0};
         ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && dlptr.ptr && dlind.ptr && dlval.ptr

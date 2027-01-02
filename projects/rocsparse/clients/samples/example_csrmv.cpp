@@ -260,7 +260,7 @@ int main(int argc, char* argv[])
     HIP_CHECK(hipMemcpy(hy.data(), dy, sizeof(double) * m, hipMemcpyDeviceToHost));
 
     std::cout << "hy" << std::endl;
-    for(int i = 0; i < std::min(20, m); i++)
+    for(int i = 0; i < std::min<rocsparse_int>(20, m); i++)
     {
         std::cout << hy[i] << " ";
     }

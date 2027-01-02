@@ -82,21 +82,23 @@ int main()
     }
     std::vector<float> hC(m * n);
 
-    int*   dbsr_row_ptr;
-    int*   dbsr_col_ind;
-    float* dbsr_val;
-    float* dB;
-    float* dC;
-    HIP_CHECK(hipMalloc(&dbsr_row_ptr, sizeof(int) * (mb + 1)));
-    HIP_CHECK(hipMalloc(&dbsr_col_ind, sizeof(int) * nnzb));
+    rocsparse_int* dbsr_row_ptr;
+    rocsparse_int* dbsr_col_ind;
+    float*         dbsr_val;
+    float*         dB;
+    float*         dC;
+    HIP_CHECK(hipMalloc(&dbsr_row_ptr, sizeof(rocsparse_int) * (mb + 1)));
+    HIP_CHECK(hipMalloc(&dbsr_col_ind, sizeof(rocsparse_int) * nnzb));
     HIP_CHECK(hipMalloc(&dbsr_val, sizeof(float) * nnzb * row_block_dim * col_block_dim));
     HIP_CHECK(hipMalloc(&dB, sizeof(float) * k * n));
     HIP_CHECK(hipMalloc(&dC, sizeof(float) * m * n));
 
+    HIP_CHECK(hipMemcpy(dbsr_row_ptr,
+                        hbsr_row_ptr.data(),
+                        sizeof(rocsparse_int) * (mb + 1),
+                        hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(
-        dbsr_row_ptr, hbsr_row_ptr.data(), sizeof(int) * (mb + 1), hipMemcpyHostToDevice));
-    HIP_CHECK(
-        hipMemcpy(dbsr_col_ind, hbsr_col_ind.data(), sizeof(int) * nnzb, hipMemcpyHostToDevice));
+        dbsr_col_ind, hbsr_col_ind.data(), sizeof(rocsparse_int) * nnzb, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dbsr_val,
                         hbsr_val.data(),
                         sizeof(float) * nnzb * row_block_dim * col_block_dim,

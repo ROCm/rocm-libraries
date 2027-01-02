@@ -85,21 +85,21 @@ int main()
         handle, m, n, descr, ddense, m, dnnz_per_column, dcsc_val, dcsc_col_ptr, dcsc_row_ind));
 
     // Copy result back to host
-    std::vector<int>   hcsc_col_ptr(n + 1);
-    std::vector<int>   hcsc_row_ind(nnz_A);
-    std::vector<float> hcsc_val(nnz_A);
+    std::vector<rocsparse_int> hcsc_col_ptr(n + 1);
+    std::vector<rocsparse_int> hcsc_row_ind(nnz_A);
+    std::vector<float>         hcsc_val(nnz_A);
 
-    HIP_CHECK(
-        hipMemcpy(hcsc_col_ptr.data(), dcsc_col_ptr, sizeof(int) * (n + 1), hipMemcpyDeviceToHost));
-    HIP_CHECK(
-        hipMemcpy(hcsc_row_ind.data(), dcsc_row_ind, sizeof(int) * nnz_A, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(
+        hcsc_col_ptr.data(), dcsc_col_ptr, sizeof(rocsparse_int) * (n + 1), hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(
+        hcsc_row_ind.data(), dcsc_row_ind, sizeof(rocsparse_int) * nnz_A, hipMemcpyDeviceToHost));
     HIP_CHECK(hipMemcpy(hcsc_val.data(), dcsc_val, sizeof(float) * nnz_A, hipMemcpyDeviceToHost));
 
     // Print the CSC matrix
     std::cout << "CSC format:" << std::endl;
     for(int i = 0; i < n; ++i)
     {
-        for(int j = hcsc_col_ptr[i]; j < hcsc_col_ptr[i + 1]; ++j)
+        for(rocsparse_int j = hcsc_col_ptr[i]; j < hcsc_col_ptr[i + 1]; ++j)
         {
             std::cout << "Col: " << i << ", Row: " << hcsc_row_ind[j] << ", Val: " << hcsc_val[j]
                       << std::endl;

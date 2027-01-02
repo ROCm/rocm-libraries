@@ -88,19 +88,19 @@ int main()
         handle, m, n, descr, ddense, m, dnnz_per_row, dcoo_val, dcoo_row_ind, dcoo_col_ind));
 
     // Copy result back to host
-    std::vector<int>   hcoo_row_ind(nnz_A);
-    std::vector<int>   hcoo_col_ind(nnz_A);
-    std::vector<float> hcoo_val(nnz_A);
+    std::vector<rocsparse_int> hcoo_row_ind(nnz_A);
+    std::vector<rocsparse_int> hcoo_col_ind(nnz_A);
+    std::vector<float>         hcoo_val(nnz_A);
 
-    HIP_CHECK(
-        hipMemcpy(hcoo_row_ind.data(), dcoo_row_ind, sizeof(int) * nnz_A, hipMemcpyDeviceToHost));
-    HIP_CHECK(
-        hipMemcpy(hcoo_col_ind.data(), dcoo_col_ind, sizeof(int) * nnz_A, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(
+        hcoo_row_ind.data(), dcoo_row_ind, sizeof(rocsparse_int) * nnz_A, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(
+        hcoo_col_ind.data(), dcoo_col_ind, sizeof(rocsparse_int) * nnz_A, hipMemcpyDeviceToHost));
     HIP_CHECK(hipMemcpy(hcoo_val.data(), dcoo_val, sizeof(float) * nnz_A, hipMemcpyDeviceToHost));
 
     // Print the COO matrix
     std::cout << "COO format:" << std::endl;
-    for(int i = 0; i < nnz_A; ++i)
+    for(rocsparse_int i = 0; i < nnz_A; ++i)
     {
         std::cout << "Row: " << hcoo_row_ind[i] << ", Col: " << hcoo_col_ind[i]
                   << ", Val: " << hcoo_val[i] << std::endl;
