@@ -4613,7 +4613,9 @@ class Solution(collections.abc.Mapping):
       # Sub-dword types (fp8, int8, fp16, bf16) have correctness issues with flat
       # addressing: tail loop reload uses globalread_gpr_record not populated for
       # flat path, and edge/tail global reads produce wrong results.
-      if problemType["DataType"].numBytes() < 4:
+      # The kernel reads A and B as DataTypeA and DataTypeB, which can differ from DataType.
+      if problemType["DataType"].numBytes() < 4 \
+          or problemType["DataTypeA"].numBytes() < 4 or problemType["DataTypeB"].numBytes() < 4:
         reject(state, printRejectionReason, "BufferLoad=0 does not support sub-dword data types (flat addressing not validated)")
         return
       if state["TDMInst"]:
