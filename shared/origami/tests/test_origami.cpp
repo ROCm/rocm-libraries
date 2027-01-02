@@ -2260,6 +2260,39 @@ TEST_CASE("gfx1170 architecture constants are measured values", "[hardware]") {
   REQUIRE(hw.mem1_perf_ratio * hw.compute_clock_ghz == Catch::Approx(1569.6));
 }
 
+TEST_CASE("gfx1152 parallel_mi_cu and WMMA latency match RDNA3.5 peers", "[hardware]") {
+  using origami::data_type_t;
+  using origami::hardware_t;
+  using arch_t = hardware_t::architecture_t;
+
+  const auto c1152 = hardware_t::get_arch_constants(arch_t::gfx1152);
+  REQUIRE(c1152.parallel_mi_cu == 2);
+  REQUIRE(c1152.simds_per_cu == 2);
+
+  auto make_rdna35 = [](arch_t arch) {
+    return hardware_t::get_hardware_for_arch(arch,
+                                             8,                // N_CU
+                                             64 * 1024,        // lds_capacity
+                                             512 * 1024,       // rf_capacity
+                                             2 * 1024 * 1024,  // L2_capacity
+                                             2'800'000);       // compute_clock_khz
+  };
+
+  const auto hw1152 = make_rdna35(arch_t::gfx1152);
+  REQUIRE(hw1152.parallel_mi_cu == 2);
+
+  for (arch_t peer : {arch_t::gfx1150, arch_t::gfx1151, arch_t::gfx1153}) {
+    INFO(hardware_t::arch_enum_to_name(peer));
+    const auto hw_peer = make_rdna35(peer);
+    REQUIRE(hw1152.parallel_mi_cu == hw_peer.parallel_mi_cu);
+    for (data_type_t dtype :
+         {data_type_t::Half, data_type_t::BFloat16, data_type_t::Int8, data_type_t::Int4}) {
+      REQUIRE(hw1152.get_mi_latency(16, 16, 16, dtype) ==
+              hw_peer.get_mi_latency(16, 16, 16, dtype));
+    }
+  }
+}
+
 TEST_CASE("gfx1250 WGP count selects the 6-XCD part", "[hardware]") {
   using origami::hardware_t;
   const auto arch = hardware_t::architecture_t::gfx1250;
