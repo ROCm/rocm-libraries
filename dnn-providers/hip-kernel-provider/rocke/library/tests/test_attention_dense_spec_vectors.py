@@ -1165,6 +1165,16 @@ def _gfx950_cases():
             num_kv_blocks=64,
             sliding_window=128,
         ),
+        # The dropout refusals come before the arch knobs' checks.
+        dict(dropout=True, kv_segments=3),
+        dict(dropout=True, kv_storage_dtype="fp8e4m3"),
+        dict(dropout=True, kv_segments=3, kv_storage_dtype="fp8e4m3"),
+        dict(dropout=True, kv_segments=3, lds_v_row_pad=4),
+        dict(dropout=True, kv_segments=0),
+        dict(dropout=True, dropout_mask=True),
+        dict(dropout=True, dropout_mask=True, kv_segments=3),
+        dict(dropout_mask=True, kv_segments=3),
+        dict(dropout_mask=True, kv_storage_dtype="fp8e4m3"),
         dict(kv_segments=64, seqlen_q=32768),
         dict(kv_segments=64, seqlen_q=32512),
         # Ragged Q/O cap is BYTES, independently of KV element bound.
@@ -1316,6 +1326,14 @@ def _gfx950_cases():
                     dict(use_sinks=True, emit_lse=True),
                     dict(varlen=True, emit_lse=True),
                     dict(varlen=True, use_sinks=True, emit_lse=True),
+                    dict(dropout=True),
+                    dict(dropout=True, emit_lse=True, use_sinks=True),
+                    dict(dropout=True, varlen=True, emit_lse=True),
+                    dict(dropout=True, paged=True, block_size=16, num_kv_blocks=64),
+                    dict(dropout=True, persistent=True, num_persistent=8),
+                    dict(dropout_mask=True, emit_lse=True),
+                    dict(dropout_mask=True, varlen=True),
+                    dict(dropout_mask=True, persistent=True, num_persistent=8),
                 ):
                     cases.append(dict(dtype=dtype, head_size=d, block_m=bm, **mode))
     rng = random.Random(_GFX950_SEED)
@@ -1753,6 +1771,35 @@ def _gfx942_manual_cases():
         dict(head_size=64, kv_storage_dtype="fp8e4m3", use_sinks=True),
         dict(head_size=64, kv_storage_dtype="fp8e4m3", use_additive_bias=True),
         dict(head_size=64, block_n=32, block_m=512, kv_storage_dtype="fp8e4m3"),
+        # Dropout: names and ABI, then each refusal and its order (storage and form
+        # checks before the bias knob's, qk_lookahead's in the support checks).
+        *[
+            {form: True, **extra}
+            for form in ("dropout", "dropout_mask")
+            for extra in (
+                {},
+                dict(emit_lse=True, use_sinks=True),
+                dict(persistent=True, num_persistent=304),
+                dict(paged=True, block_size=16, num_kv_blocks=64),
+                dict(head_size=64, dtype="fp16", use_additive_bias=True),
+                dict(kv_segments=0),
+                dict(kv_segments=3),
+                dict(kv_segments=3, use_bias_x4=True),
+                dict(head_size=64, kv_storage_dtype="fp8e4m3"),
+                dict(kv_segments=3, kv_storage_dtype="fp8e4m3"),
+                dict(
+                    persistent=True,
+                    num_persistent=304,
+                    block_m=256,
+                    lds_num_buffers=2,
+                    v_reg_prefetch=True,
+                    causal_diag_split=True,
+                    lds_row_pad=0,
+                    qk_lookahead=True,
+                ),
+            )
+        ],
+        dict(dropout=True, dropout_mask=True, kv_segments=3),
         dict(nonpersist_decode="qb_minor"),
         dict(nonpersist_decode="bt_hkv_minor"),
         dict(nonpersist_decode="hq_minor_swz"),

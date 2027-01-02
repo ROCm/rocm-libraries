@@ -212,6 +212,30 @@ _CONFIGS = (
         head_size=64, block_m=128, kv_storage_dtype="fp8e4m3"
     ),  # 113: fp8 D64, 256 threads, multi-chunk packed K
     dict(block_m=128, kv_storage_dtype="fp8e4m3"),  # 114: fp8 D128, 256 threads
+    # ---- dropout on P: Philox (dropout) and the explicit mask (dropout_mask) ----
+    dict(dropout=True),  # 115: runtime-shape cohort
+    dict(dropout_mask=True),  # 116
+    dict(dropout=True, emit_lse=True),  # 117
+    # 118
+    dict(dropout_mask=True, emit_lse=True, seqlen_q=500, seqlen_kv=500, ragged=True),
+    dict(dropout=True, **_PAGED),  # 119
+    # 120: varlen dropout needs tile-multiple lengths (here 512).
+    dict(dropout=True, varlen=True, batch=2),
+    dict(dropout=True, head_size=64, dtype="fp16", causal=False),  # 121
+    dict(dropout=True, head_size=64, block_m=256, block_n=256),  # 122: all subtiles
+    dict(dropout=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 123
+    dict(dropout=True, **_PERSIST),  # 124
+    dict(dropout_mask=True, emit_lse=True, **_PERSIST),  # 125
+    dict(dropout=True, seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST),  # 126
+    dict(dropout=True, **_WIDE),  # 127
+    # The mask hook in the forms rows 116, 118 and 125 leave out.
+    dict(dropout_mask=True, varlen=True, batch=2),  # 128
+    dict(dropout_mask=True, **_PAGED),  # 129
+    dict(dropout_mask=True, **_WIDE),  # 130
+    dict(dropout_mask=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 131
+    # Dropout with the additive bias: the bias joins S before the softmax.
+    dict(dropout=True, emit_lse=True, **_BIAS),  # 132
+    dict(dropout_mask=True, seqlen_q=500, seqlen_kv=500, ragged=True, **_BIAS),  # 133
 )
 
 

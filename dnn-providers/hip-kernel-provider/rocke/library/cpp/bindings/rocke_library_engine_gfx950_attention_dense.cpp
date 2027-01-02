@@ -22,6 +22,8 @@ struct DenseSpec
         r.field("lds_v_row_pad", spec.lds_v_row_pad);
         r.field("wide_lds_dma", spec.wide_lds_dma);
         r.field("emit_lse", spec.emit_lse);
+        r.field("dropout", spec.dropout);
+        r.field("dropout_mask", spec.dropout_mask);
         r.field("right_bound", spec.right_bound);
         r.field("kv_segments", spec.kv_segments);
         r.field("use_additive_bias", spec.use_additive_bias);

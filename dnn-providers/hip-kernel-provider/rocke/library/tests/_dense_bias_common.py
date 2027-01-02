@@ -20,6 +20,7 @@ kernels' own; the oracle returns ``O [B, Sq, Hq, D]`` and ``LSE [B, Hq, Sq]``.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -106,7 +107,7 @@ def bias_for_reference(bias):
     return np.where(np.isnan(bias), -np.inf, bias)
 
 
-def reference(q, k, v, scale, bias, mask, sinks=None):
+def reference(q, k, v, scale, bias, mask, sinks=None, dropout=None):
     """``(O [B, Sq, Hq, D], LSE [B, Hq, Sq])`` in float64 for dense inputs.
 
     ``softmax(q k^T * scale + bias)`` under ``mask``, through ``sdpa_reference`` (the
@@ -119,6 +120,9 @@ def reference(q, k, v, scale, bias, mask, sinks=None):
     from its sink-free ``(O, LSE)``: with ``L = LSE`` over the keys, adding one logit
     ``g`` makes ``LSE' = logaddexp(L, g)`` and scales ``O`` by ``exp(L - LSE')``. A row
     with no live key has ``L = -inf``: ``O' = 0`` and ``LSE' = g``, the sink logit.
+
+    ``dropout`` is ``(mask [B, Hq, Sq, Skv], scale)``: P after the softmax is
+    multiplied by both; LSE stays pre-dropout.
     """
 
     def bhsd(x):
@@ -131,6 +135,11 @@ def reference(q, k, v, scale, bias, mask, sinks=None):
         scale=scale,
         bias=bias_for_reference(bias),
         **band_kwargs(mask),
+        **(
+            {}
+            if dropout is None
+            else {"dropout_mask": dropout[0], "dropout_scale": dropout[1]}
+        ),
     )
     if sinks is not None:
         sink = np.asarray(sinks, np.float64).reshape(1, -1, 1)
@@ -246,6 +255,7 @@ def launch_dense_bias(
     cu_seqlens_q=None,
     cu_seqlens_kv=None,
     bias_view=None,
+    dropout=None,
 ):
     """Run ``spec`` through the shipped runner,
     ``kernels.<arch>.attention_dense.run_attention_dense_torch``, on device arrays
@@ -258,7 +268,8 @@ def launch_dense_bias(
     is a contiguous rank-4 fp32 array, broadcast on its size-1 axes. ``sinks`` are the
     ``[Hq]`` logits (values of ``spec.dtype``) a sink spec takes. ``bias_view`` (see
     :func:`make_bias_view`) passes a strided ``[B, Hq, Sq, Skv]`` view instead of
-    ``bias``, which is then ignored.
+    ``bias``, which is then ignored. ``dropout`` holds a dropout spec's runner
+    keywords.
 
     The runner's host checks, kernarg packing and launcher cache are the ones under
     test: each distinct kernel compiles once per process, in the runner's cache. O and
@@ -308,6 +319,7 @@ def launch_dense_bias(
         sinks=None if sinks is None else upload(sinks, spec.dtype),
         lse=lse,
         **offsets,
+        **(dropout or {}),
     )
     assert returned is out
     # The read-backs are blocking copies, ordered after the launch on stream 0.
@@ -478,3 +490,67 @@ def assert_kernel_bias_constants(module, class_name):
     broken = line.sub(f"_MASK_SENTINEL = {module._BIAS_LIVE_ROW_MIN / 2!r}", block)
     with pytest.raises(ValueError, match="bias constants must satisfy"):
         _exec_bias_constants_block(broken, module.LOG2E)
+
+
+# --------------------------------------------------------------------------- #
+# Bias with dropout
+# --------------------------------------------------------------------------- #
+
+#: The dropout forms a bias launch is checked with: Philox (seed and offset one from
+#: device memory, one by value) and an explicit real-valued mask with its scale in
+#: device memory.
+DROPOUT_FORMS = ("philox", "mask")
+
+
+def check_bias_with_dropout(spec, form: str, bias_name: str, mask: str, *, arch: str):
+    """O of ``spec`` (a bias spec with ``emit_lse``) with dropout in ``form`` against
+    the reference, which adds the bias before the softmax and drops P after it; LSE
+    equal bit for bit to the bias launch without dropout (LSE stays pre-dropout).
+    Both the bias and the dropout must move O past the tolerance, so a kernel that
+    dropped either would fail."""
+    from dataclasses import replace
+
+    from rocke.numeric.compare import tolerance_excess
+    from rocke.numeric.philox_dropout import dropout_scale
+    from rocke.tests.ieee_compare import same_bits
+
+    from ._attention_tolerance import attention_tolerance
+    from ._dense_dropout_gpu import dropout_args, explicit_mask, keep_mask, mask_args
+    from ._dense_numeric_gpu import assert_close, values
+
+    b, hq, sq, skv, d = (
+        spec.batch,
+        spec.num_query_heads,
+        spec.seqlen_q,
+        spec.seqlen_kv,
+        spec.head_size,
+    )
+    shape = BIAS_SHAPES[bias_name](b, hq, sq, skv)
+    q, k, v, bias = make_inputs(spec.dtype, d, hq, spec.num_kv_heads, b, sq, skv, shape)
+    scale = 1.0 / math.sqrt(d)
+    if form == "philox":
+        p = 0.3
+        on = replace(spec, dropout=True)
+        drop = dropout_args("mixed", p)
+        ref_drop = (keep_mask(b, hq, sq, skv, p), dropout_scale(p))
+        factor = 1.0 / (1.0 - p)
+    else:
+        on = replace(spec, dropout_mask=True)
+        host = explicit_mask(np.random.default_rng(7), (b, hq, sq, skv), "real")
+        drop = mask_args(host, 1.25, "device")
+        # The mask as the kernel reads it, after rounding to its storage dtype.
+        ref_drop = (values(drop["dropout_mask"]).astype(np.float64), 1.25)
+        factor = 2.0 * 1.25
+    out, lse = launch_dense_bias(on, q, k, v, bias, scale, arch=arch, dropout=drop)
+    _, lse_off = launch_dense_bias(spec, q, k, v, bias, scale, arch=arch)
+    label = f"{on.kernel_name()} {bias_name}/{mask}"
+    ref, _ = reference(q, k, v, scale, bias, mask, dropout=ref_drop)
+    tol = attention_tolerance(spec.dtype)
+    assert_close(out, ref, replace(tol, atol=tol.atol * factor), label)
+    assert same_bits(lse, lse_off), f"{label}: LSE differs from the bias launch"
+    for what, other in (
+        ("bias", reference(q, k, v, scale, None, mask, dropout=ref_drop)[0]),
+        ("dropout", reference(q, k, v, scale, bias, mask)[0]),
+    ):
+        moved = tolerance_excess(out, other, tol)
+        assert moved > 5, f"{label}: the {what} moved O only {moved:.3g} bounds"

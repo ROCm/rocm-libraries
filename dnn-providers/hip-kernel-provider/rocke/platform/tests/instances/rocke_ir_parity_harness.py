@@ -2105,6 +2105,29 @@ def cases():
             "bias_varlen_window_sq512",
             {"use_additive_bias": True, "varlen": True, "sliding_window": 64},
         ),
+        # --- Dropout: the grid, persistent and packed-sequence bodies.
+        ("dropout_sq512", {"dropout": True}),
+        (
+            "dropout_persist_lse_sq512",
+            {
+                "dropout": True,
+                "emit_lse": True,
+                "persistent": True,
+                "num_persistent": 256,
+            },
+        ),
+        ("dropout_varlen_sq512", {"dropout": True, "varlen": True}),
+        # Explicit-mask dropout on the grid and persistent bodies.
+        ("dropout_mask_sq512", {"dropout_mask": True}),
+        (
+            "dropout_mask_persist_lse_sq512",
+            {
+                "dropout_mask": True,
+                "emit_lse": True,
+                "persistent": True,
+                "num_persistent": 256,
+            },
+        ),
     ):
         add(
             "attention_dense",
@@ -2507,6 +2530,11 @@ def cases():
                 "emit_lse": True,
             },
         ),
+        # Dropout: the k-major PV of both grids.
+        ("dropout_causal_sq512", {"dropout": True}),
+        ("dropout_persist_sq512", {**_persist942, "dropout": True}),
+        ("dropout_mask_causal_sq512", {"dropout_mask": True}),
+        ("dropout_mask_persist_sq512", {**_persist942, "dropout_mask": True}),
     ):
         add(
             "attention_dense",

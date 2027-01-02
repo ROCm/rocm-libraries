@@ -277,6 +277,22 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
             OPT(use_cfvst, false);
             s->emit_lse = true;
             s->kv_storage_dtype = "fp8e4m3");
+        ROW(175, s->dropout = true);
+        ROW(176, s->dropout_mask = true);
+        ROW(177, s->dropout = true; s->emit_lse = true);
+        ROW(178, s->dropout_mask = true; s->emit_lse = true; PERSIST);
+        ROW(179, s->dropout = true; PERSIST);
+        ROW(180, s->dropout = true; b->head_size = 64; b->dtype = "fp16"; b->causal = false);
+        ROW(181, s->dropout_mask = true; b->head_size = 64; b->block_n = 128; b->waves_per_eu = 4);
+        ROW(182, s->dropout = true; PAGED);
+        ROW(183, s->dropout_mask = true; PAGED);
+        ROW(184, s->dropout = true; s->emit_lse = true; BIAS);
+        ROW(185, s->dropout_mask = true; BIAS);
+        ROW(186, s->dropout = true; s->pv_loop_order = "k_major");
+        ROW(187, s->dropout = true; KDBVPF);
+        ROW(188, s->dropout_mask = true; KDBVPF);
+        ROW(189, s->dropout = true; b->causal_bottom_right = true; s->causal_diag_split = true);
+        ROW(190, s->dropout_mask = true; b->sliding_window = 128; s->window_wave_skip = true);
     default:
         return -1;
     }

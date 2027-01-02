@@ -51,6 +51,8 @@ typedef struct rocke_gfx942_attention_dense_spec
     bool window_wave_skip; /* false */
     bool emit_lse; /* false */
     int kv_segments; /* 1 */
+    bool dropout; /* false */
+    bool dropout_mask; /* false */
     bool use_additive_bias; /* false */
     bool has_use_bias_x4;
     bool use_bias_x4;

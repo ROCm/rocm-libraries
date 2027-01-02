@@ -36,6 +36,8 @@ struct DenseSpec
         r.field("window_wave_skip", spec.window_wave_skip);
         r.field("emit_lse", spec.emit_lse);
         r.field("kv_segments", spec.kv_segments);
+        r.field("dropout", spec.dropout);
+        r.field("dropout_mask", spec.dropout_mask);
         r.field("use_additive_bias", spec.use_additive_bias);
         r.field("use_bias_x4", spec.use_bias_x4, &spec.has_use_bias_x4);
         r.field("qk_lookahead", spec.qk_lookahead);

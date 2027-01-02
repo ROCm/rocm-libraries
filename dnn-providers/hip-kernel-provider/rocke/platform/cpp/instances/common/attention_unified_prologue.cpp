@@ -122,6 +122,18 @@ bool rocke_attn_unified_ctx_init(rocke_attn_unified_build_ctx_t* ctx,
         }
     }
 
+    /* The scalar kernels draw no mask (Python's _raise_dropout_refusal). */
+    if(p->dropout || p->dropout_mask)
+    {
+        b->status = ROCKE_ERR_NOTIMPL;
+        (void)snprintf(b->err,
+                       ROCKE_ERR_MSG_CAP,
+                       "%s is not implemented on the %s attention path",
+                       p->dropout ? "dropout" : "dropout_mask",
+                       kind == ROCKE_ATTN_UNIFIED_2D ? "scalar 2D" : "split-KV");
+        return false;
+    }
+
     /* num_queries_per_kv = num_query_heads // num_kv_heads (Python @property
      * raises ValueError on a non-divisible ratio). The selector helper sets the
      * builder's sticky error and returns 0 in that case. */

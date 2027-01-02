@@ -260,6 +260,10 @@ static int make_problem(int idx, rocke_unified_attention_problem_t* p)
         make_problem(2, p);
         p->use_additive_bias = true;
         break;
+    case 25: /* config 2 + dropout: the scalar kernels refuse it. */
+        make_problem(2, p);
+        p->dropout = true;
+        break;
     default:
         return -1;
     }
@@ -296,6 +300,8 @@ static int segment_source(int idx)
         return 3;
     case 24:
         return 23;
+    case 26:
+        return 25;
     default:
         return -1;
     }

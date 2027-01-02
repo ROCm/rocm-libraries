@@ -524,6 +524,25 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
             v_errf(v, op, "%s: branch types differ (%s vs %s)", name, tn(lhs), tn(rhs));
         }
     }
+    else if(o == ROCKE_OP_ARITH_BITOP3_B32)
+    {
+        // Twin of verify.py: IR that skipped the builder's checks.
+        if(op->num_operands != 3 || op->num_results != 1)
+        {
+            v_errf(v, op, "%s: expected 3 operands / 1 result", name);
+            return;
+        }
+        bool all_i32 = strcmp(tn(op->results[0]->type), "i32") == 0;
+        for(int i = 0; i < 3; ++i)
+            all_i32 = all_i32 && strcmp(tn(op->operands[i]->type), "i32") == 0;
+        if(!all_i32)
+            v_errf(v, op, "bitop3_b32 requires i32 operands");
+        int64_t table;
+        if(!rocke_attr_get_int(&op->attrs, "table", &table))
+            v_errf(v, op, "bitop3_b32 table must be an int in 0..255");
+        else if(table < 0 || table > 0xFF)
+            v_errf(v, op, "bitop3_b32 table must be 0..255, got %lld", (long long)table);
+    }
     else if(o == ROCKE_OP_VECTOR_CMP)
     {
         char cmp_buf[ROCKE_ERR_MSG_CAP];

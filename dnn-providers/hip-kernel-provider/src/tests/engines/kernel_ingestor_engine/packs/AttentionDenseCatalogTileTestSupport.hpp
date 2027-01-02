@@ -95,7 +95,7 @@ inline void
 /**
  * @brief Requires every kernel @p engineName loads to record exactly the argument list
  *        @p arch's current contract launches it with: its bias contract, for a kernel that
- *        adds an additive bias.
+ *        adds an additive bias, and the dropout contract of its form, for a dropout kernel.
  *
  * The expected list is attention_dense::kernelSignature for the contract's ABI at the
  * kernel's own launch grid and LSE form, read from its metadata through the arch's own hooks,
@@ -147,8 +147,19 @@ inline void expectEveryShippedAttentionDenseKernelTakesTheLaunchedArguments(
                 addsBias = *candidateAddsBias;
             }
 
-            const auto& contract = addsBias ? arch.biasContract : arch.currentContract;
-            const auto expected = attention_dense::kernelSignature(contract.abi, grid, writesLse);
+            const auto form = attention_dropout::candidateDropoutForm(definition);
+            ASSERT_TRUE(form.has_value()) << "declares no valid dropout form";
+            const auto* contract = addsBias ? &arch.biasContract : &arch.currentContract;
+            if(*form == attention_dropout::DropoutForm::PHILOX)
+            {
+                contract = &arch.dropoutContract;
+            }
+            else if(*form == attention_dropout::DropoutForm::MASK)
+            {
+                contract = &arch.dropoutMaskContract;
+            }
+            const auto expected = attention_dense::kernelSignature(
+                contract->abi, grid, writesLse, contract->dropout);
             const auto& recorded = kernel.source.signature;
             const std::string both
                 = "recorded [" + hipdnn_plugin_sdk::ingestor::describeKernelSignature(recorded)

@@ -1,4 +1,29 @@
 {
-  "claims": {},
+  "claims": {
+    "hipkernel:Gfx942AttentionDense": [
+      {
+        "cases": [
+          "bf16_e2985ff62db8c31e"
+        ],
+        "support": {
+          "gfx942": [
+            "linux"
+          ]
+        }
+      }
+    ],
+    "hipkernel:Gfx950AttentionDense": [
+      {
+        "cases": [
+          "bf16_e2985ff62db8c31e"
+        ],
+        "support": {
+          "gfx950": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
   "version": 1
 }

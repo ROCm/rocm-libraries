@@ -75,6 +75,9 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         cap,
                         "kv_storage_dtype must be None or one of ['fp8e4m3'], got %s",
                         s->kv_storage_dtype);
+    if(!rocke_dense_detail::check_dropout_forms(
+           s->dropout, s->dropout_mask, s->kv_segments, s->kv_storage_dtype, reason, cap))
+        return false;
     if(s->has_use_bias_x4 && !s->use_additive_bias)
         ROCKE_SPEC_FAIL(reason, cap, "use_bias_x4 applies only with use_additive_bias=True");
     if(fp8_kv(*s))
@@ -161,6 +164,10 @@ std::string tuning_name_tags(const rocke_gfx942_attention_dense_spec_t& s)
         push("wskip");
     if(s.emit_lse)
         push("lse");
+    if(s.dropout)
+        push("do");
+    if(s.dropout_mask)
+        push("dmask");
     if(s.kv_segments != 1)
     {
         snprintf(buf, sizeof(buf), "kvs%d", s.kv_segments);
@@ -187,6 +194,8 @@ rocke_dense_detail::abi_t abi_of(const rocke_gfx942_attention_dense_spec_t& s)
     abi.fp8_kv_dtype = fp8_kv(s) ? s.kv_storage_dtype : NULL;
     abi.emit_lse = s.emit_lse;
     abi.kv_segments = s.kv_segments;
+    abi.dropout = s.dropout;
+    abi.dropout_mask = s.dropout_mask;
     abi.use_additive_bias = s.use_additive_bias;
     return abi;
 }
@@ -208,6 +217,8 @@ rocke_gfx942_attention_dense_spec_t rocke_gfx942_attention_dense_spec_default(vo
     s.window_wave_skip = false;
     s.emit_lse = false;
     s.kv_segments = 1;
+    s.dropout = false;
+    s.dropout_mask = false;
     s.use_additive_bias = false;
     s.qk_lookahead = false;
     s.kv_storage_dtype = NULL;
@@ -769,6 +780,8 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
                         cap,
                         "NOT_YET_IMPLEMENTED: qk_lookahead supports block_m 256 only, without "
                         "LSE, paging or KV segments");
+    if(s->qk_lookahead && (s->dropout || s->dropout_mask))
+        ROCKE_SPEC_FAIL(reason, cap, "NOT_YET_IMPLEMENTED: qk_lookahead does not draw dropout");
     if(s->qk_lookahead && s->o_store_width != kDefaultOStoreWidth)
         ROCKE_SPEC_FAIL(reason,
                         cap,
@@ -776,8 +789,13 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
                         "it stores O through LDS and does not read o_store_width",
                         s->o_store_width);
 
-    if(!rocke_attention_dense_check_kv_segments(
-           &b, s->kv_segments, s->emit_lse, s->use_additive_bias, reason, cap))
+    if(!rocke_attention_dense_check_kv_segments(&b,
+                                                s->kv_segments,
+                                                s->emit_lse,
+                                                s->use_additive_bias,
+                                                s->dropout || s->dropout_mask,
+                                                reason,
+                                                cap))
         return false;
 
     if(rocke_gfx942_attention_dense_resolved_use_v_swizzle(s))

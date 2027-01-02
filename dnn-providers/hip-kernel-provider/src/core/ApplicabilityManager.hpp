@@ -47,6 +47,10 @@ std::size_t minOffloadVariantsFromEnv();
 /// MAX_APPLICABILITY_THREADS). Never less than 1.
 std::size_t resolveTotalThreads(std::size_t pending, std::size_t cpus) noexcept;
 
+/// Whether any SDPA node of @p opGraph names an rng_dump, whose plan getEngineDetails marks
+/// as not serializable: the dump is a second launch that a saved plan cannot restore.
+bool graphWritesDropoutDump(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph);
+
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 /// Applies each of ENGINE_ORDER_RULES (IngestorPacks.hpp), in the table's order, to
 /// @p engineIds: when the rule's two engines are both in the list and the other one comes
@@ -82,6 +86,15 @@ public:
     /// engine whose declared schema is below the graph's floor (graphSchemaFloor) declines it
     /// without running.
     std::vector<int64_t> getApplicableEngineIds(Handle& handle, const IGraph& opGraph);
+
+    /// Hides the base: the engine's details, without the plan-serialization behavior note when
+    /// the graph writes an rng_dump (graphWritesDropoutDump). The SDK's engines write the same
+    /// notes for every graph, but such a plan needs a second launch for the dump, which a saved
+    /// plan cannot restore; without the note the frontend saves the graph alone.
+    void getEngineDetails(Handle& handle,
+                          const IGraph& opGraph,
+                          int64_t engineId,
+                          hipdnnPluginConstData_t& engineDetailsOut);
 
     std::size_t stagedEngineCount() const noexcept;
 

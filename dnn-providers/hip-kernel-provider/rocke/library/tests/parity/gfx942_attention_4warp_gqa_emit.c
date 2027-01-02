@@ -84,6 +84,15 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_waves_per_eu = false;
         s->waves_per_eu = 0;
         break;
+    case 9: /* config 2 with dropout: refused. */
+        set_shape(s, 128, 16, 32, 8, "bf16", 4096, 1, 32);
+        s->dropout = true;
+        break;
+    case 10: /* config 0 with the dropout mask: refused. */
+        set_shape(s, 256, 16, 16, 2, "bf16", 0, 1, 32);
+        s->use_register_pv = true;
+        s->dropout_mask = true;
+        break;
     default:
         return -1;
     }

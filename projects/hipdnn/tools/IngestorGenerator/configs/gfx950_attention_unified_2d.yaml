@@ -4,7 +4,7 @@ engine:
   name: hipkernel:Gfx950AttentionUnified2D
   slug: gfx950_attention_unified_2d
   census_name_symbol: GFX950_ATTENTION_UNIFIED_2D_ENGINE_NAME
-  sdk_version: 1.0.0
+  sdk_version: 1.2.0
   numerical_notes: []
   knobs:
   - tile_size
@@ -65,6 +65,17 @@ kmd_fields:
 - name: emit_lse
   type: int
   default_value: 0
+# 1 for a kernel built with dropout on P, in Philox form (dropout) or reading an explicit
+# mask (dropout_mask); those kernels live in the satellite bundle
+# gfx950_attention_unified_2d_dropout. A kernel that omits the field was built without it (builder_default).
+- name: dropout
+  type: int
+  default_value: 0
+  builder_default: true
+- name: dropout_mask
+  type: int
+  default_value: 0
+  builder_default: true
 specialization:
   metadata_fields:
   - dtype
@@ -81,7 +92,8 @@ specialization:
   - use_mfma_32x32
   - use_transposed_qk_32x32
   - emit_lse
-  matcher_only_fields: []
+  # The dropout satellite's fields: no kernel here is built with them (builder_default).
+  matcher_only_fields: [dropout, dropout_mask]
   vocabulary:
     dtype:
       bf16: BF16

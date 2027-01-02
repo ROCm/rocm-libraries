@@ -116,6 +116,8 @@ rocke_unified_attention_problem_t rocke_unified_attention_problem_default(void)
     p.causal_top_left = false;
     p.right_bound = 0;
     p.emit_lse = false;
+    p.dropout = false;
+    p.dropout_mask = false;
     return p;
 }
 
@@ -123,6 +125,8 @@ bool rocke_unified_attention_problem_validate(const rocke_unified_attention_prob
                                               char* reason,
                                               size_t reason_cap)
 {
+    if(p->dropout && p->dropout_mask)
+        ROCKE_SPEC_FAIL(reason, reason_cap, "dropout and dropout_mask are exclusive");
     if(p->right_bound < -1)
         ROCKE_SPEC_FAIL(reason,
                         reason_cap,
@@ -298,6 +302,11 @@ bool rocke_unified_attention_supports_scalar(const rocke_unified_attention_probl
     if(p->emit_lse)
         return scalar_gate_fail(
             reason, reason_cap, "LSE output is not implemented on the scalar 2D attention path");
+    if(p->dropout || p->dropout_mask)
+        return scalar_gate_fail(reason,
+                                reason_cap,
+                                "%s is not implemented on the scalar 2D attention path",
+                                p->dropout ? "dropout" : "dropout_mask");
     if(p->head_size != 64 && p->head_size != 128 && p->head_size != 192 && p->head_size != 256)
         return scalar_gate_fail(reason, reason_cap, "unsupported head_size %d", p->head_size);
     if(p->block_size != 16 && p->block_size != 32 && p->block_size != 64)

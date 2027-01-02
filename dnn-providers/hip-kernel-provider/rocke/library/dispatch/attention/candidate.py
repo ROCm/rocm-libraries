@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Callable, Mapping, Optional
 
+from kernels.common._attention_dropout import DROPOUT_ROUND_FORMS
 from rocke.dispatch.core import Capability, KernelCandidate, ShapeRange
 from rocke.dispatch.tuning import make_tuned_candidate
 
@@ -19,6 +20,7 @@ from .common import (
     ATTENTION_ABI_VERSION,
     ATTENTION_FEATURES,
     DENSE_ATTENTION_ABI_VERSION,
+    DROPOUT_FEATURES,
     FAMILY,
     UNIFIED_BLOCK_SIZES,
     UNIFIED_DTYPES,
@@ -52,13 +54,34 @@ DENSE_ALGORITHMS = frozenset(
 def _tuning_precheck(variant: AttentionGeometryVariant):
     """Coverage for one geometry variant, judged by ``_unified_path_coverage``
     on the variant's own path: the scalar check with the tiled-only features
-    (additive bias, LSE) stripped, then that path's gate for those features."""
+    (additive bias, LSE, dropout) stripped, then that path's gate for those
+    features."""
 
     def precheck(req):
         problem = _tuning_problem(req)
         return _unified_path_coverage(req, problem, variant.path, variant.arch)
 
     return precheck
+
+
+# Codepaths whose spec refuses dropout: the non-transposed 32x32 bodies hold P
+# in a layout the mask does not follow.
+_NO_DROPOUT_CODEPATHS = frozenset({("gfx950", "wide32"), ("gfx942", "wide32x8")})
+
+
+def _tuning_features(variant: AttentionGeometryVariant) -> frozenset:
+    """The features one unified geometry serves; the gfx942 4-warp GQA builder
+    refuses LSE and dropout (see _GFX942_4WARP_LSE_REFUSAL)."""
+    if variant.builder_kind == "gfx942_4warp_gqa":
+        return ATTENTION_FEATURES
+    features = ATTENTION_FEATURES | {"lse"}
+    if (
+        variant.path == "2d"
+        and variant.arch in DROPOUT_ROUND_FORMS
+        and (variant.arch, variant.codepath) not in _NO_DROPOUT_CODEPATHS
+    ):
+        features |= DROPOUT_FEATURES
+    return features
 
 
 def make_tuning_candidate(
@@ -100,6 +123,8 @@ def make_tuning_candidate(
             include_additive_bias=bias,
             kv_dtype=spec.kernel_spec.kv_storage_dtype,
             emit_lse=bool(getattr(spec.kernel_spec, "emit_lse", False)),
+            dropout=bool(getattr(spec.kernel_spec, "dropout", False)),
+            dropout_mask=bool(getattr(spec.kernel_spec, "dropout_mask", False)),
         )
 
     def bind_torch(request, spec, tensors, **kwargs):
@@ -124,14 +149,7 @@ def make_tuning_candidate(
                 ShapeRange("hdim_q", allowed=UNIFIED_HEAD_SIZES),
                 ShapeRange("kv_block_size", allowed=UNIFIED_BLOCK_SIZES),
             ),
-            # Every unified variant writes LSE except the gfx942 4-warp GQA
-            # builder (see _GFX942_4WARP_LSE_REFUSAL).
-            supports_features=(
-                ATTENTION_FEATURES
-                if variant.builder_kind == "gfx942_4warp_gqa"
-                else ATTENTION_FEATURES | {"lse"}
-            )
-            | frozenset(extra_features),
+            supports_features=_tuning_features(variant) | frozenset(extra_features),
         ),
         space=unified_space(variant),
         base=_tuning_problem,

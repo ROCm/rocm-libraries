@@ -44,7 +44,7 @@ authored_subpath: rocKE/gfx942_attention_dense
 engine:
   name: hipkernel:Gfx942AttentionDense
   census_name_symbol: GFX942_ATTENTION_DENSE_ENGINE_NAME
-  sdk_version: 1.0.0
+  sdk_version: 1.2.0
   numerical_notes: []
   knobs:
   - block_m
@@ -151,6 +151,17 @@ kmd_fields:
   type: int
 - name: use_exp2_fast
   type: int
+# 1 for a kernel built with dropout on P, in Philox form (dropout) or reading an explicit
+# mask (dropout_mask); those kernels live in the satellite bundle
+# gfx942_attention_dense_dropout. A kernel that omits the field was built without it (builder_default).
+- name: dropout
+  type: int
+  default_value: 0
+  builder_default: true
+- name: dropout_mask
+  type: int
+  default_value: 0
+  builder_default: true
 - name: use_additive_bias
   type: int
   default_value: 0
@@ -185,7 +196,8 @@ specialization:
   - use_cfvst
   - use_exp2_fast
   - use_additive_bias
-  matcher_only_fields: []
+  # The dropout satellite's fields: no kernel here is built with them (builder_default).
+  matcher_only_fields: [dropout, dropout_mask]
   vocabulary:
     dtype:
       bf16: BF16

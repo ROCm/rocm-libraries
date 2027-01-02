@@ -311,6 +311,7 @@ bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t*
                                              int segments,
                                              bool emit_lse,
                                              bool additive_bias,
+                                             bool dropout,
                                              char* reason,
                                              size_t reason_cap);
 

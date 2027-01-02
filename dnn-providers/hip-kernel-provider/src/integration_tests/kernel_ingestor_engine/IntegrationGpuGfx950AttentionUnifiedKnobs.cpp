@@ -41,6 +41,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "IngestorIntegrationSupport.hpp"
 #include "ScopedPluginLogCapture.hpp"
 
 using namespace hipdnn_frontend;
@@ -493,7 +494,9 @@ const hipdnn_plugin_sdk::ingestor::DescriptorCatalog& runtimeCatalog()
     return s_catalog;
 }
 
-/// Calls @p visit for every kernel runtimeCatalog() serves @p engine with on SERVED_ARCH.
+/// Calls @p visit for every kernel runtimeCatalog() serves @p engine with on SERVED_ARCH, except
+/// the dropout satellite's: no case here builds a dropout graph, and a satellite kernel's other
+/// metadata equals a home kernel's.
 template <typename Visit>
 void forEachServedKernel(const char* engine, Visit&& visit)
 {
@@ -511,7 +514,10 @@ void forEachServedKernel(const char* engine, Visit&& visit)
         }
         for(const auto& kernel : pack.descriptor.kernels)
         {
-            visit(kernel);
+            if(!detail::builtWithDropout(kernel))
+            {
+                visit(kernel);
+            }
         }
     }
 }

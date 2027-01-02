@@ -166,9 +166,11 @@ typedef struct rocke_attention_tiled_2d_spec
     bool causal_top_left; /* False */
     int right_bound; /* 0 */
     /* gfx950 only (on gfx942, rocke_gfx942_attn2d_build_ctx_init rejects it).
-     * Adds four kernel params, before lse_ptr. Kept last: inserting a field
-     * moves every later one (abi.h). */
+     * Adds four kernel params, before lse_ptr. New fields go at the end:
+     * inserting a field moves every later one (abi.h). */
     bool use_additive_bias; /* False */
+    bool dropout; /* False (Python kw_only) */
+    bool dropout_mask; /* False (Python kw_only) */
 } rocke_attention_tiled_2d_spec_t;
 
 /* Materialise every defaulted field (the dataclass defaults). The required

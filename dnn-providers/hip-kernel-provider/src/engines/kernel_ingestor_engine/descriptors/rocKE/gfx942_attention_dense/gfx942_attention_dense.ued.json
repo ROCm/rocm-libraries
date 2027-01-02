@@ -2,7 +2,7 @@
   "version": "1.0",
   "id": "a74a5afb-30c0-41c2-8006-501d2961f808",
   "name": "hipkernel:Gfx942AttentionDense",
-  "sdk_version": "1.0.0",
+  "sdk_version": "1.2.0",
   "graph_match": {
     "native": "hipkernel.gfx942_attention_dense.graph_match"
   },

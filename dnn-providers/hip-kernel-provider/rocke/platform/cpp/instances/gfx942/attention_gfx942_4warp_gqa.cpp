@@ -62,6 +62,9 @@ static void fwg_set_msg(char* out, size_t cap, const char* m)
     snprintf(out, cap, "%s", m ? m : "");
 }
 
+/* Python: attention_unified._GFX942_4WARP_DROPOUT_REFUSAL. */
+#define FWG_DROPOUT_REFUSAL "dropout is not implemented on the gfx942 4-warp GQA builder"
+
 static void fwg_fail(rocke_ir_builder_t* b, rocke_status_t st, const char* m)
 {
     if(b->status != ROCKE_OK)
@@ -154,6 +157,11 @@ bool rocke_gfx942_attention_4warp_gqa_supports_spec(const rocke_attention_tiled_
                                                     char* reason,
                                                     size_t reason_cap)
 {
+    if(spec != NULL && (spec->dropout || spec->dropout_mask))
+    {
+        fwg_set_msg(reason, reason_cap, FWG_DROPOUT_REFUSAL);
+        return false;
+    }
     return fwg_supports_spec(spec, arch, true, reason, reason_cap);
 }
 
@@ -1408,6 +1416,11 @@ static rocke_kernel_def_t*
                  ROCKE_ERR_NOTIMPL,
                  "LSE output is not implemented on the gfx942 4-warp GQA builder (finite "
                  "-1e30 max sentinel, no l == 0 guard, fixed 17-argument ABI)");
+        return NULL;
+    }
+    if(spec->dropout || spec->dropout_mask)
+    {
+        fwg_fail(b, ROCKE_ERR_NOTIMPL, FWG_DROPOUT_REFUSAL);
         return NULL;
     }
     if(spec->use_i64_kv_addr)

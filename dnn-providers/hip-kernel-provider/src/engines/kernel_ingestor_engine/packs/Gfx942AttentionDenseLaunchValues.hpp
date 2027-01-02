@@ -121,6 +121,15 @@ inline constexpr std::string_view GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED
                                       attention_dense::AttentionDenseContractRole::BIAS)
           .symbol;
 
+/// The dropout contracts: the current contract's arguments and values with a dropout kernel's
+/// block before the twelve strides (after any lse_ptr) and the `dropout.*` values of its form:
+/// drawn from a probability, seed and offset (`.dropout.v1`), or read from the graph's mask and
+/// scale (`.dropout_mask.v1`). New dropout plans are saved under them.
+inline constexpr std::string_view GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1
+    = "hipkernel.gfx942_attention_dense.dispatch.dropout.v1";
+inline constexpr std::string_view GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1
+    = "hipkernel.gfx942_attention_dense.dispatch.dropout_mask.v1";
+
 /// Everything a gfx942 dense-attention launch is computed from.
 using Gfx942AttentionDenseLaunchInputs = AttentionDenseLaunchInputs;
 
@@ -129,12 +138,12 @@ using Gfx942AttentionDenseLaunchInputs = AttentionDenseLaunchInputs;
 /// shared matching and dispatch apply. Process-lifetime.
 const attention_dense::AttentionDenseArch& gfx942AttentionDenseArch();
 
-/// Reads the values of the strided contract, the strided bias contract, or of the
-/// `hipkernel.gfx942_attention_dense.dispatch.v1` or `.v2` contract (the legacy ones differ
-/// in the bias values v2 adds and the kernel arguments the launch passes). `block_m` must be
-/// one gfx942 builds: a positive multiple of 32 within a 1024-thread workgroup. For every
-/// other rule, including those for the strides, the stats, the grid and the bias values, see
-/// attention_dense::readLaunchInputs.
+/// Reads the values of the strided contract, the strided bias contract, a dropout contract (which
+/// adds its form's values), or of the `hipkernel.gfx942_attention_dense.dispatch.v1` or `.v2`
+/// contract (the legacy ones differ in the bias values v2 adds and the kernel arguments the launch
+/// passes). `block_m` must be one gfx942 builds: a positive multiple of 32 within a 1024-thread
+/// workgroup. For every other rule, including those for the strides, the stats, the grid and the
+/// bias values, see attention_dense::readLaunchInputs.
 ///
 /// @throws HipdnnPluginException with a load refusal when the dispatch name is none of
 ///         those contracts, or when a value is missing, extra, of another type or out of range.

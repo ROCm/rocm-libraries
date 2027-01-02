@@ -10,7 +10,8 @@ exclusion both arches share, then ``candidateReadsStrides``, one function per ar
 decides from the full spec (``kernels.<arch>.attention_dense.body_serves_strides``). This
 script asks rocKE, for the engine's census to compare.
 
-    gfx950=PATH gfx942=PATH      each PATH the arch's shipped ``*_attention_dense.kdp.json``
+    gfx950=PATH gfx942=PATH      each PATH a shipped ``*_attention_dense.kdp.json`` of the arch;
+                                 an arch repeats for its home catalog and each satellite
 
 Rows, one per line, ``{arch, kernel, variant, {overrides}, served}``:
 

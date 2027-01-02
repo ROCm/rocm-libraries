@@ -1037,10 +1037,12 @@ static rocke_status_t _op_memref_cooperative_global_store(rocke_h_lowerer_t* lw,
 
 /* ========================= global pointer arith ========================= */
 
-/* Python _op_tile_global_ptr_add */
+/* Python _op_tile_global_ptr_add: a byte step; the result keeps the pointer's
+ * element type, so indexing it counts elements. */
 static rocke_status_t _op_tile_global_ptr_add(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
     rocke_value_t *ptr, *off;
+    const char* hip_type;
     if(!rocke_h_live(lw))
     {
         return lw->status;
@@ -1051,9 +1053,12 @@ static rocke_status_t _op_tile_global_ptr_add(rocke_h_lowerer_t* lw, const rocke
     }
     ptr = op->operands[0];
     off = op->operands[1];
+    hip_type = rocke_h_type_to_hip(lw, op->results[0]->type);
     rocke_h_emitf(lw,
-                  "const char* %s = (const char*)%s + (int64_t)%s;",
+                  "%s %s = (%s)((const char*)%s + (int64_t)%s);",
+                  hip_type,
                   rocke_h_name(lw, op->results[0]),
+                  hip_type,
                   rocke_h_name(lw, ptr),
                   rocke_h_name(lw, off));
     return lw->status;

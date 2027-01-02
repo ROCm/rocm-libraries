@@ -10,6 +10,7 @@
 #include <cstring>
 #include <latch>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -140,6 +141,47 @@ int main()
     qkla.qk_lookahead = true;
     if(!refused(b, &qkla, "gfx942", ROCKE_ERR_NOTIMPL, "NOT_YET_IMPLEMENTED"))
         return 1;
+
+    // The dropout refusals come from the shared form check and from qk_lookahead.
+    const std::string invalid_prefix
+        = "unsupported gfx942 attention_dense spec: invalid Gfx942AttentionDenseSpec: ";
+    Spec both_forms = grid;
+    both_forms.dropout = both_forms.dropout_mask = true;
+    if(!refused(b,
+                &both_forms,
+                nullptr,
+                ROCKE_ERR_VALUE,
+                (invalid_prefix + "dropout and dropout_mask are exclusive").c_str()))
+        return 1;
+    for(const bool mask : {false, true})
+    {
+        const std::string name = mask ? "dropout_mask" : "dropout";
+        Spec form = grid;
+        (mask ? form.dropout_mask : form.dropout) = true;
+        Spec split = form;
+        split.kv_segments = 2;
+        Spec fp8 = form;
+        fp8.kv_storage_dtype = "fp8e4m3";
+        Spec lookahead = qkla;
+        (mask ? lookahead.dropout_mask : lookahead.dropout) = true;
+        if(!refused(b,
+                    &split,
+                    nullptr,
+                    ROCKE_ERR_VALUE,
+                    (invalid_prefix + name + " is not supported with kv_segments > 1").c_str())
+           || !refused(b,
+                       &fp8,
+                       nullptr,
+                       ROCKE_ERR_VALUE,
+                       (invalid_prefix + name + " is not supported with fp8 KV storage").c_str())
+           || !refused(b,
+                       &lookahead,
+                       nullptr,
+                       ROCKE_ERR_VALUE,
+                       "unsupported gfx942 attention_dense spec: NOT_YET_IMPLEMENTED: "
+                       "qk_lookahead does not draw dropout"))
+            return 1;
+    }
 
     for(const Spec* seed : {&grid, &persistent})
     {

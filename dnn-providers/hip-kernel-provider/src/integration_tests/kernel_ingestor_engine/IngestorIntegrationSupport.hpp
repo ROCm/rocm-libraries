@@ -286,8 +286,23 @@ inline const hipdnn_plugin_sdk::ingestor::DescriptorCatalog& runtimeCatalog()
     return s_catalog;
 }
 
+// A kernel built with dropout lives in a dropout satellite bundle and serves only graphs with
+// dropout, which no catalog scan here builds, while its other metadata equals a home kernel's.
+inline constexpr std::array<const char*, 2> DROPOUT_FIELDS{"dropout", "dropout_mask"};
+
+inline bool builtWithDropout(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel)
+{
+    return std::any_of(DROPOUT_FIELDS.begin(), DROPOUT_FIELDS.end(), [&kernel](const char* field) {
+        const auto value = kernel.metadata.find(field);
+        const auto* set
+            = value == kernel.metadata.end() ? nullptr : std::get_if<int64_t>(&value->second);
+        return set != nullptr && *set == 1;
+    });
+}
+
 // Calls visit for each kernel that runtimeCatalog() serves engine with: each kernel of each
-// pack that is not conflicted, belongs to engine.name and lists engine.arch.
+// pack that is not conflicted, belongs to engine.name and lists engine.arch, and is not
+// built with dropout.
 template <typename Visit>
 void forEachServedKernel(const ServedEngine& engine, Visit&& visit)
 {
@@ -305,7 +320,10 @@ void forEachServedKernel(const ServedEngine& engine, Visit&& visit)
         }
         for(const auto& kernel : pack.descriptor.kernels)
         {
-            visit(kernel);
+            if(!builtWithDropout(kernel))
+            {
+                visit(kernel);
+            }
         }
     }
 }

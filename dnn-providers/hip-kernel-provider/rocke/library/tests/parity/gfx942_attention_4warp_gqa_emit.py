@@ -11,7 +11,8 @@
 # The specs are the ones _tiled_spec_from_problem produces for the routed
 # cohorts (num_warps=1, tile_size=max(32, block_size), block_m_per_warp=32,
 # waves_per_eu=2), covering the D256 lean body, the D128 double-buffer pipe with
-# and without the GQA head-fold, and the D128 block_size=64 single-buffer body.
+# and without the GQA head-fold, and the D128 block_size=64 single-buffer body;
+# configs 9 and 10 add dropout, which both engines refuse.
 from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec,
     build_gfx942_4warp_gqa,
@@ -138,6 +139,18 @@ _CONFIGS = {
         tile_size=32,
         waves_per_eu=None,
     ),
+}
+# Dropout on both bodies: the builder has none, so both engines refuse it
+# rather than build a kernel without the mask.
+_CONFIGS[9] = dict(_CONFIGS[2], dropout=True)
+_CONFIGS[10] = dict(_CONFIGS[0], dropout_mask=True)
+
+# Configs both engines must reject, with the reason each one pins: run_diff
+# requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
+# reason, a typo included).
+_EXPECTED_REJECTIONS = {
+    9: r"dropout is not implemented on the gfx942 4-warp GQA builder",
+    10: r"dropout is not implemented on the gfx942 4-warp GQA builder",
 }
 
 

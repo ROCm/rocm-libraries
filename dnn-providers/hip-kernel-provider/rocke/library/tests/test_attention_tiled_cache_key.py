@@ -157,6 +157,8 @@ _FEATURES = (
     (0, False, "softcap"),
     (0, False, "alibi"),
     (0, False, "lse"),
+    (0, False, "dropout"),
+    (128, False, "dropout_mask"),
 )
 
 
@@ -184,6 +186,8 @@ def _static_grid(arch):
             softcap=30.0 if bias == "softcap" else 0.0,
             use_alibi=bias == "alibi",
             emit_lse=bias == "lse",
+            dropout=bias == "dropout",
+            dropout_mask=bias == "dropout_mask",
         )
 
 
@@ -227,8 +231,8 @@ _ENV_STATES = {
 # Rough single-core seconds of the sweep's heavy cases, so the CI shards share
 # them (rocke.tests.ctest_shard); the gfx1250 cases are light.
 _SWEEP_SHARD_COSTS = {
-    ("2d", "gfx950"): 12,
-    ("2d", "gfx942"): 10,
+    ("2d", "gfx950"): 15,
+    ("2d", "gfx942"): 13,
     ("3d", "gfx950"): 7,
     ("3d", "gfx942"): 7,
 }

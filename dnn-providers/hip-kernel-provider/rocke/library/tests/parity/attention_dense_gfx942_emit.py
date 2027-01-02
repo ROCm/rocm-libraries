@@ -448,6 +448,31 @@ _CONFIGS = (
         emit_lse=True,
         kv_storage_dtype="fp8e4m3",
     ),  # 174: fp8 KV D128 fp16 bottom-right + LSE
+    # --- 175..190: dropout on P: Philox (dropout) and the explicit mask ---
+    dict(dropout=True),  # 175: dropout, D128 bf16 causal (CFVST)
+    dict(dropout_mask=True),  # 176: explicit mask, same body
+    dict(dropout=True, emit_lse=True),  # 177: dropout + LSE
+    dict(dropout_mask=True, emit_lse=True, **_PERSIST),  # 178: persistent mask + LSE
+    dict(dropout=True, **_PERSIST),  # 179: persistent dropout
+    dict(
+        dropout=True, head_size=64, dtype="fp16", causal=False
+    ),  # 180: dropout D64 fp16 full
+    dict(
+        dropout_mask=True, head_size=64, block_n=128, waves_per_eu=4
+    ),  # 181: mask D64 BN128 (all sub-tiles)
+    dict(dropout=True, **_PAGED),  # 182: paged window dropout (baked shape)
+    dict(dropout_mask=True, **_PAGED),  # 183: paged window mask (baked shape)
+    dict(dropout=True, emit_lse=True, **_BIAS),  # 184: dropout + bias + LSE
+    dict(dropout_mask=True, **_BIAS),  # 185: mask + bias
+    dict(dropout=True, pv_loop_order="k_major"),  # 186: dropout, k-major PV
+    dict(dropout=True, **_KDBVPF),  # 187: dropout on the KDB/VPF pipeline
+    dict(dropout_mask=True, **_KDBVPF),  # 188: mask on the KDB/VPF pipeline
+    dict(
+        dropout=True, causal_bottom_right=True, causal_diag_split=True
+    ),  # 189: dropout, bottom-right diag split
+    dict(
+        dropout_mask=True, sliding_window=128, window_wave_skip=True
+    ),  # 190: mask in the window wave skip
 )
 
 
