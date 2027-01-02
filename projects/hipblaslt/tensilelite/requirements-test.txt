@@ -69,5 +69,5 @@ tzdata==2026.6
     # via
     #   pandas
     #   python-dateutil
-ujson==5.12.0
+ujson==6.0.0
     # via tensilelite
