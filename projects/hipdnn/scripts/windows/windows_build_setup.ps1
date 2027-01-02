@@ -78,12 +78,20 @@ if (-not $SkipPrerequisites) {
     $vsOverride += "--add Microsoft.VisualStudio.Component.VC.CMake.Project "
     $vsOverride += "--add Microsoft.VisualStudio.Component.VC.ATL "
     $vsOverride += "--add Microsoft.VisualStudio.Component.Windows11SDK.22621 "
-    $vsOverride += "--installPath `"$VsBuildToolsPath`" --quiet --wait"
-    winget install --id Microsoft.VisualStudio.2022.BuildTools --source winget --override "$vsOverride" @wingetArgs
-    if ($LASTEXITCODE -eq 0) {
+    # A trailing backslash would escape the closing quote below.
+    $vsInstallPath = $VsBuildToolsPath.TrimEnd('\')
+    $vsOverride += "--installPath \`"$vsInstallPath\`" --quiet --wait"
+    # Windows PowerShell 5.1 drops the quotes embedded in a native-command
+    # argument, which splits --override at every space in the install path.
+    # Start-Process passes this command line through verbatim, so the \"
+    # escapes reach winget and keep the install path quoted.
+    $vsWingetCmdLine = "install --id Microsoft.VisualStudio.2022.BuildTools --source winget " +
+        "--override `"$vsOverride`" $($wingetArgs -join ' ')"
+    $vsInstall = Start-Process -FilePath winget -ArgumentList $vsWingetCmdLine -NoNewWindow -Wait -PassThru
+    if ($vsInstall.ExitCode -eq 0) {
         Write-Success "Visual Studio Build Tools installed/updated"
     } else {
-        Write-Warning "VS Build Tools install exited with code $LASTEXITCODE (may already be installed)"
+        Write-Warning "VS Build Tools install exited with code $($vsInstall.ExitCode) (may already be installed)"
     }
 
     # Install Git
