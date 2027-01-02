@@ -1,0 +1,79 @@
+# Source of truth for the shipped hipkernel:ConvFwdBiasActFmaIgemm catalog: a
+# forward convolution followed by an optional per-output-channel bias ADD and a forward
+# activation, for gfx1100, gfx1151 and gfx1201. It is the rocKE FMA implicit-GEMM
+# kernel of hipkernel:ConvFwdFmaIgemm (kernels/common/conv_fwd_fma_igemm.py, see
+# configs/conv_fwd_fma_igemm.yaml) built with its bias and activation epilogues
+# (has_bias, has_act). The activation, its parameters and whether the graph has a bias
+# are kernel arguments, so there is one kernel per dtype x layout x output-channel
+# tile, as for the conv + bias engine.
+#
+# The native matcher (ConvFwdBiasActFmaIgemmNative.cpp) admits conv_fprop ->
+# ADD(bias) -> activation and conv_fprop -> activation, every intermediate virtual, for
+# the activations the kernel emits, and picks the tile from the output channels per
+# group, so each graph has one candidate. Every kernel compiles for its shard's LLVM
+# generic processor (target: generic).
+
+dialect: packaged
+authored_subpath: rocKE/conv_fwd_bias_act_fma_igemm
+engine:
+  name: hipkernel:ConvFwdBiasActFmaIgemm
+  # The native matcher declines override-shape graphs.
+  sdk_version: "1.0.0"
+  knobs: []
+  heuristic: native
+
+kmd_fields:
+- name: dtype
+  type: string
+- name: channels_last
+  type: int
+- name: tile_n
+  type: int
+
+specialization:
+  metadata_fields:
+  - dtype
+  - channels_last
+  - tile_n
+  matcher_only_fields: []
+  vocabulary:
+    dtype: {fp32: FLOAT, fp16: HALF, bf16: BFLOAT16}
+  bindings:
+    dtype: {field: dtype}
+    channels_last: {field: channels_last}
+    tile_n: {field: tile_n}
+
+graph_match:
+  shape: shared_shape
+  discriminator: none
+
+kernel_source_kind: rocke
+workspace_policy: none
+
+packs:
+- name: conv_fwd_bias_act_fma_igemm
+  arch: [gfx1100, gfx1151, gfx1201]
+  kernel_defaults:
+    kind: rocke
+    source: kernels/common/conv_fwd_fma_igemm.py
+    builder: build_conv_fwd_fma_igemm
+    target: generic
+  variants:
+  - name: conv_fwd_bias_act_fma_igemm.{dtype}_cl{channels_last}_n{tile_n}
+    metadata: [dtype, channels_last, tile_n]
+    vocabulary:
+      dtype: {fp32: FLOAT, fp16: HALF, bf16: BFLOAT16}
+    spec_order: [dtype, channels_last, tile_n, has_bias, has_act]
+    spec_defaults:
+      has_bias: true
+      has_act: true
+    shape_axes:
+      dtype: [fp32, fp16, bf16]
+      channels_last: [false, true]
+    knob_sets:
+      tile:
+      - {tile_n: 32}
+      - {tile_n: 64}
+      - {tile_n: 128}
+    shapes:
+    - {knobs: tile}

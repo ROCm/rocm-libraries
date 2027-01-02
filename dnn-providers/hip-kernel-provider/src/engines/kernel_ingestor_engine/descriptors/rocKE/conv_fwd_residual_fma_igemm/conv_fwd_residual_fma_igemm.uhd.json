@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "b9dacaf9-998c-41f6-860b-ded25dcb59c0",
+  "name": "ConvFwdResidualFmaIgemm selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.conv_fwd_residual_fma_igemm.score"
+  }
+}

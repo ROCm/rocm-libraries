@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "id": "374e0616-45fa-4aaa-b979-fe4a715c9ded",
+  "name": "hipkernel:ConvFwdBiasFmaIgemm",
+  "sdk_version": "1.0.0",
+  "graph_match": {
+    "native": "hipkernel.conv_fwd_bias_fma_igemm.graph_match"
+  },
+  "metadata": "8a4c7d5d-b0e7-4e60-b399-40fb06f9cd5e",
+  "sort_kernel_catalog": {
+    "default": "27013285-e323-47e7-8054-805a4d8edada"
+  }
+}
