@@ -71,8 +71,6 @@ bool validateConv(const ConvProblem& problem,
     return v8_sample::matches("y", yRef, y, tolerance, tolerance);
 }
 
-// Overhead mode.
-
 using Clock = std::chrono::steady_clock;
 
 constexpr int WARMUP_CALLS = 100;

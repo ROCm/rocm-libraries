@@ -191,11 +191,9 @@ struct ExitHookRetiringDelete
 template <typename Derived, typename PluginManagerType, typename PluginType>
 class PluginResourceManagerBase
 {
-    // Allow derived class to access private constructors
     friend Derived;
 
 private:
-    // Private constructors for CRTP (only accessible via Derived)
     PluginResourceManagerBase() = default;
 
     explicit PluginResourceManagerBase(std::shared_ptr<PluginManagerType> pm)
@@ -203,7 +201,6 @@ private:
     {
     }
 
-    // Allow moving (private, only accessible via Derived)
     PluginResourceManagerBase(PluginResourceManagerBase&& other) noexcept
         : _pm(std::move(other._pm))
     {
@@ -218,7 +215,6 @@ private:
         return *this;
     }
 
-    // Virtual destructor (protected to prevent direct instantiation via base pointer)
     virtual ~PluginResourceManagerBase() = default;
 
 public:

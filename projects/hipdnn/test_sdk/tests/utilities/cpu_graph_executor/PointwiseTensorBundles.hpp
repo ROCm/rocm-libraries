@@ -27,7 +27,6 @@ struct PointwiseUnaryTensorBundle : public hipdnn_test_sdk::utilities::GraphTens
             = node.attributesAs<hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes>();
 
         randomizeTensor(attributes.in_0_tensor_uid(), -2.0f, 2.0f, seed);
-        // Output tensor not randomized - computed by operation
     }
 };
 
@@ -46,7 +45,6 @@ struct PointwiseBinaryTensorBundle : public hipdnn_test_sdk::utilities::GraphTen
 
         randomizeTensor(attributes.in_0_tensor_uid(), -1.0f, 1.0f, seed);
         randomizeTensor(attributes.in_1_tensor_uid().value(), -1.0f, 1.0f, seed + 1);
-        // Output tensor not randomized - computed by operation
     }
 };
 

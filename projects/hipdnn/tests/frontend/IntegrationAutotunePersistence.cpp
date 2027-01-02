@@ -1,10 +1,6 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Integration test for autotune config file persistence round-trip.
-// Autotunes to a JSON config file, then verifies the config can be loaded
-// via HIPDNN_HEUR_CONFIG_PATH to rebuild and execute the graph.
-
 #include <filesystem>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -30,11 +26,9 @@ class IntegrationAutotunePersistence : public hipdnn_tests::AutotuneIntegrationF
 protected:
     void TearDown() override
     {
-        // Clean up temp config file if it exists
         std::error_code ec;
         std::filesystem::remove(_configFile, ec);
 
-        // Ensure the env var is always cleared
         hipdnn_data_sdk::utilities::unsetEnv("HIPDNN_HEUR_CONFIG_PATH");
 
         AutotuneIntegrationFixture::TearDown();
@@ -44,10 +38,8 @@ protected:
         = std::filesystem::temp_directory_path() / "test_autotune_persistence_config.json";
 };
 
-// Test: autotune -> save config -> set override env -> build() -> execute() -> verify success
 TEST_F(IntegrationAutotunePersistence, ConfigFileRoundTrip)
 {
-    // Phase 1: Autotune and write config file
     {
         ConvGraphBundle bundle;
         createBuiltConvGraph("autotune_persistence_test_conv", bundle);
@@ -80,7 +72,6 @@ TEST_F(IntegrationAutotunePersistence, ConfigFileRoundTrip)
         ASSERT_TRUE(results[0].succeeded) << "Winning engine did not succeed";
     }
 
-    // Phase 2: Build a new graph using the override config file
     {
         hipdnn_data_sdk::utilities::setEnv("HIPDNN_HEUR_CONFIG_PATH", _configFile.string().c_str());
 

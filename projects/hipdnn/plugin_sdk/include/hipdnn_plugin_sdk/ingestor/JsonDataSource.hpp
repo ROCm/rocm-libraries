@@ -80,7 +80,7 @@ public:
         std::vector<Segment> segs;
         if(!tokenize(path, segs))
         {
-            return {}; // malformed path -> not found
+            return {};
         }
         const nlohmann::json* cur = &_doc;
         for(const auto& seg : segs)
@@ -89,7 +89,7 @@ public:
             {
                 if(!cur->is_array())
                 {
-                    return {}; // subscript on a non-array
+                    return {};
                 }
                 std::size_t idx = 0;
                 if(!parseIndex(seg.text, idx) || idx >= cur->size())
@@ -137,15 +137,15 @@ private:
         std::size_t pos = 0;
         if(!raw.empty() && raw[0] == VARIABLE_SIGIL)
         {
-            ++pos; // strip the variable sigil
+            ++pos;
         }
         if(pos == raw.size())
         {
-            return false; // no location named
+            return false;
         }
         if(raw[pos] == '.')
         {
-            return false; // leading empty segment
+            return false;
         }
         bool afterSubscript = false;
         while(pos < raw.size())
@@ -165,7 +165,7 @@ private:
             {
                 if(raw[pos] == '.')
                 {
-                    ++pos; // skip the key separator
+                    ++pos;
                 }
                 else if(afterSubscript)
                 {
@@ -177,7 +177,7 @@ private:
                 const std::size_t end = (next == std::string::npos) ? raw.size() : next;
                 if(end == pos)
                 {
-                    return false; // empty segment
+                    return false;
                 }
                 out.push_back({false, raw.substr(pos, end - pos)});
                 pos = end;
@@ -267,7 +267,7 @@ private:
         {
             if(depth >= MAX_VALUE_DEPTH)
             {
-                return {}; // deeper than a Value may nest
+                return {};
             }
             Value::Array a;
             a.reserve(j.size());
@@ -277,7 +277,7 @@ private:
             }
             return {std::move(a)};
         }
-        return {}; // null or object -> not representable, treated as null
+        return {};
     }
 
     nlohmann::json _doc;

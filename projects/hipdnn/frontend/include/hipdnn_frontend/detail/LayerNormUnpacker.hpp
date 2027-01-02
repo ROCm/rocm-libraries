@@ -20,13 +20,11 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::LayernormAttributes& attributes)
 {
-    // Unpack X (input) tensor
     std::shared_ptr<graph::TensorAttributes> xTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_LAYERNORM_X_EXT, tensorMap, xTensor, "layernorm X tensor"));
     attributes.set_x(xTensor);
 
-    // Unpack Scale tensor
     std::shared_ptr<graph::TensorAttributes> scaleTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_LAYERNORM_SCALE_EXT,
@@ -35,7 +33,6 @@ namespace hipdnn_frontend::detail
                                                "layernorm Scale tensor"));
     attributes.set_scale(scaleTensor);
 
-    // Unpack Bias tensor
     std::shared_ptr<graph::TensorAttributes> biasTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_LAYERNORM_BIAS_EXT,
@@ -44,7 +41,6 @@ namespace hipdnn_frontend::detail
                                                "layernorm Bias tensor"));
     attributes.set_bias(biasTensor);
 
-    // Unpack Epsilon tensor
     std::shared_ptr<graph::TensorAttributes> epsilonTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_LAYERNORM_EPSILON_EXT,
@@ -53,13 +49,11 @@ namespace hipdnn_frontend::detail
                                                "layernorm Epsilon tensor"));
     attributes.set_epsilon(epsilonTensor);
 
-    // Unpack Y (output) tensor
     std::shared_ptr<graph::TensorAttributes> yTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_LAYERNORM_Y_EXT, tensorMap, yTensor, "layernorm Y tensor"));
     attributes.set_y(yTensor);
 
-    // Unpack optional Mean tensor
     std::shared_ptr<graph::TensorAttributes> meanTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_LAYERNORM_MEAN_EXT,
@@ -71,7 +65,6 @@ namespace hipdnn_frontend::detail
         attributes.set_mean(meanTensor);
     }
 
-    // Unpack optional InvVariance tensor
     std::shared_ptr<graph::TensorAttributes> invVarianceTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_LAYERNORM_INV_VARIANCE_EXT,
@@ -83,7 +76,6 @@ namespace hipdnn_frontend::detail
         attributes.set_inv_variance(invVarianceTensor);
     }
 
-    // Unpack forward phase
     hipdnnNormFwdPhase_t fwdPhase{};
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(opDesc,
                                                HIPDNN_ATTR_OPERATION_LAYERNORM_FWD_PHASE_EXT,
@@ -97,7 +89,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_forward_phase(phase);
 
-    // Unpack normalized dim count
     int64_t normalizedDimCount = 0;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrScalar(opDesc,
@@ -107,7 +98,6 @@ namespace hipdnn_frontend::detail
                                 "layernorm normalized dim count"));
     attributes.set_normalized_dim_count(normalizedDimCount);
 
-    // Unpack compute data type
     auto [dt, dtErr] = unpackGraphDataType(
         opDesc, HIPDNN_ATTR_LAYERNORM_COMP_TYPE_EXT, "layernorm compute data type");
     if(dtErr.is_bad())
@@ -116,7 +106,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

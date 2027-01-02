@@ -41,7 +41,6 @@ public:
 
     Error pre_validate_node() const override
     {
-        // Validate required input tensors
         HIPDNN_RETURN_IF_FALSE(
             attributes.get_doutput(),
             ErrorCode::ATTRIBUTE_NOT_SET,
@@ -61,7 +60,6 @@ public:
             ErrorCode::ATTRIBUTE_NOT_SET,
             "MoeGroupedMatmulBwdNode missing dweight (output) for pre-validation");
 
-        // Validate required tensor dimensions
         HIPDNN_RETURN_IF_TRUE(
             attributes.get_doutput()->get_dim().empty(),
             ErrorCode::ATTRIBUTE_NOT_SET,
@@ -80,7 +78,6 @@ public:
         // dweight dimensions are intentionally not checked here; they are inferred (or, when
         // caller-supplied, validated against the inferred shape) in infer_properties_node().
 
-        // Custom validation checks
         const auto doutputTensor = attributes.get_doutput();
         const auto tokenTensor = attributes.get_token();
         const auto firstTokenOffsetTensor = attributes.get_first_token_offset();
@@ -116,7 +113,6 @@ public:
                             ErrorCode::INVALID_VALUE,
                             "MoE token tensor must have a singleton leading dimension");
 
-        // Validate doutput dim[1] (token count) matches token dim[1]
         HIPDNN_RETURN_IF_NE(doutputTensor->get_dim()[1],
                             tokenTensor->get_dim()[1],
                             ErrorCode::INVALID_VALUE,
@@ -148,7 +144,6 @@ public:
 
     Error infer_properties_node() override
     {
-        // Validate required tensor pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_doutput(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "MoeGroupedMatmulBwdNode missing doutput for setting properties");

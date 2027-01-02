@@ -115,7 +115,6 @@ public:
     std::unordered_map<OutputNames, std::shared_ptr<TensorAttributes>> outputs;
 
     // NOLINTBEGIN(readability-identifier-naming)
-    // Boolean flags
     bool alibi_mask = false;
     bool padding_mask = false;
     /**
@@ -128,7 +127,6 @@ public:
     bool causal_mask = false;
     bool causal_mask_bottom_right = false;
 
-    // Scalar attributes
     std::optional<float> dropout_probability;
     std::optional<float> attn_scale_value;
     /// Left diagonal-band bound: each query row keeps this many keys, including the diagonal;
@@ -137,7 +135,6 @@ public:
     /// Right diagonal-band bound: keys up to this many past the diagonal are kept; -1 is unbounded.
     std::optional<int64_t> right_bound;
 
-    // Enum attributes
     DiagonalAlignment diagonal_alignment = DiagonalAlignment::TOP_LEFT;
 
     // Backward-only requests and packed-layout spans (cuDNN set_deterministic_algorithm /
@@ -152,8 +149,6 @@ public:
     std::optional<int64_t> max_total_seq_len_kv;
 
     // NOLINTEND(readability-identifier-naming)
-
-    // -- Input tensor getters --
 
     // NOLINTNEXTLINE(readability-identifier-naming)
     std::shared_ptr<TensorAttributes> get_q() const
@@ -237,8 +232,6 @@ public:
         return getInput(InputNames::SINK_TOKEN);
     }
 
-    // -- Output tensor getters --
-
     // NOLINTNEXTLINE(readability-identifier-naming)
     std::shared_ptr<TensorAttributes> get_dq() const
     {
@@ -272,8 +265,6 @@ public:
     {
         return getOutput(OutputNames::RNG_DUMP);
     }
-
-    // -- Input tensor setters --
 
     // NOLINTNEXTLINE(readability-identifier-naming)
     SdpaBackwardAttributes& set_q(const std::shared_ptr<TensorAttributes>& value)
@@ -447,8 +438,6 @@ public:
         return setInput(InputNames::SINK_TOKEN, std::move(value));
     }
 
-    // -- Output tensor setters --
-
     // NOLINTNEXTLINE(readability-identifier-naming)
     SdpaBackwardAttributes& set_dq(const std::shared_ptr<TensorAttributes>& value)
     {
@@ -514,8 +503,6 @@ public:
     {
         return setOutput(OutputNames::RNG_DUMP, std::move(value));
     }
-
-    // -- Scalar/flag setters --
 
     // NOLINTNEXTLINE(readability-identifier-naming)
     SdpaBackwardAttributes& set_alibi_mask(bool value)

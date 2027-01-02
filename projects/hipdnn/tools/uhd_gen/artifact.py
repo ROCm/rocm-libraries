@@ -698,10 +698,6 @@ def is_grouped_tree(data: bytes) -> bool:
     return GbdtModel.GetRootAs(bytearray(data), 0).GroupsLength() > 0
 
 
-# --------------------------------------------------------------------------------------
-# linear_data (linear_model.fbs): the checks of LinearDataAdapter::loadFromBuffer
-# --------------------------------------------------------------------------------------
-
 LINEAR_MODEL_IDENTIFIER = b"HLIN"
 
 
@@ -961,10 +957,6 @@ def linear_features_hash(data: bytes) -> str:
     recorded = LinearModel.GetRootAs(bytearray(data), 0).FeaturesHash()
     return recorded.decode("utf-8") if recorded is not None else ""
 
-
-# --------------------------------------------------------------------------------------
-# mlp_data (mlp_model.fbs): the checks of MlpDataAdapter::loadFromBuffer
-# --------------------------------------------------------------------------------------
 
 MLP_MODEL_IDENTIFIER = b"HMLP"
 #: `MlpDataAdapter::MAX_ARTIFACT_BYTES`: it loads nothing larger.

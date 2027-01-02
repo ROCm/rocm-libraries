@@ -34,16 +34,10 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationBlockScaleDequantizeDescriptorLowering : public IntegrationTestFixture
 {
 };
 
-// Builds a block scale dequantize graph via the frontend API, lowers it to the backend
-// via build_operation_graph_via_descriptors, retrieves the serialized graph,
-// and verifies all tensor and operation attributes match the values set
-// in the frontend.
 TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, BlockScaleDequantizeGraphRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -70,17 +64,14 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, BlockScaleDequantizeGr
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors --
     ASSERT_EQ(graphT.tensors.size(), 3u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_BSD_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_BSD_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -89,7 +80,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, BlockScaleDequantizeGr
     EXPECT_EQ(xT->strides, toVec(K_BSD_TENSOR_X_STRIDES));
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify Scale tensor
     ASSERT_NE(tensorMap.count(K_BSD_TENSOR_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_BSD_TENSOR_SCALE_UID];
     EXPECT_EQ(scaleT->name, "Scale");
@@ -98,7 +88,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, BlockScaleDequantizeGr
     EXPECT_EQ(scaleT->strides, toVec(K_BSD_TENSOR_SCALE_STRIDES));
     EXPECT_FALSE(scaleT->virtual_);
 
-    // Verify Y tensor (dims/strides inferred by frontend to match input)
     ASSERT_NE(tensorMap.count(K_BSD_TENSOR_Y_UID), 0u);
     auto* yT = tensorMap[K_BSD_TENSOR_Y_UID];
     EXPECT_EQ(yT->name, "Y");
@@ -107,7 +96,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, BlockScaleDequantizeGr
     EXPECT_EQ(yT->data_type, DataTypeSdk::FLOAT);
     EXPECT_TRUE(yT->virtual_);
 
-    // -- Verify block scale dequantize operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -124,8 +112,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, BlockScaleDequantizeGr
     EXPECT_TRUE(dequant->is_negative_scale);
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -149,7 +135,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, AutoAssignedUidsPreser
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // All tensors should have been auto-assigned unique UIDs
     ASSERT_EQ(graphT.tensors.size(), 3u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -159,12 +144,10 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, AutoAssignedUidsPreser
     EXPECT_EQ(uids.size(), 3u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // The block scale dequantize operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* dequant = graphT.nodes[0]->attributes.AsBlockScaleDequantizeAttributes();
     ASSERT_NE(dequant, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(dequant->x_tensor_uid) > 0)
         << "X tensor UID " << dequant->x_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -175,7 +158,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLowering, AutoAssignedUidsPreser
         << "Y tensor UID " << dequant->y_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All three tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids
         = {dequant->x_tensor_uid, dequant->scale_tensor_uid, dequant->y_tensor_uid};
     EXPECT_EQ(nodeUids.size(), 3u)

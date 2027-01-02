@@ -9,11 +9,6 @@
 namespace hipdnn_frontend::detail
 {
 
-// Packs the convolution parameters shared across all convolution operation
-// variants (fprop, dgrad, wgrad): padding, stride, dilation, mode, and
-// compute data type.  The ConvAttrs template parameter must provide
-// get_pre_padding(), get_post_padding(), get_stride(), get_dilation(),
-// get_convolution_mode(), and the public member compute_data_type.
 template <typename ConvAttrs>
 [[nodiscard]] inline Error packConvolutionParams(hipdnnBackendDescriptor_t opDesc,
                                                  const ConvAttrs& attributes,
@@ -61,10 +56,6 @@ template <typename ConvAttrs>
     return {};
 }
 
-// Unpacks the convolution parameters shared across all convolution operation
-// variants.  The ConvAttrs template parameter must provide set_pre_padding(),
-// set_post_padding(), set_stride(), set_dilation(), set_convolution_mode(),
-// and set_compute_data_type().
 template <typename ConvAttrs>
 [[nodiscard]] inline Error unpackConvolutionParams(hipdnnBackendDescriptor_t opDesc,
                                                    ConvAttrs& attributes,

@@ -20,7 +20,6 @@
 
 namespace hipdnn_plugin_sdk::ingestor::jsonexpr::detail
 {
-// ---- data-source capability detection ------------------------------------
 template <class T, class = void>
 struct HasGetData : std::false_type
 {
@@ -32,8 +31,6 @@ struct HasGetData<
     : std::true_type
 {
 };
-
-// ---- type-erased data source ---------------------------------------------
 
 /// The contract a compiled tree evaluates against.
 ///

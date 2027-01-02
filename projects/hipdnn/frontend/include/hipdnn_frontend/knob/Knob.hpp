@@ -174,10 +174,8 @@ public:
     }
 
 private:
-    // Private default constructor - allows factory functions to create an empty Knob on failure.
     Knob() = default;
 
-    // Private constructor - use tryCreate() factory function to create instances
     Knob(std::string knobIdStr,
          std::string description,
          KnobValueVariant defaultValue,

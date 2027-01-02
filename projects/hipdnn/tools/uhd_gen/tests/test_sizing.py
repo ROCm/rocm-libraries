@@ -26,11 +26,6 @@ KMD = "3f8a1c07-52d9-4e61-b0a4-9c7d61e2830f"
 GRAPHS = 150
 
 
-# --------------------------------------------------------------------------------------
-# The pure pieces.
-# --------------------------------------------------------------------------------------
-
-
 def test_the_fit_recovers_a_planted_power_law():
     floor, a, b = 0.12, 3.0, 0.45
     points = [(n, floor + a * n**-b) for n in (50, 100, 200, 400, 800, 1600)]
@@ -170,11 +165,6 @@ def test_the_test_set_is_stratified_and_reproducible():
     assert sum(s.startswith("b") for s in chosen) == 20
     assert sum(s.startswith("s") for s in chosen) == 1
     assert "o0" not in chosen, "a regime of one shape cannot give it up"
-
-
-# --------------------------------------------------------------------------------------
-# The run.
-# --------------------------------------------------------------------------------------
 
 
 def _noise(board: str, graph: str) -> float:

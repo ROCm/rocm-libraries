@@ -24,9 +24,6 @@ using V = jexpr::Value;
 static_assert(!std::is_constructible_v<jexpr::JsonDataSource, json, char>,
               "JsonDataSource uses the shared variable sigil and has no custom sigil API");
 
-// ---------------------------------------------------------------------------
-// JsonDataSource: the sample nlohmann::json-backed data source.
-// ---------------------------------------------------------------------------
 TEST(TestJsonDataSource, GetResolvesPathsAndSubscripts)
 {
     const jexpr::JsonDataSource src{json{{"q", {{"dims", {8, 16}}}},
@@ -34,16 +31,15 @@ TEST(TestJsonDataSource, GetResolvesPathsAndSubscripts)
                                          {"grid", {{1, 2}, {3, 4}}}}};
     EXPECT_EQ(src.getData("q.dims"), V(V::Array{V(8), V(16)}));
     EXPECT_EQ(src.getData("q.dims[1]"), V(16));
-    EXPECT_EQ(src.getData("q.dims.0"), V(8)); // dot-form index against an array
+    EXPECT_EQ(src.getData("q.dims.0"), V(8));
     EXPECT_EQ(src.getData("rows[1].name"), V("a1"));
     EXPECT_EQ(src.getData("grid[0][1]"), V(2));
-    EXPECT_EQ(src.getData(""), V()); // an empty path names nothing
-    // Unresolved paths read as null.
+    EXPECT_EQ(src.getData(""), V());
     EXPECT_EQ(src.getData("q.nope"), V());
     EXPECT_EQ(src.getData("q.dims[9]"), V());
     EXPECT_EQ(src.getData("q.dims[x]"), V());
-    EXPECT_EQ(src.getData("q.dims[99999999999999999999]"), V()); // index too long to name a slot
-    EXPECT_EQ(src.getData("q.dims["), V()); // malformed subscript
+    EXPECT_EQ(src.getData("q.dims[99999999999999999999]"), V());
+    EXPECT_EQ(src.getData("q.dims["), V());
 }
 
 TEST(TestJsonDataSource, UsesFixedVariableSigil)

@@ -79,7 +79,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
               << (config.cpuValidation ? " (with CPU validation)" : "")
               << (config.useRuntimePassByValue ? " [runtime-pass-by-value]" : "") << "...\n";
 
-    // SDPA dimensions: [batch, num_heads, seq_len, head_dim]
     constexpr int64_t BATCH = 2;
     constexpr int64_t NUM_HEADS = 4;
     constexpr int64_t SEQ_LEN = 128;
@@ -107,8 +106,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     attnScale->set_dim({1}).set_stride({1}).set_data_type(getDataTypeEnumFromType<float>());
     if(config.useRuntimePassByValue)
     {
-        // No baked value; the value is supplied as a host pointer in the variant pack at
-        // execute() instead.
         attnScale->set_as_runtime_parameter();
     }
     else

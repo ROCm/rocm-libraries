@@ -7,43 +7,37 @@ TEST(TestConvolutionFwdAttributes, CreateConvolutionFwdAttributes)
 {
     hipdnn_frontend::graph::ConvFpropAttributes convAttributes;
 
-    // Set tensors
     convAttributes.set_x(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
     convAttributes.set_w(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
     convAttributes.set_y(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
 
-    // Set convolution parameters
     convAttributes.set_pre_padding({1, 1});
     convAttributes.set_post_padding({1, 1});
     convAttributes.set_stride({1, 1});
     convAttributes.set_dilation({1, 1});
     convAttributes.set_convolution_mode(hipdnn_frontend::ConvolutionMode::CROSS_CORRELATION);
 
-    // Configure input tensor
     auto xTensor = convAttributes.get_x();
     xTensor->set_uid(1)
         .set_name("InputTensor")
         .set_data_type(hipdnn_frontend::DataType::FLOAT)
-        .set_dim({1, 3, 32, 32}) // NCHW format
+        .set_dim({1, 3, 32, 32})
         .set_stride({3072, 1024, 32, 1});
 
-    // Configure weights tensor
     auto wTensor = convAttributes.get_w();
     wTensor->set_uid(2)
         .set_name("WeightsTensor")
         .set_data_type(hipdnn_frontend::DataType::FLOAT)
-        .set_dim({64, 3, 3, 3}) // KCHW format
+        .set_dim({64, 3, 3, 3})
         .set_stride({27, 9, 3, 1});
 
-    // Configure output tensor
     auto yTensor = convAttributes.get_y();
     yTensor->set_uid(3)
         .set_name("OutputTensor")
         .set_data_type(hipdnn_frontend::DataType::FLOAT)
-        .set_dim({1, 64, 32, 32}) // NCHW format
+        .set_dim({1, 64, 32, 32})
         .set_stride({65536, 1024, 32, 1});
 
-    // Verify tensor attributes
     EXPECT_EQ(xTensor->get_uid(), 1);
     EXPECT_EQ(xTensor->get_name(), "InputTensor");
     EXPECT_EQ(xTensor->get_data_type(), hipdnn_frontend::DataType::FLOAT);
@@ -62,7 +56,6 @@ TEST(TestConvolutionFwdAttributes, CreateConvolutionFwdAttributes)
     EXPECT_EQ(yTensor->get_dim(), (std::vector<int64_t>{1, 64, 32, 32}));
     EXPECT_EQ(yTensor->get_stride(), (std::vector<int64_t>{65536, 1024, 32, 1}));
 
-    // Verify convolution parameters
     EXPECT_EQ(convAttributes.get_pre_padding(), (std::vector<int64_t>{1, 1}));
     EXPECT_EQ(convAttributes.get_post_padding(), (std::vector<int64_t>{1, 1}));
     EXPECT_EQ(convAttributes.get_stride(), (std::vector<int64_t>{1, 1}));
@@ -75,17 +68,14 @@ TEST(TestConvolutionFwdAttributes, DefaultValues)
 {
     const hipdnn_frontend::graph::ConvFpropAttributes convAttributes;
 
-    // Check default convolution mode
     EXPECT_EQ(convAttributes.get_convolution_mode(),
               hipdnn_frontend::ConvolutionMode::CROSS_CORRELATION);
 
-    // Check that parameters are empty by default
     EXPECT_TRUE(convAttributes.get_pre_padding().empty());
     EXPECT_TRUE(convAttributes.get_post_padding().empty());
     EXPECT_TRUE(convAttributes.get_stride().empty());
     EXPECT_TRUE(convAttributes.get_dilation().empty());
 
-    // Check that tensors are null by default
     EXPECT_EQ(convAttributes.get_x(), nullptr);
     EXPECT_EQ(convAttributes.get_w(), nullptr);
     EXPECT_EQ(convAttributes.get_y(), nullptr);
@@ -138,7 +128,6 @@ TEST(TestConvolutionFwdAttributes, SetPaddingBothPreAndPost)
     const std::vector<int64_t> padding = {5, 5};
     convAttributes.set_padding(padding);
 
-    // set_padding should set both pre and post padding to the same value
     EXPECT_EQ(convAttributes.get_pre_padding(), (std::vector<int64_t>{5, 5}));
     EXPECT_EQ(convAttributes.get_post_padding(), (std::vector<int64_t>{5, 5}));
 }
@@ -154,15 +143,12 @@ TEST(TestConvolutionFwdAttributes, SetXMove)
         .set_dim({1, 3, 224, 224})
         .set_stride({150528, 50176, 224, 1});
 
-    // Store the raw pointer before moving
     auto rawPtr = xTensor.get();
 
     convAttributes.set_x(std::move(xTensor));
 
-    // After move, xTensor should be nullptr
     EXPECT_EQ(xTensor, nullptr);
 
-    // The moved tensor should be accessible through get_x()
     auto retrievedTensor = convAttributes.get_x();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -178,15 +164,12 @@ TEST(TestConvolutionFwdAttributes, SetWMove)
         .set_dim({128, 64, 5, 5})
         .set_stride({1600, 25, 5, 1});
 
-    // Store the raw pointer before moving
     auto rawPtr = wTensor.get();
 
     convAttributes.set_w(std::move(wTensor));
 
-    // After move, wTensor should be nullptr
     EXPECT_EQ(wTensor, nullptr);
 
-    // The moved tensor should be accessible through get_w()
     auto retrievedTensor = convAttributes.get_w();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -202,15 +185,12 @@ TEST(TestConvolutionFwdAttributes, SetYWithMove)
         .set_dim({1, 128, 112, 112})
         .set_stride({1605632, 12544, 112, 1});
 
-    // Store the raw pointer before moving
     auto rawPtr = yTensor.get();
 
     convAttributes.set_y(std::move(yTensor));
 
-    // After move, yTensor should be nullptr
     EXPECT_EQ(yTensor, nullptr);
 
-    // The moved tensor should be accessible through get_y()
     auto retrievedTensor = convAttributes.get_y();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -219,7 +199,6 @@ TEST(TestConvolutionFwdAttributes, SetTensorsConstRef)
 {
     hipdnn_frontend::graph::ConvFpropAttributes convAttributes;
 
-    // Create tensors
     auto xTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     xTensor->set_uid(40).set_name("InputConstRef");
 
@@ -229,12 +208,10 @@ TEST(TestConvolutionFwdAttributes, SetTensorsConstRef)
     auto yTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     yTensor->set_uid(60).set_name("OutputConstRef");
 
-    // Set using const reference (copy)
     convAttributes.set_x(xTensor);
     convAttributes.set_w(wTensor);
     convAttributes.set_y(yTensor);
 
-    // Original tensors should still be valid
     EXPECT_NE(xTensor, nullptr);
     EXPECT_NE(wTensor, nullptr);
     EXPECT_NE(yTensor, nullptr);
@@ -279,54 +256,45 @@ TEST(TestConvFpropAttributes, LogicalAndStrictEquality)
     y2->set_uid(3).set_name("Y").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_y(y2);
 
-    // Initial check: everything matches exactly
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural tensor mismatch: different UID/name/type entirely
     auto structuralMismatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchX->set_uid(99).set_name("MismatchedX");
     attr2.set_x(structuralMismatchX);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/type gap implies logical inequality
-    attr2.set_x(x2); // Revert
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_x(x2);
 
-    // Convolution-mode mismatch: semantic, must fail both checks
     attr2.set_convolution_mode(hipdnn_frontend::ConvolutionMode::CONVOLUTION);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_convolution_mode(hipdnn_frontend::ConvolutionMode::CROSS_CORRELATION); // Revert
+    attr2.set_convolution_mode(hipdnn_frontend::ConvolutionMode::CROSS_CORRELATION);
 
-    // Stride mismatch: semantic, must fail both checks
     attr2.set_stride({2, 2});
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_stride({1, 1}); // Revert
+    attr2.set_stride({1, 1});
 
-    // Padding mismatch: semantic, must fail both checks
     attr2.set_padding({0, 0});
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_padding({1, 1}); // Revert
+    attr2.set_padding({1, 1});
 
-    // Dilation mismatch: semantic, must fail both checks
     attr2.set_dilation({2, 2});
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_dilation({1, 1}); // Revert
+    attr2.set_dilation({1, 1});
 
-    // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
     auto logicalMatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchX
-        ->set_uid(555) // Diverges from attr1's x1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's x1 ("X")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Layout matches
+    logicalMatchX->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_x(logicalMatchX);
 
-    // Expecting: strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }

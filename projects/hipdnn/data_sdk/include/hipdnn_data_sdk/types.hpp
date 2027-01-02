@@ -51,7 +51,6 @@
  * @endcode
  */
 
-// Individual type headers
 #include "types/Bfloat16.hpp"
 #include "types/Double.hpp"
 #include "types/Float.hpp"

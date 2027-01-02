@@ -254,7 +254,6 @@ TEST(TestBatchnormBackwardAttributes, SetPeerStatsWithMove)
     EXPECT_EQ(peerStats[1]->get_uid(), 11);
     EXPECT_EQ(peerStats[1]->get_name(), "PeerStat2");
 
-    // Verify the raw pointers match (same objects were moved)
     EXPECT_EQ(peerStats[0].get(), rawPtr1);
     EXPECT_EQ(peerStats[1].get(), rawPtr2);
 }
@@ -283,16 +282,12 @@ TEST(TestBatchnormBackwardAttributes, SetSavedMeanAndInvVarianceWithMove)
     EXPECT_EQ(retrievedInvVariance->get_uid(), 21);
     EXPECT_EQ(retrievedInvVariance->get_name(), "InvVarianceTensor");
 
-    // Verify the objects were moved
     EXPECT_EQ(meanTensor, nullptr);
     EXPECT_EQ(invVarianceTensor, nullptr);
 
-    // Verify the raw pointers match
     EXPECT_EQ(retrievedMean.get(), rawMeanPtr);
     EXPECT_EQ(retrievedInvVariance.get(), rawInvVariancePtr);
 }
-
-// Simplified move tests - testing move semantics without setting uid/name
 
 TEST(TestBatchnormBackwardAttributes, SimplifiedSetDyWithMove)
 {
@@ -301,7 +296,6 @@ TEST(TestBatchnormBackwardAttributes, SimplifiedSetDyWithMove)
     auto dyTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_dy(std::move(dyTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_dy(), nullptr);
 }
 
@@ -317,7 +311,6 @@ TEST(TestBatchnormBackwardAttributes, SimplifiedSetPeerStatsWithMove)
     const size_t originalSize = peerStatsMove.size();
     batchnormAttributes.set_peer_stats(std::move(peerStatsMove));
 
-    // Verify the vector was moved
     const auto& peerStats = batchnormAttributes.get_peer_stats();
     EXPECT_EQ(peerStats.size(), originalSize);
 }
@@ -332,7 +325,6 @@ TEST(TestBatchnormBackwardAttributes, SimplifiedSetSavedMeanAndInvVarianceWithMo
     batchnormAttributes.set_saved_mean_and_inv_variance(std::move(meanTensor),
                                                         std::move(invVarianceTensor));
 
-    // Just verify the tensors were set
     EXPECT_NE(batchnormAttributes.get_mean(), nullptr);
     EXPECT_NE(batchnormAttributes.get_inv_variance(), nullptr);
 }
@@ -381,22 +373,19 @@ TEST(TestBatchnormBackwardAttributes, LogicalAndStrictEquality)
     invVar2->set_uid(5).set_name("InvVar").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_saved_mean_and_inv_variance(mean2, invVar2);
 
-    // Initial check: Everything is exactly matching
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
-    EXPECT_TRUE(attr1.logicallyEquals(attr2)); // Also logically equal
+    EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural modification check
     const auto structuralMismatchDy = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchDy->set_uid(99).set_name("MismatchedDY");
     attr2.set_dy(structuralMismatchDy);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/Type gap implies logical inequality
-    attr2.set_dy(dy2); // Revert back
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_dy(dy2);
 
-    // Vector custom data tracking checks
     const auto peerTensor1 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     peerTensor1->set_uid(10).set_name("PeerStat").set_data_type(hipdnn_frontend::DataType::FLOAT);
 
@@ -405,36 +394,29 @@ TEST(TestBatchnormBackwardAttributes, LogicalAndStrictEquality)
 
     attr1.set_peer_stats({peerTensor1});
     EXPECT_TRUE(attr1 != attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Vector missing elements fails both
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
 
     attr2.set_peer_stats({peerTensor2});
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Change metadata (UID/Name) on a standard tensor map item
     const auto logicalMatchDy = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchDy
-        ->set_uid(555) // Diverges from attr1's dy1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's dy1 ("DY")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Mathematical layouts match
+    logicalMatchDy->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_dy(logicalMatchDy);
 
-    // Expecting: Strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Reset back
     attr2.set_dy(dy2);
 
-    // Change metadata (UID/Name) inside the custom peer_stats vector array
     const auto logicalMatchPeer = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchPeer
-        ->set_uid(999) // Diverges from attr1's peer (uid: 10)
-        .set_name("PEER_ALT_NAME") // Diverges from attr1's peer ("PeerStat")
+    logicalMatchPeer->set_uid(999)
+        .set_name("PEER_ALT_NAME")
         .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_peer_stats({logicalMatchPeer});
 
-    // Expecting: peer_stats strictEqualsImpl fails, but logicallyEqualsImpl passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }

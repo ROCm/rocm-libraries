@@ -27,8 +27,6 @@ using hipdnn_tests::toVec;
 
 namespace
 {
-// Lifts a frontend graph via build_operation_graph(handle), then
-// reconstructs it with fromBackendDescriptor() for verification.
 class IntegrationBlockScaleDequantizeDescriptorLifting : public IntegrationTestFixture
 {
 protected:
@@ -62,10 +60,6 @@ protected:
     }
 };
 
-// Builds a standard BlockScaleDequantize graph, lowers via
-// build_operation_graph(handle), lifts back with
-// fromBackendDescriptor(), and performs comprehensive field-by-field
-// validation.
 TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, BasicBlockScaleDequantizeRoundTrip)
 {
     const auto originalGraph = buildGraph();
@@ -73,16 +67,13 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, BasicBlockScaleDequanti
     const auto liftedGraph = liftGraph(*originalGraph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_BSD_TENSOR_X_UID), 0u);
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_X_UID]->get_uid(), K_BSD_TENSOR_X_UID);
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_X_UID]->get_dim(), toVec(K_BSD_TENSOR_X_DIMS));
@@ -90,7 +81,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, BasicBlockScaleDequanti
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_X_UID]->get_data_type(), DataType::FP8_E4M3);
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_X_UID]->get_name(), "X");
 
-    // Verify Scale tensor
     ASSERT_NE(tensorMap.count(K_BSD_TENSOR_SCALE_UID), 0u);
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_SCALE_UID]->get_uid(), K_BSD_TENSOR_SCALE_UID);
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_SCALE_UID]->get_dim(), toVec(K_BSD_TENSOR_SCALE_DIMS));
@@ -98,14 +88,12 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, BasicBlockScaleDequanti
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_SCALE_UID]->get_data_type(), DataType::FLOAT);
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_SCALE_UID]->get_name(), "Scale");
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_BSD_TENSOR_Y_UID), 0u);
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_Y_UID]->get_uid(), K_BSD_TENSOR_Y_UID);
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_Y_UID]->get_dim(), toVec(K_BSD_TENSOR_Y_DIMS));
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_Y_UID]->get_stride(), toVec(K_BSD_TENSOR_Y_STRIDES));
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_Y_UID]->get_name(), "Y");
 
-    // Verify sub-node count and type
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u)
         << "Expected 1 operation node in lifted graph"; // NOLINT(readability-implicit-bool-conversion)
@@ -114,22 +102,16 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, BasicBlockScaleDequanti
     ASSERT_NE(opNode, nullptr)
         << "Expected a BlockScaleDequantizeNode"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify block_size
     ASSERT_EQ(opNode->attributes.get_block_size().size(), 1u);
     EXPECT_EQ(opNode->attributes.get_block_size()[0], K_BSD_BLOCK_SIZE);
 
-    // Verify is_negative_scale
     EXPECT_EQ(opNode->attributes.get_is_negative_scale(), false);
 
-    // Verify compute data type
     EXPECT_EQ(opNode->attributes.compute_data_type, DataType::FLOAT);
 
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 }
 
-// After lifting, verifies tensor objects in the node attributes are the same
-// shared_ptr instances as in the tensor map (pointer equality).
 TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, BlockScaleDequantizeTensorSharingPreserved)
 {
     const auto originalGraph = buildGraph();
@@ -145,7 +127,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, BlockScaleDequantizeTen
     auto* opNode = dynamic_cast<BlockScaleDequantizeNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify tensor sharing (pointer equality)
     EXPECT_EQ(opNode->attributes.get_x()->get_uid(), K_BSD_TENSOR_X_UID);
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_X_UID].get(), opNode->attributes.get_x().get());
     EXPECT_EQ(opNode->attributes.get_scale()->get_uid(), K_BSD_TENSOR_SCALE_UID);
@@ -154,10 +135,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, BlockScaleDequantizeTen
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_Y_UID].get(), opNode->attributes.get_y().get());
 }
 
-// Builds a BlockScaleDequantize graph, serializes to binary, creates a
-// backend descriptor from bytes (no handle, no finalize), calls
-// fromBackendDescriptor(), and verifies all fields survive the
-// FlatBuffer-direct path.
 TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting,
        BlockScaleDequantizeLiftWithoutFinalization)
 {
@@ -166,29 +143,23 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting,
     const auto liftedGraph = liftGraphWithoutFinalization(*originalGraph);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* opNode = dynamic_cast<BlockScaleDequantizeNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify block_size
     ASSERT_EQ(opNode->attributes.get_block_size().size(), 1u);
     EXPECT_EQ(opNode->attributes.get_block_size()[0], K_BSD_BLOCK_SIZE);
 
-    // Verify is_negative_scale
     EXPECT_EQ(opNode->attributes.get_is_negative_scale(), false);
 
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 
-    // Verify tensor dims and strides
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u);
 
@@ -203,8 +174,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting,
     EXPECT_EQ(tensorMap[K_BSD_TENSOR_Y_UID]->get_stride(), toVec(K_BSD_TENSOR_Y_STRIDES));
 }
 
-// Verifies that the is_negative_scale attribute survives a lifting
-// round-trip.
 TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, IsNegativeScalePreservedInLiftingRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -242,8 +211,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, IsNegativeScalePreserve
     EXPECT_EQ(opNode->attributes.get_is_negative_scale(), true);
 }
 
-// Verifies that tensors without explicit UIDs are auto-assigned unique UIDs
-// and that these UIDs are correctly preserved through the lifting round-trip.
 TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -252,7 +219,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, AutoAssignedUidsPreserv
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    // Create tensors without explicit UIDs
     const auto x = std::make_shared<TensorAttributes>();
     x->set_name("X").set_data_type(DataType::FP8_E4M3);
     x->set_dim(toVec(K_BSD_TENSOR_X_DIMS)).set_stride(toVec(K_BSD_TENSOR_X_STRIDES));
@@ -269,7 +235,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, AutoAssignedUidsPreserv
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify all tensors have unique UIDs
     const auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u);
 
@@ -281,14 +246,12 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, AutoAssignedUidsPreserv
     EXPECT_EQ(uids.size(), 3u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify the node references tensors from the map
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* opNode = dynamic_cast<BlockScaleDequantizeNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify the node's tensors have UIDs that exist in the tensor map
     const auto xUid = opNode->attributes.get_x()->get_uid();
     const auto scaleUid = opNode->attributes.get_scale()->get_uid();
     const auto yUid = opNode->attributes.get_y()->get_uid();
@@ -303,7 +266,6 @@ TEST_F(IntegrationBlockScaleDequantizeDescriptorLifting, AutoAssignedUidsPreserv
         << "Y tensor UID " << yUid
         << " not found in lifted graph"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All three tensor UIDs should be distinct
     const std::unordered_set<int64_t> nodeUids = {xUid, scaleUid, yUid};
     EXPECT_EQ(nodeUids.size(), 3u)
         << "Block scale dequantize node tensor UIDs are not distinct"; // NOLINT(readability-implicit-bool-conversion)

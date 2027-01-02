@@ -92,7 +92,6 @@ public:
         return getOutput(OutputNames::DX);
     }
 
-    // Setters for tensor
     // NOLINTNEXTLINE(readability-identifier-naming)
     ConvDgradAttributes& set_dy(std::shared_ptr<TensorAttributes>&& value)
     {

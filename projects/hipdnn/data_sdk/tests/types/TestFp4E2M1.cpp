@@ -18,10 +18,6 @@
 
 using namespace hipdnn_data_sdk::types;
 
-// ============================================================================
-// fp4_e2m1 Type-Specific Tests
-// ============================================================================
-
 TEST(TestFp4E2M1, RoundTripAllValues)
 {
     // clang-format off
@@ -35,10 +31,6 @@ TEST(TestFp4E2M1, RoundTripAllValues)
         EXPECT_EQ(static_cast<float>(f4), val);
     }
 }
-
-// ============================================================================
-// Rounding Tests
-// ============================================================================
 
 namespace
 {
@@ -98,10 +90,6 @@ INSTANTIATE_TEST_SUITE_P(RoundingOverflow,
                              RoundingTestCase{1.75f, 2.0f}, // e=1 to e=2: mant overflow 1->0, exp++
                              RoundingTestCase{-1.75f, -2.0f})); // Negative: e=1 to e=2
 
-// ============================================================================
-// Saturation Tests
-// ============================================================================
-
 TEST(TestFp4E2M1, SaturationPositive)
 {
     const fp4_e2m1 val1(7.0f);
@@ -129,10 +117,6 @@ TEST(TestFp4E2M1, SaturationInfinity)
     EXPECT_EQ(static_cast<float>(negInf), -6.0f);
 }
 
-// ============================================================================
-// Underflow Tests
-// ============================================================================
-
 TEST(TestFp4E2M1, Underflow)
 {
     const fp4_e2m1 val1(0.1f);
@@ -152,10 +136,6 @@ TEST(TestFp4E2M1, Underflow)
     const fp4_e2m1 val5(1e-40f);
     EXPECT_EQ(static_cast<float>(val5), 0.0f);
 }
-
-// ============================================================================
-// E2M1-Specific: No NaN or Infinity (Exhaustive Check)
-// ============================================================================
 
 TEST(TestFp4E2M1, IsnanAlwaysFalse)
 {
@@ -192,10 +172,6 @@ TEST(TestFp4E2M1, NanConversionToZero)
     EXPECT_EQ(static_cast<float>(fromNan), 0.0f);
 }
 
-// ============================================================================
-// Specific numeric_limits Value Tests
-// ============================================================================
-
 TEST(TestFp4E2M1, NumericLimitsSpecificValues)
 {
     EXPECT_EQ(static_cast<float>(std::numeric_limits<fp4_e2m1>::max()), 6.0f);
@@ -205,10 +181,6 @@ TEST(TestFp4E2M1, NumericLimitsSpecificValues)
     EXPECT_EQ(static_cast<float>(std::numeric_limits<fp4_e2m1>::round_error()), 0.5f);
     EXPECT_EQ(static_cast<float>(std::numeric_limits<fp4_e2m1>::denorm_min()), 0.5f);
 }
-
-// ============================================================================
-// Named Constants Tests (via std::numeric_limits)
-// ============================================================================
 
 TEST(TestFp4E2M1, NamedConstants)
 {
@@ -221,10 +193,6 @@ TEST(TestFp4E2M1, NamedConstants)
     EXPECT_EQ(std::numeric_limits<fp4_e2m1>::quiet_NaN().data, zeroVal.data);
     EXPECT_EQ(std::numeric_limits<fp4_e2m1>::signaling_NaN().data, zeroVal.data);
 }
-
-// ============================================================================
-// fp4x2_e2m1 Packed Storage Type Tests
-// ============================================================================
 
 TEST(TestFp4x2E2M1, DefaultConstruction)
 {

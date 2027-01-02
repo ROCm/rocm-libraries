@@ -23,10 +23,6 @@
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_ragged_test;
 
-// ============================================================================
-// Addressing math (parameterized over int32 / int64 aux)
-// ============================================================================
-
 template <typename IndexT>
 class RaggedTensorTyped : public ::testing::Test
 {
@@ -61,10 +57,6 @@ TYPED_TEST(RaggedTensorTyped, Reporting)
     checkReporting(tensor, K_OFFSETS.back());
 }
 
-// ============================================================================
-// getIndex maps to origin(b) + within-batch offset
-// ============================================================================
-
 TEST(TestRaggedTensor, GetIndexUsesRaggedBase)
 {
     const auto aux = makeOffsetAux<int32_t>(K_OFFSETS);
@@ -77,10 +69,6 @@ TEST(TestRaggedTensor, GetIndexUsesRaggedBase)
     // bare batch index bases at the batch's origin
     EXPECT_EQ(tensor.getIndex(1), 8);
 }
-
-// ============================================================================
-// Empty batches are skipped during iteration
-// ============================================================================
 
 TEST(TestRaggedTensor, EmptyBatchSkipped)
 {
@@ -125,10 +113,6 @@ TEST(TestRaggedTensor, AllEmptyBatchesBeginEqualsEnd)
     EXPECT_EQ(tensor.begin(), tensor.end());
 }
 
-// ============================================================================
-// physicalElementCount: optional (inferred) vs explicit
-// ============================================================================
-
 TEST(TestRaggedTensor, PhysicalElementCountInferredVsExplicit)
 {
     const auto auxInferred = makeOffsetAux<int32_t>(K_OFFSETS);
@@ -144,10 +128,6 @@ TEST(TestRaggedTensor, PhysicalElementCountInferredVsExplicit)
     EXPECT_EQ(inferred.dims(), explicitCount.dims());
     EXPECT_EQ(inferred.strides(), explicitCount.strides());
 }
-
-// ============================================================================
-// Strided aux: value i sits at physical element i * strides()[0]
-// ============================================================================
 
 namespace
 {
@@ -228,10 +208,6 @@ TEST(TestRaggedTensor, ZeroAuxStrideThrowsWithMultipleBatches)
                  std::invalid_argument);
 }
 
-// ============================================================================
-// raggedOffset() accessor
-// ============================================================================
-
 TEST(TestRaggedTensor, RaggedOffsetAccessor)
 {
     const auto aux = makeOffsetAux<int32_t>(K_OFFSETS);
@@ -239,10 +215,6 @@ TEST(TestRaggedTensor, RaggedOffsetAccessor)
 
     EXPECT_EQ(tensor.raggedOffset(), aux.get());
 }
-
-// ============================================================================
-// Structural validation failures (RFC 0014 §4.5 item 5)
-// ============================================================================
 
 TEST(TestRaggedTensor, ValidationNullAuxThrows)
 {
@@ -291,10 +263,6 @@ TEST(TestRaggedTensor, ValidationBadElementSizeThrows)
                  std::invalid_argument);
 }
 
-// ============================================================================
-// Offset-content validation at construction (all build modes, RFC 0014 §4.5)
-// ============================================================================
-
 TEST(TestRaggedTensor, ValidationNonMonotonicThrows)
 {
     // off[2] < off[1] -> negative block; without lengths the blocks define the batches.
@@ -326,10 +294,6 @@ TEST(TestRaggedTensor, ValidationExplicitPhysicalElementCountMismatchThrows)
                  std::invalid_argument);
 }
 
-// ============================================================================
-// elementCount() reports ragged_offset[B]; iteration is per-batch ascending (physical BSHD)
-// ============================================================================
-
 TEST(TestRaggedTensor, IterationIsPerBatchAscendingForPhysicalBshd)
 {
     const std::vector<int64_t> physicalDims = {2, 3, 2, 2};
@@ -352,10 +316,6 @@ TEST(TestRaggedTensor, IterationIsPerBatchAscendingForPhysicalBshd)
     EXPECT_EQ(visited, expected);
 }
 
-// ============================================================================
-// Pinned allocator variant
-// ============================================================================
-
 TEST(TestGpuRaggedTensor, PinnedVariantRoundTrips)
 {
     SKIP_IF_NO_DEVICES();
@@ -369,10 +329,6 @@ TEST(TestGpuRaggedTensor, PinnedVariantRoundTrips)
 
     checkIteration(tensor, K_OFFSETS);
 }
-
-// ============================================================================
-// fillWithData
-// ============================================================================
 
 TEST(TestRaggedTensor, FillWithData)
 {
@@ -392,10 +348,6 @@ TEST(TestRaggedTensor, FillWithData)
         EXPECT_EQ(base[i], static_cast<int>(i));
     }
 }
-
-// ============================================================================
-// Offsets wider than INT32_MAX (int64 aux) survive the type-erased read
-// ============================================================================
 
 TEST(TestRaggedTensor, LargeOffsetExceedsInt32Max)
 {
@@ -421,10 +373,6 @@ TEST(TestRaggedTensor, LargeOffsetExceedsInt32Max)
     EXPECT_EQ(tensor.getIndex(0), 0);
 }
 
-// ============================================================================
-// Two ragged tensors sharing one ragged_offset aux
-// ============================================================================
-
 TEST(TestRaggedTensor, SharedAuxBacksTwoTensors)
 {
     const auto aux = makeOffsetAux<int32_t>(K_OFFSETS);
@@ -439,10 +387,6 @@ TEST(TestRaggedTensor, SharedAuxBacksTwoTensors)
     EXPECT_EQ(first.getIndex(1, 1, 2, 1), 19);
     EXPECT_EQ(second.getIndex(1, 1, 2, 1), 19);
 }
-
-// ============================================================================
-// ragged_offset_multiplier: stored (token) offsets recovered to element units
-// ============================================================================
 
 // Token-unit offsets {0,2,5} with multiplier == seqStride (H*D == 4) recover the
 // canonical element offsets {0,8,20}, so addressing, sizing, and iteration must all
@@ -505,10 +449,6 @@ TEST(TestRaggedTensor, SharedAuxDistinctMultipliers)
     EXPECT_EQ(o.getIndex(1), 8); // token 1 * 8
 }
 
-// ============================================================================
-// Single batch (B == 1): batch-carry in operator++ with one length entry
-// ============================================================================
-
 TEST(TestRaggedTensor, SingleBatch)
 {
     const std::vector<int64_t> dims = {1, 2, 3, 2};
@@ -523,10 +463,6 @@ TEST(TestRaggedTensor, SingleBatch)
     checkAddressing(tensor, dims, strides, SDPA_SEQ_AXIS, offsets);
     checkIteration(tensor, offsets);
 }
-
-// ============================================================================
-// Single-row sequences (S_max == 1): one sequence row per batch
-// ============================================================================
 
 TEST(TestRaggedTensor, SingleRowSequences)
 {
@@ -543,10 +479,6 @@ TEST(TestRaggedTensor, SingleRowSequences)
     checkIteration(tensor, offsets);
 }
 
-// ============================================================================
-// Structural/offset validation: empty dims and non-positive sequence stride
-// ============================================================================
-
 TEST(TestRaggedTensor, ValidationEmptyPaddedDimsThrows)
 {
     const auto aux = makeOffsetAux<int32_t>(K_OFFSETS);
@@ -562,10 +494,6 @@ TEST(TestRaggedTensor, ValidationNonPositiveSequenceStrideThrows)
     EXPECT_THROW(const RaggedTensor<float> tensor(K_DIMS, strides, K_SEQ_AXIS, aux),
                  std::invalid_argument);
 }
-
-// ============================================================================
-// Sequence axis reported by the iterator matches the caller-provided seqAxis
-// ============================================================================
 
 namespace
 {
@@ -596,11 +524,6 @@ void expectConstructionRejected(const std::vector<int64_t>& dims,
 
 } // namespace
 
-// ============================================================================
-// Degenerate H=1: H and S share a stride, so the sequence axis must come from the
-// caller-provided axis rather than a stride scan that would tie the two.
-// ============================================================================
-
 TEST(TestRaggedTensor, SingletonHeadExplicitSeqAxis)
 {
     // Logical dims [B=2, H=1, S_max=3, D=2] over BSHD strides {6, 2, 2, 1}; H and S tie at
@@ -617,10 +540,6 @@ TEST(TestRaggedTensor, SingletonHeadExplicitSeqAxis)
     EXPECT_EQ(tensor.elementCount(), 10u);
     checkIteration(tensor, offsets);
 }
-
-// ============================================================================
-// Structural validation: rank, strides/dims size, and sequence axis range
-// ============================================================================
 
 TEST(TestRaggedTensor, ValidationRankBelowTwoThrows)
 {
@@ -646,10 +565,6 @@ TEST(TestRaggedTensor, ValidationSeqAxisOutOfRangeThrows)
     EXPECT_THROW(const RaggedTensor<float> tensor(K_DIMS, K_STRIDES, 4, aux),
                  std::invalid_argument);
 }
-
-// ============================================================================
-// Sequence-outermost layout: one sequence row must fit inside the sequence stride
-// ============================================================================
 
 TEST(TestRaggedTensor, TokenMajorSingletonHeadDimAccepted)
 {
@@ -704,10 +619,6 @@ TEST(TestRaggedTensor, NegativeNonBatchStrideThrows)
                                K_OFFSETS,
                                "ragged tensor strides must be non-negative");
 }
-
-// ============================================================================
-// RaggedIterationInfo: per-batch extents, out-of-block positions, equality
-// ============================================================================
 
 TEST(TestRaggedIterationInfo, SeqExtentPerBatch)
 {
@@ -779,10 +690,6 @@ TEST(TestRaggedIterationInfo, OriginsDistinguishLayouts)
     EXPECT_EQ(a.raggedIterationInfo()->lengths, b.raggedIterationInfo()->lengths);
     EXPECT_NE(a.raggedIterationInfo(), b.raggedIterationInfo());
 }
-
-// ============================================================================
-// Fill Tests
-// ============================================================================
 
 TEST(TestRaggedTensor, FillWithValuesHostGenerator)
 {
@@ -872,11 +779,6 @@ TEST(TestRaggedTensor, FillWithRandomValues)
         EXPECT_LE(val, 3.0f);
     }
 }
-
-// ============================================================================
-// Layout table: every row (and every packed fixture) through RaggedTensor and
-// ShallowRaggedTensor, with int32 and int64 offset and length auxes
-// ============================================================================
 
 namespace
 {
@@ -1011,10 +913,6 @@ INSTANTIATE_TEST_SUITE_P(PackedFixtures,
                          TestRaggedLayout,
                          ::testing::ValuesIn(packedFixtures()),
                          LayoutCaseName());
-
-// ============================================================================
-// Row-specific behavior
-// ============================================================================
 
 namespace
 {
@@ -1311,10 +1209,6 @@ TEST(TestRaggedLayoutRows, ZeroExtentAxisWithNonEmptyBlocksIsEmpty)
     EXPECT_EQ(tensor.begin(), tensor.end());
 }
 
-// ============================================================================
-// Rejections beyond the table
-// ============================================================================
-
 namespace
 {
 
@@ -1419,10 +1313,6 @@ TEST(TestRaggedLayoutRejections, ShallowTensorValidatesLengthTensorToo)
             backing.data(), K_DIMS, K_STRIDES, K_SEQ_AXIS, offsets, std::nullopt, 1, tooMany),
         std::invalid_argument);
 }
-
-// ============================================================================
-// Offsets and lengths are snapshotted at construction
-// ============================================================================
 
 TEST(TestRaggedTensor, OffsetsAndLengthsAreSnapshotted)
 {

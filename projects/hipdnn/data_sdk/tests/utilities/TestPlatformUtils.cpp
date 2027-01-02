@@ -99,8 +99,6 @@ TEST(TestPlatformUtils, GetCurrentExecutableDirectoryContainsExecutable)
 
 #endif // defined(__linux__)
 
-// getLibraryName tests
-
 TEST(TestPlatformUtils, GetLibraryNameBasicName)
 {
     const auto result = hipdnn_data_sdk::utilities::getLibraryName("foo");
@@ -134,8 +132,6 @@ TEST(TestPlatformUtils, GetLibraryNameWithDots)
 #endif
 }
 
-// getExecutableName tests
-
 TEST(TestPlatformUtils, GetExecutableNameBasicName)
 {
     const auto result = hipdnn_data_sdk::utilities::getExecutableName("app");
@@ -157,8 +153,6 @@ TEST(TestPlatformUtils, GetExecutableNameEmptyName)
     EXPECT_EQ(result, ".exe");
 #endif
 }
-
-// getEnv tests
 
 TEST(TestPlatformUtils, GetEnvReturnsValue)
 {
@@ -200,8 +194,6 @@ TEST(TestPlatformUtils, GetEnvReturnsEmptyStringValue)
     EXPECT_EQ(result, "");
 }
 
-// setEnv tests
-
 TEST(TestPlatformUtils, SetEnvSetsValue)
 {
     hipdnn_data_sdk::utilities::unsetEnv("HIPDNN_TEST_PLATFORMUTILS_SET");
@@ -236,8 +228,6 @@ TEST(TestPlatformUtils, SetEnvOverwritesExisting)
     EXPECT_EQ(result, "updated");
 }
 
-// unsetEnv tests
-
 TEST(TestPlatformUtils, UnsetEnvRemovesVariable)
 {
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_TEST_PLATFORMUTILS_REMOVE", "to_remove");
@@ -256,8 +246,6 @@ TEST(TestPlatformUtils, UnsetEnvNoOpOnMissing)
 
     EXPECT_EQ(result, "");
 }
-
-// expandUser tests
 
 #if defined(__linux__)
 

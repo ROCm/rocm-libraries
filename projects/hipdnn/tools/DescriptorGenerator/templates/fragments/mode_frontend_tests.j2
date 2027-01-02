@@ -1,9 +1,7 @@
 {% set fe_type = df.effective_frontend_type %}
 {% set non_sentinel = df.enum_def.non_sentinel_values %}
-# ============================================================
 # Target: frontend/tests/TestTypes.cpp
 # — {{ df.frontend_inverse_converter }} converter tests
-# ============================================================
 
 TEST(TestTypes, FromHipdnn{{ fe_type }}AllValidModes)
 {

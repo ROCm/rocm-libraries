@@ -68,7 +68,6 @@ float calculateRMSNormFwdTolerance(double xMin,
         throw std::invalid_argument("nChannels must be at least 1.");
     }
 
-    // Compute bounds
     const double maxAbsX = std::max(std::abs(xMin), std::abs(xMax));
     const double maxAbsScale = std::max(std::abs(scaleMin), std::abs(scaleMax));
     const double maxAbsBias = std::max(std::abs(biasMin), std::abs(biasMax));
@@ -76,12 +75,11 @@ float calculateRMSNormFwdTolerance(double xMin,
     // Sum of squares accumulation error
     // S = sum_{c=0}^{C-1} x_c^2 (self-product)
     const auto numberOfAccumulations = static_cast<uint64_t>(nChannels);
-    const double maxProduct = maxAbsX * maxAbsX; // self-product
+    const double maxProduct = maxAbsX * maxAbsX;
     const double sumAbsProductBound = static_cast<double>(numberOfAccumulations) * maxProduct;
 
     const auto epsilon = static_cast<double>(std::numeric_limits<ComputeType>::epsilon());
 
-    // Use shared computeGamma() for the error growth factor
     const double gamma = computeGamma(numberOfAccumulations, epsilon);
     validateGamma(gamma);
 

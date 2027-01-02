@@ -107,10 +107,6 @@ def _assert_parity(build, compute):
     )
 
 
-# --- Builders: each takes ``keywords`` and ``compute`` (see _graph) and returns
-# an unvalidated graph. ---
-
-
 def _peer_stats(t):
     return [t.input(f"peer_stats{index}", [2, 8, 1, 1]) for index in range(2)]
 
@@ -976,9 +972,6 @@ def test_keyword_overload_default_compute_type_matches_attributes_overload(
     _assert_parity(build, None)
 
 
-# --- Dispatch ---
-
-
 class TestDispatch:
     """The attributes overloads keep every call shape; keyword overloads take the rest."""
 
@@ -1252,9 +1245,6 @@ class TestSdpaDispatch:
             status = graph.validate()
             assert status.is_good(), status.get_message()
         assert canonical_graph_json(graphs[0]) == canonical_graph_json(graphs[1])
-
-
-# --- GPU tier: keyword-built graphs through plan build and stub execution ---
 
 
 @pytest.mark.gpu

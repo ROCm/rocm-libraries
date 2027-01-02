@@ -2870,7 +2870,6 @@ TEST_F(TestGraph, RMSNormBackwardNodeCreation)
         .set_io_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    // Create input tensors
     const auto dy = std::make_shared<TensorAttributes>();
     dy->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
@@ -2883,11 +2882,9 @@ TEST_F(TestGraph, RMSNormBackwardNodeCreation)
     const auto invRms = std::make_shared<TensorAttributes>();
     invRms->set_dim({1, 1, 1, 1}).set_stride({1, 1, 1, 1}).set_data_type(DataType::FLOAT);
 
-    // Create attributes (default: no dbias)
     RMSNormBackwardAttributes attributes;
     attributes.set_name("RMSNormBackwardNode");
 
-    // Call graph method
     auto [dx, dscale, dbias] = graph.rmsnorm_backward(dy, x, scale, invRms, attributes);
 
     EXPECT_EQ(dx->get_name(), "RMSNormBackwardNode::DX");
@@ -2899,7 +2896,6 @@ TEST_F(TestGraph, RMSNormBackwardNodeCreation)
     // dbias is not computed by default
     EXPECT_EQ(dbias, nullptr);
 
-    // Verify graph validates successfully
     const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
@@ -3068,7 +3064,6 @@ TEST_F(TestGraph, LayernormNodeCreationTrainingPhase)
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
-// Test graph.tensor()
 TEST_F(TestGraph, TensorGraphAttributes)
 {
     TensorAttributes attributes;
@@ -3089,7 +3084,6 @@ TEST_F(TestGraph, TensorGraphAttributes)
     EXPECT_EQ(tensor->get_uid(), 100);
 }
 
-// Test graph.tensorLike()
 TEST_F(TestGraph, TensorLikeGraphAttributes)
 {
     const auto tensor = Graph::tensor(TensorAttributes()
@@ -3129,7 +3123,6 @@ TEST_F(TestGraph, WillCorrectlyBuildOperationGraphDescriptor)
     // Allow descriptor-path setAttribute calls (ops, data types, name, etc.)
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
 
-    // Verify the handle is set on the operation graph descriptor
     EXPECT_CALL(*_mockBackend,
                 backendSetAttribute(_, HIPDNN_ATTR_OPERATIONGRAPH_HANDLE, HIPDNN_TYPE_HANDLE, 1, _))
         .WillOnce([this](hipdnnBackendDescriptor_t,
@@ -3312,8 +3305,6 @@ TEST_F(TestGraph, CanSuccessfullyCreateExecutionPlans)
 
     EXPECT_CALL(*_mockBackend, backendFinalize(heurDesc));
 
-    // Set up the mock to handle multiple calls with different arguments using .WillOnce()/.WillRepeatedly()
-    // First call: elementCount query
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -3341,7 +3332,6 @@ TEST_F(TestGraph, CanSuccessfullyCreateExecutionPlans)
         });
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc));
 
-    // Get engine from first config (ID = 10)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineConfigDesc,
                                     HIPDNN_ATTR_ENGINECFG_ENGINE,
@@ -3359,7 +3349,6 @@ TEST_F(TestGraph, CanSuccessfullyCreateExecutionPlans)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get ID from first engine
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     engineDesc, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -3373,7 +3362,6 @@ TEST_F(TestGraph, CanSuccessfullyCreateExecutionPlans)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Second call: actual data retrieval
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -3417,7 +3405,6 @@ TEST_F(TestGraph, PreferredEngineIdSelectsSpecificConfig)
     const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
 
-    // Set preferred engine ID
     const int64_t preferredEngineId = 42;
     graph.set_preferred_engine_id_ext(preferredEngineId);
 
@@ -3456,7 +3443,6 @@ TEST_F(TestGraph, PreferredEngineIdSelectsSpecificConfig)
 
     EXPECT_CALL(*_mockBackend, backendFinalize(heurDesc));
 
-    // First call: elementCount query - return 2 configs available
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -3491,7 +3477,6 @@ TEST_F(TestGraph, PreferredEngineIdSelectsSpecificConfig)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Second call: actual data retrieval
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -3511,7 +3496,6 @@ TEST_F(TestGraph, PreferredEngineIdSelectsSpecificConfig)
 
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc1));
 
-    // Get engine from first config (ID = 10)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineConfigDesc1,
                                     HIPDNN_ATTR_ENGINECFG_ENGINE,
@@ -3529,7 +3513,6 @@ TEST_F(TestGraph, PreferredEngineIdSelectsSpecificConfig)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get ID from first engine
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     engineDesc1, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -3545,7 +3528,6 @@ TEST_F(TestGraph, PreferredEngineIdSelectsSpecificConfig)
 
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc2));
 
-    // Get engine from second config (ID = 42 - our preferred one)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineConfigDesc2,
                                     HIPDNN_ATTR_ENGINECFG_ENGINE,
@@ -3563,7 +3545,6 @@ TEST_F(TestGraph, PreferredEngineIdSelectsSpecificConfig)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get ID from second engine
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     engineDesc2, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -3609,7 +3590,6 @@ TEST_F(TestGraph, PreferredEngineIdFallsBackToTopConfig)
     const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
 
-    // Set preferred engine ID that doesn't exist
     const int64_t preferredEngineId = 999;
     graph.set_preferred_engine_id_ext(preferredEngineId);
 
@@ -3648,7 +3628,6 @@ TEST_F(TestGraph, PreferredEngineIdFallsBackToTopConfig)
 
     EXPECT_CALL(*_mockBackend, backendFinalize(heurDesc));
 
-    // First call: elementCount query - return 2 configs available
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -3683,7 +3662,6 @@ TEST_F(TestGraph, PreferredEngineIdFallsBackToTopConfig)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Second call: actual data retrieval
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -3703,7 +3681,6 @@ TEST_F(TestGraph, PreferredEngineIdFallsBackToTopConfig)
 
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc1));
 
-    // Get engine from first config (ID = 10)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineConfigDesc1,
                                     HIPDNN_ATTR_ENGINECFG_ENGINE,
@@ -3721,7 +3698,6 @@ TEST_F(TestGraph, PreferredEngineIdFallsBackToTopConfig)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get ID from first engine (neither will match preferred ID 999)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     engineDesc1, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -3737,7 +3713,6 @@ TEST_F(TestGraph, PreferredEngineIdFallsBackToTopConfig)
 
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc2));
 
-    // Get engine from second config (ID = 42)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineConfigDesc2,
                                     HIPDNN_ATTR_ENGINECFG_ENGINE,
@@ -3755,7 +3730,6 @@ TEST_F(TestGraph, PreferredEngineIdFallsBackToTopConfig)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get ID from second engine
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     engineDesc2, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -3845,7 +3819,6 @@ TEST_F(TestGraph, CheckSupportSucceedsWhenExecutionPlanCreated)
         });
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc));
 
-    // Get engine from first config (ID = 10)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineConfigDesc,
                                     HIPDNN_ATTR_ENGINECFG_ENGINE,
@@ -3863,7 +3836,6 @@ TEST_F(TestGraph, CheckSupportSucceedsWhenExecutionPlanCreated)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get ID from first engine
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     engineDesc, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -3877,7 +3849,6 @@ TEST_F(TestGraph, CheckSupportSucceedsWhenExecutionPlanCreated)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Second call: actual data retrieval
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -3958,7 +3929,6 @@ TEST_F(TestGraph, ExecutionPlanisFinalizedAfterBuildPlans)
         });
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc));
 
-    // Get engine from first config (ID = 10)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineConfigDesc,
                                     HIPDNN_ATTR_ENGINECFG_ENGINE,
@@ -3976,7 +3946,6 @@ TEST_F(TestGraph, ExecutionPlanisFinalizedAfterBuildPlans)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get ID from first engine
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     engineDesc, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -3990,7 +3959,6 @@ TEST_F(TestGraph, ExecutionPlanisFinalizedAfterBuildPlans)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Second call: actual data retrieval
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -4094,7 +4062,6 @@ TEST_F(TestGraph, WorkspaceSizeIsRetrievedFromExecutionPlan)
         });
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc));
 
-    // Get engine from first config (ID = 10)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineConfigDesc,
                                     HIPDNN_ATTR_ENGINECFG_ENGINE,
@@ -4112,7 +4079,6 @@ TEST_F(TestGraph, WorkspaceSizeIsRetrievedFromExecutionPlan)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get ID from first engine
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     engineDesc, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -4126,7 +4092,6 @@ TEST_F(TestGraph, WorkspaceSizeIsRetrievedFromExecutionPlan)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Second call: actual data retrieval
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -4254,7 +4219,6 @@ TEST_F(TestGraph, ExecutePacksVariantPackAndPassesTheCorrectArguments)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get engine from first config (ID = 10)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineCfgDesc,
                                     HIPDNN_ATTR_ENGINECFG_ENGINE,
@@ -4272,7 +4236,6 @@ TEST_F(TestGraph, ExecutePacksVariantPackAndPassesTheCorrectArguments)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Get ID from first engine
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     engineDesc, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -4340,7 +4303,6 @@ TEST_F(TestGraph, ExecutePacksVariantPackAndPassesTheCorrectArguments)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Prepare variant pack and workspace for execute
     const auto tensor1 = std::make_shared<TensorAttributes>();
     tensor1->set_uid(42);
 
@@ -4440,7 +4402,6 @@ TEST_F(TestGraph, ExecutePacksVariantPackAndPassesTheCorrectArguments)
     EXPECT_CALL(*_mockBackend, backendExecute(_handle, execPlanDesc, variantPackDesc))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Run the full sequence
     const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good());
 
@@ -4621,7 +4582,6 @@ TEST_F(TestGraph, ValidateSortsNodesTopologically)
     std::swap(subNodes.front(), subNodes.back());
     std::swap(subNodes[1], subNodes[subNodes.size() - 2]);
 
-    // Verify the nodes are no longer in the original order.
     bool notSortedAnymore = false;
     for(size_t i = 0; i < subNodes.size(); i++)
     {
@@ -4932,7 +4892,6 @@ TEST_F(TestGraph, BuildOperationGraphAllMissingTensorUids)
     EXPECT_TRUE(bias->has_uid());
     EXPECT_TRUE(y->has_uid());
 
-    // Verify all UIDs are unique
     std::unordered_set<int64_t> uids;
     uids.insert(x->get_uid());
     uids.insert(mean->get_uid());
@@ -5210,7 +5169,6 @@ TEST_F(TestGraph, GetTensorsByUidReturnsMap)
     const auto y = graph.pointwise(x, pwAttrs);
     y->set_uid(99);
 
-    // Get tensor map by UID
     auto tensorsByUid = graph.getTensorsByUid();
 
     // Map contains expected tensors
@@ -5251,7 +5209,6 @@ TEST_F(TestGraph, GetTensorsByNameReturnsMap)
     pwAttrs.set_mode(PointwiseMode::RELU_FWD);
     const auto y = graph.pointwise(x, pwAttrs);
 
-    // Get tensor map by name
     auto tensorsByName = graph.getTensorsByName();
 
     // Map contains expected tensors
@@ -5303,7 +5260,6 @@ TEST_F(TestGraph, GetTensorsByUidAndNameIncludePeerStatTensors)
     const auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
     epsilon->set_uid(4);
 
-    // Create peer stat tensors (these go in the separate peer_stats vector, not outputs)
     const auto peerStat1 = std::make_shared<TensorAttributes>();
     peerStat1->set_uid(20).set_name("PeerStat1");
 
@@ -5318,12 +5274,10 @@ TEST_F(TestGraph, GetTensorsByUidAndNameIncludePeerStatTensors)
     auto [y, savedMean, savedInvVariance, nextRunningMean, nextRunningVariance]
         = graph.batchnorm(x, scale, bias, bnAttrs);
 
-    // Assign UIDs to output tensors
     y->set_uid(10);
     savedMean->set_uid(11);
     savedInvVariance->set_uid(12);
 
-    // Test getTensorsByUid()
     auto tensorsByUid = graph.getTensorsByUid();
 
     // Should have:
@@ -5333,28 +5287,23 @@ TEST_F(TestGraph, GetTensorsByUidAndNameIncludePeerStatTensors)
     // Total = 9
     EXPECT_EQ(tensorsByUid.size(), 9);
 
-    // Verify input tensors are present by UID
     EXPECT_NE(tensorsByUid.find(1), tensorsByUid.end()); // x
     EXPECT_NE(tensorsByUid.find(2), tensorsByUid.end()); // scale
     EXPECT_NE(tensorsByUid.find(3), tensorsByUid.end()); // bias
     EXPECT_NE(tensorsByUid.find(4), tensorsByUid.end()); // epsilon
 
-    // Verify output tensors are present by UID
     EXPECT_NE(tensorsByUid.find(10), tensorsByUid.end()); // y
     EXPECT_NE(tensorsByUid.find(11), tensorsByUid.end()); // savedMean
     EXPECT_NE(tensorsByUid.find(12), tensorsByUid.end()); // savedInvVariance
 
-    // Verify peer stat tensors are present by UID (tests the specialized gather override)
     EXPECT_NE(tensorsByUid.find(20), tensorsByUid.end()); // peerStat1
     EXPECT_NE(tensorsByUid.find(21), tensorsByUid.end()); // peerStat2
 
-    // Verify the pointers match
     EXPECT_EQ(tensorsByUid[1], x);
     EXPECT_EQ(tensorsByUid[10], y);
     EXPECT_EQ(tensorsByUid[20], peerStat1);
     EXPECT_EQ(tensorsByUid[21], peerStat2);
 
-    // Test getTensorsByName()
     auto tensorsByName = graph.getTensorsByName();
 
     // Should have all named tensors:
@@ -5364,21 +5313,17 @@ TEST_F(TestGraph, GetTensorsByUidAndNameIncludePeerStatTensors)
     // Total = 8
     EXPECT_EQ(tensorsByName.size(), 8);
 
-    // Verify input tensors are present by name
     EXPECT_NE(tensorsByName.find("InputX"), tensorsByName.end());
     EXPECT_NE(tensorsByName.find("ScaleTensor"), tensorsByName.end());
     EXPECT_NE(tensorsByName.find("BiasTensor"), tensorsByName.end());
 
-    // Verify output tensors are present by name
     EXPECT_NE(tensorsByName.find("BN::Y"), tensorsByName.end());
     EXPECT_NE(tensorsByName.find("BN::MEAN"), tensorsByName.end());
     EXPECT_NE(tensorsByName.find("BN::INV_VARIANCE"), tensorsByName.end());
 
-    // Verify peer stat tensors are present by name (tests the specialized gather override)
     EXPECT_NE(tensorsByName.find("PeerStat1"), tensorsByName.end());
     EXPECT_NE(tensorsByName.find("PeerStat2"), tensorsByName.end());
 
-    // Verify the pointers match
     EXPECT_EQ(tensorsByName["InputX"], x);
     EXPECT_EQ(tensorsByName["BN::Y"], y);
     EXPECT_EQ(tensorsByName["PeerStat1"], peerStat1);
@@ -5443,7 +5388,6 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsRankedList)
 
     graph.build_operation_graph(_handle);
 
-    // Mock heuristic descriptor creation
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -5465,7 +5409,6 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsRankedList)
 
     EXPECT_CALL(*_mockBackend, backendFinalize(heurDesc)).WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock getting engine count (3 engines available)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -5483,7 +5426,6 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsRankedList)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Create 3 engine config descriptors
     auto engineConfigDesc1 = reinterpret_cast<hipdnnBackendDescriptor_t>(0x2001);
     auto engineConfigDesc2 = reinterpret_cast<hipdnnBackendDescriptor_t>(0x2002);
     auto engineConfigDesc3 = reinterpret_cast<hipdnnBackendDescriptor_t>(0x2003);
@@ -5508,7 +5450,6 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsRankedList)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Mock getting engine configs
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -5526,7 +5467,6 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsRankedList)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Finalize and get IDs for each engine config
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc1))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend,
@@ -5687,7 +5627,6 @@ TEST_F(TestGraph, BuildMethodSucceedsWithValidGraph)
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    // Mock create_execution_plans
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -5789,7 +5728,6 @@ TEST_F(TestGraph, BuildMethodSucceedsWithValidGraph)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Mock build_plans
     EXPECT_CALL(*_mockBackend,
                 backendSetAttribute(executionPlanDesc,
                                     HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
@@ -5853,7 +5791,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithEmptySettings)
     const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good());
 
-    // Mock engine descriptor creation
     auto engineDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINE_DESCRIPTOR, _))
         .WillOnce(
@@ -5876,7 +5813,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithEmptySettings)
 
     EXPECT_CALL(*_mockBackend, backendFinalize(engineDesc)).WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock getting knob count - return 0 (no knobs available)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineDesc,
                                     HIPDNN_ATTR_ENGINE_KNOB_INFO,
@@ -5894,7 +5830,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithEmptySettings)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Mock engine config descriptor creation
     auto engineConfigDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x2345);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINECFG_DESCRIPTOR, _))
         .WillOnce([&engineConfigDesc](hipdnnBackendDescriptorType_t,
@@ -5912,7 +5847,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithEmptySettings)
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock execution plan descriptor creation
     auto executionPlanDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x9876);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR, _))
         .WillOnce([&executionPlanDesc](hipdnnBackendDescriptorType_t,
@@ -5931,7 +5865,6 @@ TEST_F(TestGraph, BuildMethodFailsWhenValidationFails)
 {
     Graph graph;
 
-    // Create an invalid graph (compute type not set)
     graph.set_name("TestGraph")
         .set_compute_data_type(DataType::NOT_SET)
         .set_intermediate_data_type(DataType::HALF)
@@ -5949,10 +5882,6 @@ TEST_F(TestGraph, BuildMethodFailsWhenValidationFails)
     EXPECT_FALSE(result.is_good());
 }
 
-// ============================================================================
-// get_knobs_for_engine Tests
-// ============================================================================
-
 // Helper to set up mock expectations for a single knob info descriptor.
 // Mocks all KNOB_INFO attributes that unpackKnobsFromDescriptors reads:
 // knob ID, description, deprecated flag, default value type/value, and
@@ -5967,9 +5896,7 @@ static void
                             hipdnnBackendAttributeType_t valueType,
                             const KnobValueVariant& defaultValue)
 {
-    // Helper lambdas for mock attribute patterns
 
-    // Mock string attribute: size-query + data-read
     const auto mockString = [&](hipdnnBackendAttributeName_t attrName, const std::string& value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_CHAR, 0, _, nullptr))
@@ -5994,7 +5921,6 @@ static void
                 Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    // Mock scalar attribute: single get call with typed value
     const auto mockScalarInt64 = [&](hipdnnBackendAttributeName_t attrName, int64_t value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_INT64, 1, _, NotNull()))
@@ -6031,14 +5957,12 @@ static void
                             Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    // Mock optional scalar absent (count query returns 0)
     const auto mockOptAbsent = [&](hipdnnBackendAttributeName_t attrName,
                                    hipdnnBackendAttributeType_t attrType) {
         EXPECT_CALL(*mockBackend, backendGetAttribute(knobDesc, attrName, attrType, 0, _, nullptr))
             .WillOnce(DoAll(SetArgPointee<4>(0), Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    // Mock empty vector attribute (count query returns 0)
     const auto mockEmptyVec = [&](hipdnnBackendAttributeName_t attrName) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_INT64, 0, _, nullptr))
@@ -6464,10 +6388,6 @@ TEST_F(TestGraph, GetKnobsForEngineHandlesStringKnobs)
     EXPECT_NE(validValues.find("balanced"), validValues.end());
 }
 
-// ============================================================================
-// get_knob_lookup_for_engine Tests
-// ============================================================================
-
 TEST_F(TestGraph, GetKnobLookupForEngineReturnsMapByKnobId)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -6558,17 +6478,12 @@ TEST_F(TestGraph, GetKnobLookupForEngineClearsPreExistingEntries)
     EXPECT_NE(knobMap.find("new_knob"), knobMap.end());
 }
 
-// ============================================================================
-// create_execution_plan_ext with Knob Settings Tests
-// ============================================================================
-
 TEST_F(TestGraph, CreateExecutionPlanExtWithKnobSettings)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     Graph graph;
     auto engineDesc = buildGraphAndMockEngine(_mockBackend, graph, _handle);
 
-    // Mock one int knob available on the engine
     auto knobInfoDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xB001);
     mockKnobInfoQuery(_mockBackend, engineDesc, {knobInfoDesc});
 
@@ -6580,7 +6495,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithKnobSettings)
                             HIPDNN_TYPE_INT64,
                             KnobValueVariant{int64_t{256}});
 
-    // Mock engine config descriptor creation
     auto engineConfigDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xC001);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINECFG_DESCRIPTOR, _))
         .WillOnce([engineConfigDesc](hipdnnBackendDescriptorType_t,
@@ -6595,7 +6509,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithKnobSettings)
             engineConfigDesc, HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, _))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock knob choice descriptor creation for the setting
     auto knobChoiceDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xD001);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR, _))
         .WillOnce(
@@ -6633,7 +6546,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithKnobSettings)
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock execution plan descriptor creation
     auto executionPlanDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xF001);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR, _))
         .WillOnce([executionPlanDesc](hipdnnBackendDescriptorType_t,
@@ -6656,7 +6568,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtIgnoresUnsupportedKnobs)
     Graph graph;
     auto engineDesc = buildGraphAndMockEngine(_mockBackend, graph, _handle);
 
-    // Mock one int knob available on the engine
     auto knobInfoDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xB002);
     mockKnobInfoQuery(_mockBackend, engineDesc, {knobInfoDesc});
 
@@ -6668,7 +6579,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtIgnoresUnsupportedKnobs)
                             HIPDNN_TYPE_INT64,
                             KnobValueVariant{int64_t{100}});
 
-    // Mock engine config descriptor creation
     auto engineConfigDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xC002);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINECFG_DESCRIPTOR, _))
         .WillOnce([engineConfigDesc](hipdnnBackendDescriptorType_t,
@@ -6683,7 +6593,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtIgnoresUnsupportedKnobs)
             engineConfigDesc, HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, _))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock knob choice descriptor for the one supported setting
     auto knobChoiceDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xD002);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR, _))
         .WillOnce(
@@ -6740,7 +6649,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithDeprecatedKnob)
     Graph graph;
     auto engineDesc = buildGraphAndMockEngine(_mockBackend, graph, _handle);
 
-    // Mock one deprecated int knob available on the engine
     auto knobInfoDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xB003);
     mockKnobInfoQuery(_mockBackend, engineDesc, {knobInfoDesc});
 
@@ -6752,7 +6660,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithDeprecatedKnob)
                             HIPDNN_TYPE_INT64,
                             KnobValueVariant{int64_t{64}});
 
-    // Mock engine config descriptor creation
     auto engineConfigDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xC003);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINECFG_DESCRIPTOR, _))
         .WillOnce([engineConfigDesc](hipdnnBackendDescriptorType_t,
@@ -6767,7 +6674,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithDeprecatedKnob)
             engineConfigDesc, HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, _))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock knob choice descriptor for the deprecated knob setting
     auto knobChoiceDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xD003);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR, _))
         .WillOnce(
@@ -6823,7 +6729,6 @@ TEST_F(TestGraph, CreateExecutionPlanWithInt64Knobs)
     Graph graph;
     auto engineDesc = buildGraphAndMockEngine(_mockBackend, graph, _handle);
 
-    // Mock one int knob available on the engine
     auto knobInfoDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xB010);
     mockKnobInfoQuery(_mockBackend, engineDesc, {knobInfoDesc});
 
@@ -6835,7 +6740,6 @@ TEST_F(TestGraph, CreateExecutionPlanWithInt64Knobs)
                             HIPDNN_TYPE_INT64,
                             KnobValueVariant{int64_t{0}});
 
-    // Mock engine config descriptor creation
     auto engineConfigDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xC010);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINECFG_DESCRIPTOR, _))
         .WillOnce([engineConfigDesc](hipdnnBackendDescriptorType_t,
@@ -6850,7 +6754,6 @@ TEST_F(TestGraph, CreateExecutionPlanWithInt64Knobs)
             engineConfigDesc, HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, _))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock knob choice descriptor creation for the setting
     auto knobChoiceDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xD010);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR, _))
         .WillOnce(
@@ -6888,7 +6791,6 @@ TEST_F(TestGraph, CreateExecutionPlanWithInt64Knobs)
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock execution plan descriptor creation
     auto executionPlanDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xF010);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR, _))
         .WillOnce([executionPlanDesc](hipdnnBackendDescriptorType_t,
@@ -6911,7 +6813,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithMultipleKnobs)
     Graph graph;
     auto engineDesc = buildGraphAndMockEngine(_mockBackend, graph, _handle);
 
-    // Mock two int knobs available on the engine
     auto knobInfoDesc1 = reinterpret_cast<hipdnnBackendDescriptor_t>(0xB020);
     auto knobInfoDesc2 = reinterpret_cast<hipdnnBackendDescriptor_t>(0xB021);
     mockKnobInfoQuery(_mockBackend, engineDesc, {knobInfoDesc1, knobInfoDesc2});
@@ -6932,7 +6833,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithMultipleKnobs)
                             HIPDNN_TYPE_INT64,
                             KnobValueVariant{int64_t{4}});
 
-    // Mock engine config descriptor creation
     auto engineConfigDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xC020);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINECFG_DESCRIPTOR, _))
         .WillOnce([engineConfigDesc](hipdnnBackendDescriptorType_t,
@@ -6947,7 +6847,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithMultipleKnobs)
             engineConfigDesc, HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, _))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock knob choice descriptors for both settings
     auto knobChoiceDesc1 = reinterpret_cast<hipdnnBackendDescriptor_t>(0xD020);
     auto knobChoiceDesc2 = reinterpret_cast<hipdnnBackendDescriptor_t>(0xD021);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR, _))
@@ -6993,7 +6892,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithMultipleKnobs)
     EXPECT_CALL(*_mockBackend, backendFinalize(engineConfigDesc))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock execution plan descriptor creation
     auto executionPlanDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xF020);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR, _))
         .WillOnce([executionPlanDesc](hipdnnBackendDescriptorType_t,
@@ -7017,7 +6915,6 @@ TEST_F(TestGraph, GetKnobsForEngineHandlesCountMismatch)
     Graph graph;
     auto engineDesc = buildGraphAndMockEngine(_mockBackend, graph, _handle);
 
-    // Mock getting knob count - return 2
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineDesc,
                                     HIPDNN_ATTR_ENGINE_KNOB_INFO,
@@ -7035,8 +6932,6 @@ TEST_F(TestGraph, GetKnobsForEngineHandlesCountMismatch)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Mock getting actual knob data - but return a count greater than requested,
-    // which triggers a mismatch error in getDescriptorAttrDescArray
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(engineDesc,
                                     HIPDNN_ATTR_ENGINE_KNOB_INFO,
@@ -7108,10 +7003,8 @@ TEST_F(TestGraph, SetPreferredEngineIdByName)
 
     const char* testEngineName = "TEST_ENGINE_FOR_STRING_OVERLOAD";
 
-    // Set by name
     graph.set_preferred_engine_id_ext(testEngineName);
 
-    // Verify it was converted to the correct ID
     const auto expectedId = hipdnn_data_sdk::utilities::engineNameToId(testEngineName);
     EXPECT_TRUE(graph.get_preferred_engine_id_ext().has_value());
     EXPECT_EQ(graph.get_preferred_engine_id_ext().value(), expectedId);
@@ -7124,14 +7017,11 @@ TEST_F(TestGraph, SetPreferredEngineIdByEmptyStringClearsPreference)
 
     const char* testEngineName = "TEST_ENGINE_FOR_STRING_OVERLOAD";
 
-    // First set a preference
     graph.set_preferred_engine_id_ext(testEngineName);
     EXPECT_TRUE(graph.get_preferred_engine_id_ext().has_value());
 
-    // Then clear it with empty string
     graph.set_preferred_engine_id_ext("");
 
-    // Verify no preferred engine ID is set
     EXPECT_FALSE(graph.get_preferred_engine_id_ext().has_value());
 }
 
@@ -7141,14 +7031,11 @@ TEST_F(TestGraph, SetPreferredEngineIdByNameThenById)
 
     const char* testEngineName = "TEST_ENGINE_FOR_STRING_OVERLOAD";
 
-    // Set by name first
     graph.set_preferred_engine_id_ext(testEngineName);
 
-    // Then override with a different ID
     const int64_t overrideId = 999;
     graph.set_preferred_engine_id_ext(std::optional<int64_t>(overrideId));
 
-    // Verify the ID overload took precedence
     EXPECT_TRUE(graph.get_preferred_engine_id_ext().has_value());
     EXPECT_EQ(graph.get_preferred_engine_id_ext().value(), overrideId);
 }
@@ -7160,13 +7047,10 @@ TEST_F(TestGraph, SetPreferredEngineIdByIdThenByName)
     const char* testEngineName = "TEST_ENGINE_FOR_STRING_OVERLOAD";
     const auto expectedId = hipdnn_data_sdk::utilities::engineNameToId(testEngineName);
 
-    // Set by ID first
     graph.set_preferred_engine_id_ext(std::optional<int64_t>(999));
 
-    // Then override with name
     graph.set_preferred_engine_id_ext(testEngineName);
 
-    // Verify the name overload took precedence
     EXPECT_TRUE(graph.get_preferred_engine_id_ext().has_value());
     EXPECT_EQ(graph.get_preferred_engine_id_ext().value(), expectedId);
 }
@@ -7196,7 +7080,6 @@ TEST_F(TestGraph, MethodChaining)
     const char* testEngineName = "TEST_ENGINE_FOR_CHAINING";
     const auto expectedEngineId = hipdnn_data_sdk::utilities::engineNameToId(testEngineName);
 
-    // Test that all setters return reference to self for chaining
     auto& ref1 = graph.set_name("ChainedGraph");
     auto& ref2 = ref1.set_compute_data_type(DataType::FLOAT);
     auto& ref3 = ref2.set_intermediate_data_type(DataType::HALF);
@@ -7210,7 +7093,6 @@ TEST_F(TestGraph, MethodChaining)
     EXPECT_EQ(&graph, &ref4);
     EXPECT_EQ(&graph, &ref5);
 
-    // Verify all values were set correctly
     EXPECT_EQ(graph.get_name(), "ChainedGraph");
     EXPECT_EQ(graph.get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(graph.get_intermediate_data_type(), DataType::HALF);
@@ -7218,16 +7100,12 @@ TEST_F(TestGraph, MethodChaining)
     EXPECT_TRUE(graph.get_preferred_engine_id_ext().has_value());
     EXPECT_EQ(graph.get_preferred_engine_id_ext().value(), 12345);
 
-    // Test chaining with string overload
     const auto& ref6 = graph.set_preferred_engine_id_ext(testEngineName);
     EXPECT_EQ(&graph, &ref6);
     EXPECT_TRUE(graph.get_preferred_engine_id_ext().has_value());
     EXPECT_EQ(graph.get_preferred_engine_id_ext().value(), expectedEngineId);
 }
 
-// Test that get_ranked_engine_ids returns an error when the backend fails
-// to finalize the heuristic descriptor. This ensures proper error propagation
-// from the backend through the frontend API.
 TEST_F(TestGraph, GetRankedEngineIdsFailsWhenHeuristicCreationFails)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -7243,7 +7121,6 @@ TEST_F(TestGraph, GetRankedEngineIdsFailsWhenHeuristicCreationFails)
     const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good());
 
-    // Mock heuristic descriptor creation
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -7263,7 +7140,6 @@ TEST_F(TestGraph, GetRankedEngineIdsFailsWhenHeuristicCreationFails)
         backendSetAttribute(heurDesc, HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_HEUR_MODE, 1, _))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Make finalize fail for the heuristic descriptor
     EXPECT_CALL(*_mockBackend, backendFinalize(heurDesc))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
@@ -7276,10 +7152,6 @@ TEST_F(TestGraph, GetRankedEngineIdsFailsWhenHeuristicCreationFails)
               std::string::npos);
 }
 
-// ============================================================================
-// Move Semantics Tests
-// ============================================================================
-
 TEST_F(TestGraph, MoveConstruction)
 {
     Graph originalGraph;
@@ -7291,7 +7163,6 @@ TEST_F(TestGraph, MoveConstruction)
     // Move construct
     const Graph movedGraph(std::move(originalGraph));
 
-    // Verify moved graph has the original state
     EXPECT_EQ(movedGraph.get_name(), "OriginalGraph");
     EXPECT_EQ(movedGraph.get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(movedGraph.get_intermediate_data_type(), DataType::HALF);
@@ -7313,7 +7184,6 @@ TEST_F(TestGraph, MoveAssignment)
     // Move assign
     movedGraph = std::move(originalGraph);
 
-    // Verify moved graph has the original state
     EXPECT_EQ(movedGraph.get_name(), "OriginalGraph");
     EXPECT_EQ(movedGraph.get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(movedGraph.get_intermediate_data_type(), DataType::HALF);
@@ -7328,11 +7198,9 @@ TEST_F(TestGraph, MoveConstructionWithNodes)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    // Add a batchnorm node to the graph
     const auto y = createBasicBatchnormGraph(originalGraph);
     EXPECT_NE(y, nullptr);
 
-    // Get tensor count before move
     const auto tensorsBeforeMove = originalGraph.getTensorsByName();
     const size_t tensorCountBeforeMove = tensorsBeforeMove.size();
     EXPECT_GT(tensorCountBeforeMove, 0);
@@ -7340,11 +7208,9 @@ TEST_F(TestGraph, MoveConstructionWithNodes)
     // Move construct
     const Graph movedGraph(std::move(originalGraph));
 
-    // Verify moved graph has the nodes
     const auto tensorsAfterMove = movedGraph.getTensorsByName();
     EXPECT_EQ(tensorsAfterMove.size(), tensorCountBeforeMove);
 
-    // Verify graph name was moved
     EXPECT_EQ(movedGraph.get_name(), "TestGraph");
 }
 
@@ -7356,11 +7222,9 @@ TEST_F(TestGraph, MoveAssignmentWithNodes)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    // Add a batchnorm node to the graph
     const auto y = createBasicBatchnormGraph(originalGraph);
     EXPECT_NE(y, nullptr);
 
-    // Get tensor count before move
     const auto tensorsBeforeMove = originalGraph.getTensorsByName();
     const size_t tensorCountBeforeMove = tensorsBeforeMove.size();
     EXPECT_GT(tensorCountBeforeMove, 0);
@@ -7371,11 +7235,9 @@ TEST_F(TestGraph, MoveAssignmentWithNodes)
     // Move assign
     movedGraph = std::move(originalGraph);
 
-    // Verify moved graph has the nodes
     const auto tensorsAfterMove = movedGraph.getTensorsByName();
     EXPECT_EQ(tensorsAfterMove.size(), tensorCountBeforeMove);
 
-    // Verify graph name was moved
     EXPECT_EQ(movedGraph.get_name(), "TestGraph");
 }
 
@@ -7392,7 +7254,6 @@ TEST_F(TestGraph, MoveConstructionWithPreferredEngineId)
     // Move construct
     const Graph movedGraph(std::move(originalGraph));
 
-    // Verify preferred engine id was moved
     EXPECT_TRUE(movedGraph.get_preferred_engine_id_ext().has_value());
     EXPECT_EQ(movedGraph.get_preferred_engine_id_ext().value(), 42);
 }
@@ -7582,7 +7443,6 @@ TEST_F(TestGraph, CustomOpValidateFailsWithNullInput)
     CustomOpAttributes attributes;
     attributes.set_name("NullInputOp").set_custom_op_id("example.my_add");
 
-    // Pass a nullptr alongside a valid input
     auto outputs = graph.custom_op({validInput, nullptr}, 1, attributes);
     outputs[0]->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
 
@@ -8053,10 +7913,6 @@ INSTANTIATE_TEST_SUITE_P(Builders,
                              return info.param.name;
                          });
 
-// ============================================================================
-// is_supported_ext() Tests
-// ============================================================================
-
 TEST_F(TestGraph, IsSupportedReturnsTrueWhenEnginesAvailable)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -8069,7 +7925,6 @@ TEST_F(TestGraph, IsSupportedReturnsTrueWhenEnginesAvailable)
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    // Mock heuristic descriptor creation
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -8092,7 +7947,6 @@ TEST_F(TestGraph, IsSupportedReturnsTrueWhenEnginesAvailable)
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendFinalize(heurDesc)).WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock getting engine count (1 engine available)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -8126,7 +7980,6 @@ TEST_F(TestGraph, IsSupportedReturnsFalseWhenNoEngines)
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    // Mock heuristic descriptor creation
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -8184,7 +8037,6 @@ TEST_F(TestGraph, BuildReturnsGraphNotSupportedWhenNoEngines)
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    // Mock heuristic descriptor creation
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -8243,7 +8095,6 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsGraphNotSupportedWhenNoEngines)
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    // Mock heuristic descriptor creation
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -8305,7 +8156,6 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsGraphNotSupportedWhenRetrievedCountZe
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    // Mock heuristic descriptor creation
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -8507,7 +8357,6 @@ TEST_F(TestGraph, IsSupportedAutoBuildsGraphIfNotBuilt)
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    // Mock heuristic descriptor creation
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -8530,7 +8379,6 @@ TEST_F(TestGraph, IsSupportedAutoBuildsGraphIfNotBuilt)
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendFinalize(heurDesc)).WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock getting engine count (1 engine)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -8548,7 +8396,6 @@ TEST_F(TestGraph, IsSupportedAutoBuildsGraphIfNotBuilt)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    // Call is_supported_ext without calling build_operation_graph first
     const auto result = graph.is_supported_ext(_handle);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
@@ -8564,7 +8411,6 @@ TEST_F(TestGraph, IsSupportedSkipsBuildIfAlreadyBuilt)
     const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good());
 
-    // Now call is_supported_ext — it should skip validate+build_operation_graph
     auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
         .WillOnce(
@@ -8587,7 +8433,6 @@ TEST_F(TestGraph, IsSupportedSkipsBuildIfAlreadyBuilt)
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendFinalize(heurDesc)).WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Mock engine count: 1 engine
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(heurDesc,
                                     HIPDNN_ATTR_ENGINEHEUR_RESULTS,
@@ -8613,7 +8458,6 @@ TEST_F(TestGraph, IsSupportedPropagatesValidationErrors)
 {
     Graph graph;
 
-    // Create a graph with invalid configuration (NOT_SET compute data type)
     graph.set_name("InvalidGraph")
         .set_compute_data_type(DataType::NOT_SET)
         .set_intermediate_data_type(DataType::HALF)
@@ -8632,10 +8476,6 @@ TEST_F(TestGraph, IsSupportedPropagatesValidationErrors)
     const auto result = graph.is_supported_ext(_handle);
     EXPECT_FALSE(result.is_good());
 }
-
-// ============================================================================
-// Lowering tests (via public serialize API which triggers lower_to_backend)
-// ============================================================================
 
 TEST_F(TestGraph, AutoLowerCreatesDescriptorForConstSerialize)
 {
@@ -8665,7 +8505,6 @@ TEST_F(TestGraph, AutoLowerCreatesDescriptorForConstSerialize)
     const auto result = graph.serialize(data);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 
-    // Now const serialize should succeed because descriptor exists from auto-lower
     std::vector<uint8_t> data2;
     EXPECT_TRUE(constGraph.serialize(data2).is_good());
     EXPECT_EQ(data, data2);
@@ -8677,18 +8516,12 @@ TEST_F(TestGraph, BuildOperationGraphReLowersExistingDescriptor)
     Graph graph;
     createBasicBatchnormGraph(graph);
 
-    // First build
     const auto result1 = graph.build_operation_graph(_handle);
     EXPECT_TRUE(result1.is_good()) << result1.get_message();
 
-    // Second build — should succeed and replace the existing descriptor
     const auto result2 = graph.build_operation_graph(_handle);
     EXPECT_TRUE(result2.is_good()) << result2.get_message();
 }
-
-// ============================================================================
-// Binary serialize/deserialize tests
-// ============================================================================
 
 TEST_F(TestGraph, ConstBinarySerializeFailsWithoutLoweredDescriptor)
 {
@@ -8841,10 +8674,6 @@ TEST_F(TestGraph, BinaryDeserializeEmptyData)
     EXPECT_TRUE(result.is_bad());
 }
 
-// ============================================================================
-// JSON serialize/deserialize tests
-// ============================================================================
-
 TEST_F(TestGraph, ConstJsonSerializeFailsWithoutLoweredDescriptor)
 {
     Graph graph;
@@ -8882,7 +8711,6 @@ TEST_F(TestGraph, NonConstJsonSerializeAutoLowersWhenNeeded)
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(jsonData, R"({"test": true})");
-    // Verify null terminator was trimmed from std::string
     EXPECT_FALSE(jsonData.empty());
     EXPECT_NE(jsonData.back(), '\0');
 }
@@ -9061,10 +8889,6 @@ TEST_F(TestGraph, ToJsonConstReturnsDataAndSuccess)
     EXPECT_FALSE(jsonData.empty());
 }
 
-// ============================================================================
-// Handle-less deserialize tests (no handle, structure only)
-// ============================================================================
-
 TEST_F(TestGraph, DeserializeBinaryHandleLess)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -9090,7 +8914,6 @@ TEST_F(TestGraph, DeserializeBinaryHandleLess)
     ASSERT_TRUE(serResult.is_good()) << serResult.get_message();
     ASSERT_EQ(data.size(), 8u);
 
-    // Verify handle-less deserialize forwards correct data to backend
     std::vector<uint8_t> capturedData;
 
     EXPECT_CALL(*_mockBackend, backendCreateAndDeserializeGraphExt(_, _, _))
@@ -9133,7 +8956,6 @@ TEST_F(TestGraph, DeserializeStringHandleLess)
     ASSERT_TRUE(serResult.is_good()) << serResult.get_message();
     ASSERT_FALSE(jsonData.empty());
 
-    // Verify handle-less deserialize forwards correct data to backend
     std::string capturedJson;
 
     EXPECT_CALL(*_mockBackend, backendCreateAndDeserializeJsonGraphExt(_, _, _))
@@ -9175,7 +8997,6 @@ TEST_F(TestGraph, DeserializeBinaryHandleLessSuccess)
     Graph graph;
     createBasicBatchnormGraph(graph);
 
-    // Mock the backend create-and-deserialize to succeed with a fake descriptor.
     // The subsequent unpackGraphDescriptor call will fail because backendGetAttribute
     // is not fully mocked for graph unpacking, but this exercises the success path
     // of the deserialization backend call itself.
@@ -9212,10 +9033,6 @@ TEST_F(TestGraph, DeserializeStringHandleLessSuccess)
     EXPECT_TRUE(result.is_bad());
     EXPECT_NE(result.get_message().find("operation"), std::string::npos);
 }
-
-// ============================================================================
-// nlohmann::json serialize/deserialize tests
-// ============================================================================
 
 #ifndef HIPDNN_FRONTEND_SKIP_JSON_LIB
 
@@ -9284,7 +9101,6 @@ TEST_F(TestGraph, DeserializeFromJsonObjectHandleLess)
     ::testing::FLAGS_gmock_verbose = "error";
     Graph graph;
 
-    // Verify handle-less deserialize from nlohmann::json forwards data to backend
     std::string capturedJson;
 
     EXPECT_CALL(*_mockBackend, backendCreateAndDeserializeJsonGraphExt(_, _, _))
@@ -9307,7 +9123,6 @@ TEST_F(TestGraph, DeserializeFromJsonObjectWithHandle)
     ::testing::FLAGS_gmock_verbose = "error";
     Graph graph;
 
-    // Verify with-handle deserialize from nlohmann::json forwards data to backend
     std::string capturedJson;
 
     EXPECT_CALL(*_mockBackend, backendCreateAndDeserializeJsonGraphExt(_, _, _))
@@ -9325,10 +9140,6 @@ TEST_F(TestGraph, DeserializeFromJsonObjectWithHandle)
 }
 
 #endif // HIPDNN_FRONTEND_SKIP_JSON_LIB
-
-// ============================================================================
-// Error-path tests for to_binary / to_json
-// ============================================================================
 
 TEST_F(TestGraph, ToBinaryPropagatesSerializationSizeQueryError)
 {
@@ -9401,10 +9212,6 @@ TEST_F(TestGraph, ToJsonPropagatesSerializationDataError)
     auto [jsonData, err] = graph.to_json();
     EXPECT_TRUE(err.is_bad());
 }
-
-// ============================================================================
-// Round-trip serialization tests
-// ============================================================================
 
 // Helper: create a conv fprop + relu fusion graph (2 nodes, linear chain)
 static void createConvReluFusionGraph(Graph& graph)
@@ -9571,11 +9378,9 @@ TEST_P(TestGraphSerializationRoundTrip, BinarySerializeDeserializeForwardsData)
     ::testing::FLAGS_gmock_verbose = "error";
     const auto& param = GetParam();
 
-    // Build the graph
     Graph graph;
     param.builder(graph);
 
-    // Mock binary serialization to return deterministic fake data
     const std::vector<uint8_t> fakeSerializedData = {0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE};
 
     ON_CALL(*_mockBackend, backendGetSerializedBinaryGraphExt(_, _, _, _))
@@ -9597,7 +9402,6 @@ TEST_P(TestGraphSerializationRoundTrip, BinarySerializeDeserializeForwardsData)
     ASSERT_FALSE(data.empty());
     EXPECT_EQ(data, fakeSerializedData);
 
-    // Mock deserialization to capture what gets forwarded
     std::vector<uint8_t> capturedData;
 
     ON_CALL(*_mockBackend, backendCreateAndDeserializeGraphExt(_, _, _))
@@ -9622,11 +9426,9 @@ TEST_P(TestGraphSerializationRoundTrip, JsonSerializeDeserializeForwardsData)
     ::testing::FLAGS_gmock_verbose = "error";
     const auto& param = GetParam();
 
-    // Build the graph
     Graph graph;
     param.builder(graph);
 
-    // Mock JSON serialization to return fake JSON
     const char* fakeJsonStr = R"({"topology": "test", "name": "round-trip"})";
 
     ON_CALL(*_mockBackend, backendGetSerializedJsonGraphExt(_, _, _, _))
@@ -9649,7 +9451,6 @@ TEST_P(TestGraphSerializationRoundTrip, JsonSerializeDeserializeForwardsData)
     ASSERT_FALSE(jsonData.empty());
     EXPECT_EQ(jsonData, fakeJsonStr);
 
-    // Mock deserialization to capture what gets forwarded
     std::string capturedJson;
 
     ON_CALL(*_mockBackend, backendCreateAndDeserializeJsonGraphExt(_, _, _))
@@ -9715,7 +9516,6 @@ INSTANTIATE_TEST_SUITE_P(GraphTopologies,
 
 // --- CompiledPlan Infrastructure Tests ---
 
-// Verify that accessor helpers return nullptr / throw when no plans exist.
 TEST_F(TestGraph, ActiveAccessorsReturnNullptrWhenEmpty)
 {
     hipdnn_frontend::GraphTestUtils graph;
@@ -9725,8 +9525,6 @@ TEST_F(TestGraph, ActiveAccessorsReturnNullptrWhenEmpty)
     EXPECT_EQ(graph.getActiveExecutionPlanPtr(), nullptr);
 }
 
-// Verify that the single-plan path (create_execution_plans) produces
-// a vector of size 1 with the active index at 0.
 TEST_F(TestGraph, SinglePlanPathProducesVectorOfSizeOne)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -9843,15 +9641,12 @@ TEST_F(TestGraph, SinglePlanPathProducesVectorOfSizeOne)
     const auto execPlanResult = graph.create_execution_plans({HeuristicMode::FALLBACK});
     ASSERT_TRUE(execPlanResult.is_good());
 
-    // Verify vector model invariants
     EXPECT_EQ(graph.getCompiledPlansCount(), 1u);
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
     EXPECT_NE(graph.getActiveEngineConfigPtr(), nullptr);
     EXPECT_NE(graph.getActiveExecutionPlanPtr(), nullptr);
 }
 
-// Verify create_execution_plan_ext() uses compilePlanFromSpec and produces
-// a vector of size 1.
 TEST_F(TestGraph, CreateExecutionPlanExtProducesVectorOfSizeOne)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -9862,7 +9657,6 @@ TEST_F(TestGraph, CreateExecutionPlanExtProducesVectorOfSizeOne)
 
     const int64_t engineId = 42;
 
-    // Mock: engine descriptor whose knob query returns no knobs
     auto engineDesc2 = reinterpret_cast<hipdnnBackendDescriptor_t>(0xAA01);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINE_DESCRIPTOR, _))
         .WillRepeatedly(
@@ -9910,15 +9704,12 @@ TEST_F(TestGraph, CreateExecutionPlanExtProducesVectorOfSizeOne)
     const auto result = graph.create_execution_plan_ext(engineId, {});
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
-    // Verify vector model invariants after create_execution_plan_ext
     EXPECT_EQ(graph.getCompiledPlansCount(), 1u);
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
     EXPECT_NE(graph.getActiveEngineConfigPtr(), nullptr);
     EXPECT_NE(graph.getActiveExecutionPlanPtr(), nullptr);
 }
 
-// Verify that compilePlanFromSpec produces a valid CompiledPlan without
-// modifying the Graph's _compiledPlans vector.
 TEST_F(TestGraph, CompilePlanFromSpecProducesValidPlan)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -9929,7 +9720,6 @@ TEST_F(TestGraph, CompilePlanFromSpecProducesValidPlan)
 
     const int64_t engineId = 99;
 
-    // Mock: engine descriptor for get_knob_lookup
     auto engineDesc2 = reinterpret_cast<hipdnnBackendDescriptor_t>(0xAA02);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINE_DESCRIPTOR, _))
         .WillRepeatedly(
@@ -9981,7 +9771,6 @@ TEST_F(TestGraph, CompilePlanFromSpecProducesValidPlan)
     const auto result = graph.compilePlanFromSpec(engineId, {}, plan);
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
-    // Verify the compiled plan has valid descriptors and metadata
     EXPECT_NE(plan.engineConfigDesc, nullptr);
     EXPECT_NE(plan.executionPlanDesc, nullptr);
     EXPECT_EQ(plan.engineId, engineId);
@@ -9993,13 +9782,10 @@ TEST_F(TestGraph, CompilePlanFromSpecProducesValidPlan)
     EXPECT_EQ(graph.getCompiledPlansCount(), 0u);
 }
 
-// Verify that deserialized compiled plan clears the vector and sets up
-// a plan with no engine config (only execution plan).
 TEST_F(TestGraph, DeserializeCompiledPlanUsesVectorModel)
 {
     hipdnn_frontend::GraphTestUtils graph;
 
-    // Set up mock for deserialize
     auto execPlanDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xDD01);
     EXPECT_CALL(*_mockBackend, backendCreateAndDeserializeExecutionPlanExt(_, _, _, _))
         .WillOnce(
@@ -10013,17 +9799,12 @@ TEST_F(TestGraph, DeserializeCompiledPlanUsesVectorModel)
     const auto result = graph.deserialize_compiled_plan(_handle, fakeData);
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
-    // Verify vector model
     EXPECT_EQ(graph.getCompiledPlansCount(), 1u);
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
     EXPECT_NE(graph.getActiveExecutionPlanPtr(), nullptr);
     // Engine config is null for deserialized plans
     EXPECT_EQ(graph.getActiveEngineConfigPtr(), nullptr);
 }
-
-// ---------------------------------------------------------------------------
-// Mutual Exclusion Guard Tests
-// ---------------------------------------------------------------------------
 
 TEST_F(TestGraph, CreateExecutionPlansRejectsAfterAddEngine)
 {
@@ -10068,10 +9849,6 @@ TEST_F(TestGraph, LegacyEngineConfigsOverloadForwardsWithoutAHandle)
     std::vector<EngineConfigInfo> configs;
     EXPECT_EQ(unbuilt.get_engine_configs(configs).code, ErrorCode::INVALID_VALUE);
 }
-
-// ---------------------------------------------------------------------------
-// Plan-Indexed Access Tests
-// ---------------------------------------------------------------------------
 
 TEST_F(TestGraph, GetExecutionPlanCountReturnsZeroWhenEmpty)
 {
@@ -10151,9 +9928,6 @@ TEST_F(TestGraph, BuildPlanAtIndexOutOfBounds)
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
-// ---------------------------------------------------------------------------
-// execute_timed_ext tests
-// ---------------------------------------------------------------------------
 //
 // executeWithPlanTimed() (detail/GraphExecution.hpp) is exercised here through
 // Graph::execute_timed_ext(), which owns its own one-shot local profiling descriptor;
@@ -10475,10 +10249,6 @@ TEST_F(TestGraph, TimedExecuteTensorMapPacksVariantPackAndReportsTiming)
     EXPECT_FLOAT_EQ(*timing.elapsedMs, 1.5f);
 }
 
-// --------------------------------------------------------------------------
-// deselect_workspace_greater_than tests
-// --------------------------------------------------------------------------
-
 TEST_F(TestGraph, DeselectWorkspacePlanSpecPath)
 {
     hipdnn_frontend::GraphTestUtils graph;
@@ -10543,10 +10313,6 @@ TEST_F(TestGraph, DeselectWorkspacePreservesUnqueried)
     EXPECT_EQ(graph.getCompiledPlansCount(), 2u);
     EXPECT_EQ(graph.getMaxWorkspaceAllowed(), 100);
 }
-
-// --------------------------------------------------------------------------
-// deselect_engines tests
-// --------------------------------------------------------------------------
 
 TEST_F(TestGraph, DeselectEnginesPlanSpecPath)
 {
@@ -10635,10 +10401,6 @@ TEST_F(TestGraph, DeselectEnginesNoOp)
     const auto& ref = graph.deselect_engines({"MIOPEN_ENGINE"});
     EXPECT_EQ(&ref, &graph);
 }
-
-// ---------------------------------------------------------------------------
-// Engine name resolution tests
-// ---------------------------------------------------------------------------
 
 // An engine ID absent from the built-in engine name registry, rendered as hex.
 static constexpr int64_t ENGINE_ID_WITHOUT_REGISTRY_NAME = 0x1A2B;
@@ -10778,10 +10540,6 @@ TEST_F(TestGraph, BackendInterfaceDefaultReportsNameQueryUnsupported)
               HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// ---------------------------------------------------------------------------
-// Knob Validation at add_engine_*() Time
-// ---------------------------------------------------------------------------
-
 // Helper to mock knob info query that can be called multiple times.
 // Uses WillRepeatedly instead of WillOnce, because add_engine() queries
 // knobs for both engine validation and strict knob validation.
@@ -10849,7 +10607,6 @@ static void setupKnobDescriptorMockRepeated(
     std::optional<int64_t> minValue = std::nullopt,
     std::optional<int64_t> maxValue = std::nullopt)
 {
-    // Mock string attribute (size-query + data-read), repeatable
     const auto mockString = [&](hipdnnBackendAttributeName_t attrName, const std::string& value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_CHAR, 0, _, nullptr))
@@ -11053,7 +10810,6 @@ TEST_F(TestGraph, AddEngineRejectsOutOfRangeKnobValue)
     auto knobDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xA001);
     mockKnobInfoQueryRepeated(_mockBackend, engineDesc, {knobDesc});
 
-    // Set up knob "tile_size" with range [1, 512]
     setupKnobDescriptorMockRepeated(_mockBackend,
                                     knobDesc,
                                     "tile_size",
@@ -11575,10 +11331,6 @@ TEST_F(TestGraph, AddEngineSweepStripsBenchmarkingKnobFromFixedSettings)
     }
 }
 
-// --------------------------------------------------------------------------
-// get_workspace_size_plan_at_index error-returning overload tests
-// --------------------------------------------------------------------------
-
 TEST_F(TestGraph, GetWorkspaceSizePlanAtIndexErrorOverloadValid)
 {
     hipdnn_frontend::GraphTestUtils graph;
@@ -11618,10 +11370,6 @@ TEST_F(TestGraph, GetWorkspaceSizePlanAtIndexErrorOverloadZeroWorkspace)
     EXPECT_EQ(size, 0); // Valid: workspace size is 0, distinguishable from error
 }
 
-// --------------------------------------------------------------------------
-// WindowSize / stabilityThreshold conditional validation tests (Task 15.7)
-// --------------------------------------------------------------------------
-
 TEST_F(TestGraph, WindowSizeValidationOnlyForRunUntilStable)
 {
     hipdnn_frontend::GraphTestUtils graph;
@@ -11656,10 +11404,6 @@ TEST_F(TestGraph, WindowSizeValidationOnlyForRunUntilStable)
             << "Error message should mention windowSize: " << result.err_msg;
     }
 }
-
-// ---------------------------------------------------------------------------
-// Final Conformance and Cleanup
-// ---------------------------------------------------------------------------
 
 TEST_F(TestGraph, AddEngineConfigsRejectsBeforeGraphBuild)
 {
@@ -11837,14 +11581,12 @@ TEST_F(TestGraph, AutotuneRejectsEmptyVariantPack)
         << "Error message should mention variantPack: " << result.err_msg;
 }
 
-// ============================================================================
 // Autotune UID Validation Tests
 //
 // These tests verify that autotune() checks the variantPack for all
 // required non-virtual tensor UIDs after hasReadyGraphDesc() passes.
 // The batchnorm graph has 5 non-virtual tensors (UIDs 1-5) and one
 // virtual output tensor (auto-assigned UID, skipped by validation).
-// ============================================================================
 
 TEST_F(TestGraph, AutotuneRejectsMissingTensorUids)
 {
@@ -11864,7 +11606,6 @@ TEST_F(TestGraph, AutotuneRejectsMissingTensorUids)
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("missing"), std::string::npos)
         << "Error message should mention missing UIDs: " << result.err_msg;
-    // Verify specific missing UIDs are listed (sorted: 2, 3, 4, 5)
     EXPECT_NE(result.err_msg.find('2'), std::string::npos)
         << "Error message should list missing UID 2: " << result.err_msg;
     EXPECT_NE(result.err_msg.find('5'), std::string::npos)
@@ -12044,10 +11785,6 @@ TEST_F(TestGraph, AutotuneStillRequiresUidsForRuntimeUserSuppliedScalars)
     EXPECT_NE(result.err_msg.find('4'), std::string::npos) << result.err_msg;
 }
 
-// ============================================================================
-// add_engines() batch method tests
-// ============================================================================
-
 TEST_F(TestGraph, AddEnginesCreatesMultiplePlanSpecs)
 {
     using hipdnn_data_sdk::utilities::HIPBLASLT_ENGINE_ID;
@@ -12059,7 +11796,6 @@ TEST_F(TestGraph, AddEnginesCreatesMultiplePlanSpecs)
     const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << buildResult.err_msg;
 
-    // Mock engine knob queries so add_engine() validation passes
     ON_CALL(*_mockBackend, backendGetAttribute(_, HIPDNN_ATTR_ENGINE_KNOB_INFO, _, _, _, _))
         .WillByDefault([](hipdnnBackendDescriptor_t,
                           hipdnnBackendAttributeName_t,
@@ -12113,10 +11849,6 @@ TEST_F(TestGraph, AddEnginesEmptyInputReturnsError)
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
-// ============================================================================
-// deselect_engines() by ID tests
-// ============================================================================
-
 TEST_F(TestGraph, DeselectEnginesByIdRemovesFromPlanSpecs)
 {
     hipdnn_frontend::GraphTestUtils graph;
@@ -12154,10 +11886,6 @@ TEST_F(TestGraph, DeselectEnginesByIdEmptyVector)
     EXPECT_EQ(graph.getPlanSpecsCount(), 1u);
 }
 
-// ============================================================================
-// cuDNN-compatible autotune overload tests
-// ============================================================================
-
 TEST_F(TestGraph, Tier3AutotuneRequiresCompiledPlans)
 {
     hipdnn_frontend::GraphTestUtils graph;
@@ -12167,12 +11895,10 @@ TEST_F(TestGraph, Tier3AutotuneRequiresCompiledPlans)
     EXPECT_TRUE(result.is_bad());
 }
 
-// ============================================================================
 // Compiled-Plan-Only Guard Tests
 //
 // RFC 6.3: The compiled-plan autotune overloads (no workspaceSize parameter) are
 // compiled-plan path only and must return an error if plan specs exist.
-// ============================================================================
 
 TEST_F(TestGraph, AutotuneTier1RejectsPlanSpecs)
 {
@@ -12233,10 +11959,6 @@ TEST_F(TestGraph, AutotuneTier2RejectsNegativeWorkspaceSize)
         << "Error should mention workspaceSize: " << result.err_msg;
 }
 
-// ============================================================================
-// build_plans() guards empty _compiledPlans
-// ============================================================================
-
 TEST_F(TestGraph, BuildPlansHeuristicsChoiceRejectsEmptyCompiledPlans)
 {
     hipdnn_frontend::GraphTestUtils graph;
@@ -12254,7 +11976,6 @@ TEST_F(TestGraph, BuildPlansAllRejectsEmptyCompiledPlans)
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
-// ============================================================================
 // build_plans(HEURISTICS_CHOICE) falls back on any finalize failure
 //
 // Any failure of the active plan's finalize sequence (engine config attribute,
@@ -12262,7 +11983,6 @@ TEST_F(TestGraph, BuildPlansAllRejectsEmptyCompiledPlans)
 // the other plans in ranked order from the top of the list. The first plan that
 // finalizes becomes active. When none does, the build fails with
 // GRAPH_EXECUTION_PLAN_CREATION_FAILED listing every attempted plan.
-// ============================================================================
 
 TEST_F(TestGraph, BuildPlansHeuristicsChoiceActivePlanFailureFallsBackToNextPlan)
 {
@@ -12765,7 +12485,6 @@ TEST_F(TestGraph, BuildPlanAtIndexFinalizesAPlanWithACachedWorkspaceThatWasNever
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
 }
 
-// ============================================================================
 // Engine filters: note filters, evaluation, persistence
 //
 // Every engine filter (deselect_engines, the note filters, deselect_workspace_greater_than)
@@ -12773,7 +12492,6 @@ TEST_F(TestGraph, BuildPlanAtIndexFinalizesAPlanWithACachedWorkspaceThatWasNever
 // the note filters, its engine-config workspace exceeds the limit or cannot be read, or an
 // earlier evaluation barred it. Filters persist; check_support() answers "is this supported
 // with these filters?" and the build paths build the best plan that passes them.
-// ============================================================================
 
 TEST_F(TestGraph, BuildPlansAllDeselectNondeterministicBarsReportingEngine)
 {
@@ -13933,10 +13651,6 @@ TEST_F(TestGraph, FiltersSurviveASecondCreateExecutionPlans)
     EXPECT_EQ(*graph.selectedEngineIdForTest(), 20);
 }
 
-// --------------------------------------------------------------------------
-// Graph copies
-// --------------------------------------------------------------------------
-
 TEST_F(TestGraph, CopySharesTheOperationGraphAndFinalizedPlans)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -14724,12 +14438,10 @@ TEST_F(TestGraph, CheckSupportWithWorkspaceLimitZeroFiltersOnlyPlansWithWorkspac
     EXPECT_TRUE(kept.is_good()) << kept.get_message();
 }
 
-// ============================================================================
 // All-plans-exceed-workspace and all-barred early returns (host, no GPU)
 //
 // Both early-returns fire before the benchmark loop, so no real GPU op runs;
 // the mocked backend (TestGraph fixture) is sufficient.
-// ============================================================================
 
 TEST_F(TestGraph, AutotuneAllPlansExceedWorkspace)
 {
@@ -15744,10 +15456,6 @@ TEST_F(TestGraph, AutotuneCompiledPlanEngineIdFilterExcludedReported)
     }
 }
 
-// ============================================================================
-// Ranking tests driving the real autotune::detail::rankAndSelectWinner
-// ============================================================================
-
 namespace
 {
 AutotuneResult
@@ -15956,10 +15664,6 @@ TEST_F(TestGraph, RankAndSelectWinnerAllFailedReturnsBackendErrorWithPinnedMessa
     EXPECT_EQ(results[1].rank, -1);
 }
 
-// ============================================================================
-// dedup / strip / max driving real production APIs
-// ============================================================================
-
 TEST_F(TestGraph, AddEngineDedupPreventsDuplicatePlanSpecs)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -16029,14 +15733,12 @@ TEST_F(TestGraph, GetEstimatedMaxWorkspaceReturnsMaxOfPlanSpecs)
     EXPECT_EQ(maxWs, 500);
 }
 
-// ============================================================================
 // engine-ID filter, variant->knob-settings conversion, exhaustive-priming
 // knob injection - all driving the real production autotune APIs (host, no GPU).
 //
 // These replace deleted reimplemented-logic unit tests that re-ran std::find /
 // a hand-copied strip loop and asserted on the copy. Each case below drives the
 // production code path and asserts the production output.
-// ============================================================================
 
 // Drives the real compiled-plan engine-ID filter loop (autotuneImpl). The
 // filter selects the subset of _compiledPlans whose engineId is in
@@ -16414,10 +16116,6 @@ TEST_F(TestGraph, AutotuneSkipsPlanWhoseCompiledWorkspaceGrowsPastLimit)
     EXPECT_TRUE(grow->exhaustiveNotRunReason.empty());
 }
 
-// ============================================================================
-// get_estimated_max_workspace_size() validation
-// ============================================================================
-
 TEST_F(TestGraph, GetEstimatedMaxWorkspaceSizeRejectsEmptyPlanSpecs)
 {
     const hipdnn_frontend::GraphTestUtils graph;
@@ -16442,14 +16140,12 @@ TEST_F(TestGraph, GetEstimatedMaxWorkspaceSizeWithPlanSpecs)
     EXPECT_EQ(maxWs, 2048);
 }
 
-// ============================================================================
 // Serialize/deserialize graph-and-plan tests
 //
 // Pure unit tests on Mock_hipdnn_backend with the backend container framing
 // fully mocked: they assert which serialize/deserialize C-API wrappers are
 // invoked, with what arguments, and the resulting frontend state. No
 // flatbuffers / container byte-format assertions are made here.
-// ============================================================================
 
 namespace
 {

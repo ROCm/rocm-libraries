@@ -101,10 +101,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestMatmulOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -143,10 +139,6 @@ TEST_F(TestMatmulOperationDescriptor, FinalizeFailsWithoutComputeType)
     setAllAttributesExcept({HIPDNN_ATTR_MATMUL_COMP_TYPE});
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
 
 TEST_F(TestMatmulOperationDescriptor, SetTensorDescriptorA)
 {
@@ -214,10 +206,6 @@ TEST_F(TestMatmulOperationDescriptor, SetTensorFailsNullPointer)
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// SetAttribute Tests - Compute Data Type
-// =============================================================================
-
 TEST_F(TestMatmulOperationDescriptor, SetComputeDataType)
 {
     const auto desc = getDescriptor();
@@ -238,10 +226,6 @@ TEST_F(TestMatmulOperationDescriptor, SetComputeDataTypeWrongElementCount)
         desc->setAttribute(HIPDNN_ATTR_MATMUL_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 2, &computeType),
         HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestMatmulOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
@@ -264,10 +248,6 @@ TEST_F(TestMatmulOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestMatmulOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -286,10 +266,6 @@ TEST_F(TestMatmulOperationDescriptor, GetAttributeTensorDescriptor)
     ASSERT_NE(retrievedA, nullptr);
 }
 
-// =============================================================================
-// GetAttribute Tests - Compute Data Type
-// =============================================================================
-
 TEST_F(TestMatmulOperationDescriptor, GetAttributeComputeType)
 {
     const auto desc = getDescriptor();
@@ -306,10 +282,6 @@ TEST_F(TestMatmulOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestMatmulOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -346,10 +318,6 @@ TEST_F(TestMatmulOperationDescriptor, GetAttributeUnsupported)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 
 TEST_F(TestMatmulOperationDescriptor, GetAttributeTensorAQueryReturnsOne)
 {
@@ -417,10 +385,6 @@ TEST_F(TestMatmulOperationDescriptor, GetAttributeTensorQueryFailsNullElementCou
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestMatmulOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
@@ -435,10 +399,6 @@ TEST_F(TestMatmulOperationDescriptor, FinalizePreservesTensorReferences)
     ASSERT_EQ(desc->getCDesc()->getData().uid, K_TENSOR_C_UID);
 }
 
-// =============================================================================
-// ToString Test
-// =============================================================================
-
 TEST_F(TestMatmulOperationDescriptor, ToStringContainsExpectedInfo)
 {
     setAllAttributesExcept();
@@ -451,10 +411,6 @@ TEST_F(TestMatmulOperationDescriptor, ToStringContainsExpectedInfo)
     ASSERT_NE(str.find("c_uid=" + std::to_string(K_TENSOR_C_UID)), std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
-
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
 
 TEST_F(TestMatmulOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {

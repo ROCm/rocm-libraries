@@ -32,8 +32,6 @@ using MoeGroupedMatmulModeSdk = hipdnn_flatbuffers_sdk::data_objects::MoeGrouped
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationMoeGroupedMatmulDescriptorLowering : public IntegrationTestFixture
 {
 protected:
@@ -117,8 +115,6 @@ protected:
     }
 };
 
-// Lowering round-trip: builds a graph, lowers via descriptors, and verifies
-// the deserialized FlatBuffer attributes match.
 TEST_F(IntegrationMoeGroupedMatmulDescriptorLowering, MoeGroupedMatmulLoweringRoundTrip)
 {
     MoeGroupedMatmulAttributes attrs;
@@ -128,10 +124,8 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLowering, MoeGroupedMatmulLoweringRo
 
     auto graphT = buildAndDeserialize(attrs);
 
-    // Verify tensors
     ASSERT_EQ(graphT.tensors.size(), 4u);
 
-    // Verify tensor attributes
     auto tensorMap = buildTensorMap(graphT);
     ASSERT_NE(tensorMap.count(K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID), 0u);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID]->dims,
@@ -164,7 +158,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLowering, MoeGroupedMatmulLoweringRo
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID]->data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID]->name, "output");
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -173,23 +166,19 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLowering, MoeGroupedMatmulLoweringRo
     auto* opNode = node->attributes.AsMoeGroupedMatmulAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Verify required tensor UIDs
     EXPECT_EQ(opNode->token_tensor_uid, K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID);
     EXPECT_EQ(opNode->weight_tensor_uid, K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID);
     EXPECT_EQ(opNode->first_token_offset_tensor_uid,
               K_MOE_GROUPED_MATMUL_TENSOR_FIRST_TOKEN_OFFSET_UID);
     EXPECT_EQ(opNode->output_tensor_uid, K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID);
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "test_op");
 
-    // Verify mode
     EXPECT_EQ(opNode->mode, MoeGroupedMatmulModeSdk::NONE);
 
     EXPECT_EQ(opNode->top_k, 0);
 }
 
-// Verifies an operation-level compute type overrides the graph default during lowering.
 TEST_F(IntegrationMoeGroupedMatmulDescriptorLowering, OperationComputeDataTypeOverride)
 {
     MoeGroupedMatmulAttributes attrs;
@@ -272,7 +261,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLowering, ModeScenarioScatterPreserv
     EXPECT_EQ(opNode->top_k, 2);
 }
 
-// Verifies that lowering assigns unique UIDs when callers omit them.
 TEST_F(IntegrationMoeGroupedMatmulDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     MoeGroupedMatmulAttributes attrs;

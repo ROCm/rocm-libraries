@@ -13,7 +13,6 @@ using namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities;
 class TestKnobWrapper : public ::testing::Test
 {
 protected:
-    // Note: default_value is now required in the schema, so all knobs must have a default value
     static flatbuffers::DetachedBuffer createKnob(const std::string& knobIdStr,
                                                   const std::string& description,
                                                   bool deprecated = false,
@@ -25,7 +24,6 @@ protected:
         const auto knobIdStrOffset = builder.CreateString(knobIdStr);
         const auto descOffset = builder.CreateString(description);
 
-        // default_value is required - always create one
         const auto defaultVal
             = hipdnn_flatbuffers_sdk::data_objects::CreateIntValue(builder, defaultValue);
 
@@ -35,7 +33,6 @@ protected:
 
         if(withConstraint)
         {
-            // Create a simple IntConstraint with min/max/step
             const auto constraint
                 = hipdnn_flatbuffers_sdk::data_objects::CreateIntConstraint(builder, 0, 200, 10);
             constraintOffset = constraint.Union();
@@ -47,7 +44,6 @@ protected:
         knobBuilder.add_description(descOffset);
         knobBuilder.add_deprecated(deprecated);
 
-        // default_value is required - always set it
         knobBuilder.add_default_value_type(
             hipdnn_flatbuffers_sdk::data_objects::KnobValue::IntValue);
         knobBuilder.add_default_value(defaultVal.Union());
@@ -234,7 +230,6 @@ TEST_F(TestKnobWrapper, IsDeprecated)
 
 TEST_F(TestKnobWrapper, HasDefaultValue)
 {
-    // default_value is now required, so all valid knobs have a default value
     auto buffer = createKnob("KNOB_42", "Test", false);
     const KnobWrapper wrapper(buffer.data(), buffer.size());
     EXPECT_TRUE(wrapper.hasDefaultValue());
@@ -270,7 +265,6 @@ TEST_F(TestKnobWrapper, DefaultValueAsTypeMismatchThrows)
     auto buffer = createKnob("KNOB_42", "Test", false, 100, false);
     const KnobWrapper wrapper(buffer.data(), buffer.size());
 
-    // Default value is IntValue, trying to get as FloatValue should throw
     EXPECT_THROW(wrapper.defaultValueAs<hipdnn_flatbuffers_sdk::data_objects::FloatValue>(),
                  std::invalid_argument);
     EXPECT_THROW(wrapper.defaultValueAs<hipdnn_flatbuffers_sdk::data_objects::StringValue>(),
@@ -308,7 +302,6 @@ TEST_F(TestKnobWrapper, ConstraintsAsTypeMismatchThrows)
     auto buffer = createKnob("KNOB_42", "Test", false, 100, true);
     const KnobWrapper wrapper(buffer.data(), buffer.size());
 
-    // Constraint is IntConstraint, trying to get as FloatConstraint should throw
     EXPECT_THROW(wrapper.constraintAs<hipdnn_flatbuffers_sdk::data_objects::FloatConstraint>(),
                  std::invalid_argument);
     EXPECT_THROW(wrapper.constraintAs<hipdnn_flatbuffers_sdk::data_objects::StringConstraint>(),
@@ -342,7 +335,6 @@ TEST_F(TestKnobWrapper, AccessMethodsOnInvalidWrapperThrow)
 
 TEST_F(TestKnobWrapper, EmptyStringsHandling)
 {
-    // Create a knob with empty strings
     auto buffer = createKnob("", "", false);
     const KnobWrapper wrapper(buffer.data(), buffer.size());
 
@@ -353,8 +345,6 @@ TEST_F(TestKnobWrapper, EmptyStringsHandling)
 
 TEST_F(TestKnobWrapper, MultipleDifferentKnobs)
 {
-    // Test that wrapper correctly handles different knob configurations
-    // Note: default_value is now required, so all knobs have a default value
     auto buffer1 = createKnob("KNOB_1", "First", false, 50, false);
     auto buffer2 = createKnob("KNOB_2", "Second", true, 75, false);
     auto buffer3 = createKnob("KNOB_3", "Third", false, 100, true);
@@ -407,7 +397,6 @@ TEST_F(TestKnobWrapper, FloatConstraintTypeMismatchThrows)
     auto buffer = createKnobWithFloatConstraint("FLOAT_CONSTRAINT_KNOB", 0.0, 100.0);
     const KnobWrapper wrapper(buffer.data(), buffer.size());
 
-    // Constraint is FloatConstraint, trying to get as IntConstraint should throw
     EXPECT_THROW(wrapper.constraintAs<hipdnn_flatbuffers_sdk::data_objects::IntConstraint>(),
                  std::invalid_argument);
     EXPECT_THROW(wrapper.constraintAs<hipdnn_flatbuffers_sdk::data_objects::StringConstraint>(),
@@ -448,7 +437,6 @@ TEST_F(TestKnobWrapper, StringConstraintTypeMismatchThrows)
     auto buffer = createKnobWithStringConstraint("STRING_CONSTRAINT_KNOB", 100, {"opt1", "opt2"});
     const KnobWrapper wrapper(buffer.data(), buffer.size());
 
-    // Constraint is StringConstraint, trying to get as IntConstraint should throw
     EXPECT_THROW(wrapper.constraintAs<hipdnn_flatbuffers_sdk::data_objects::IntConstraint>(),
                  std::invalid_argument);
     EXPECT_THROW(wrapper.constraintAs<hipdnn_flatbuffers_sdk::data_objects::FloatConstraint>(),

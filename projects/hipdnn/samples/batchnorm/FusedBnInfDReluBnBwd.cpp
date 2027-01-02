@@ -31,11 +31,10 @@ bool SampleRunner::operator()(const TensorLayout& layout)
               << inputType << " [" << layout << "]"
               << (config.cpuValidation ? " (with CPU validation)" : "") << "...\n";
 
-    // Input dimensions
-    const int64_t n = !config.dims.empty() ? config.dims[0] : 1; // BATCH SIZE
-    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16; // CHANNELS (FEATURES)
-    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 14; // HEIGHT (SPATIAL DIMENSION)
-    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 14; // WIDTH (SPATIAL DIMENSION)
+    const int64_t n = !config.dims.empty() ? config.dims[0] : 1;
+    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16;
+    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 14;
+    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 14;
 
     const auto graph = std::make_shared<graph::Graph>();
     graph->set_io_data_type(inputType)
@@ -44,7 +43,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
     setPreferredEngine(graph, config);
 
-    // Input tensors
     const auto x = createTensor({n, c, h, w}, inputType, layout);
     const auto dy = createTensor({n, c, h, w}, inputType, layout);
     const auto scale = createTensor({1, c, 1, 1}, intermediateType, layout);
@@ -52,9 +50,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     const auto savedMean = createTensor({1, c, 1, 1}, intermediateType, layout);
     const auto savedInvVariance = createTensor({1, c, 1, 1}, intermediateType, layout);
 
-    // Build fused graph: BN Inference -> Activation Backward -> BN Backward
-
-    // Step 1: Batchnorm Inference
     auto bnInfAttributes = graph::BatchnormInferenceAttributes();
     bnInfAttributes.set_name("bn_inference_node");
 
@@ -62,7 +57,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
         = graph->batchnorm_inference(x, savedMean, savedInvVariance, scale, bias, bnInfAttributes);
     bnY->set_name("bn_y");
 
-    // Step 2: Activation Backward (ReLU backward)
     auto activBwdAttributes = graph::PointwiseAttributes();
     activBwdAttributes.set_name("activation_backward_node");
     activBwdAttributes.set_mode(hipdnn_frontend::PointwiseMode::RELU_BWD);
@@ -70,7 +64,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     const auto dxDrelu = graph->pointwise(dy, bnY, activBwdAttributes);
     dxDrelu->set_name("dx_drelu");
 
-    // Step 3: Batchnorm Backward
     auto bnBwdAttributes = graph::BatchnormBackwardAttributes();
     bnBwdAttributes.set_name("bn_backward_node");
     bnBwdAttributes.set_saved_mean_and_inv_variance(savedMean, savedInvVariance);
@@ -90,7 +83,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     HIPDNN_FE_CHECK_SKIPPABLE(graph->build(handle));
     std::cout << "Graph build successful.\n";
 
-    // Create tensors for execution
     utilities::Tensor<InputType> xTensor(x->get_dim(), layout);
     utilities::Tensor<InputType> dyTensor(dy->get_dim(), layout);
     utilities::Tensor<IntermediateType> scaleTensor(scale->get_dim());
@@ -102,7 +94,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     utilities::Tensor<IntermediateType> dscaleTensor(dscale->get_dim());
     utilities::Tensor<IntermediateType> dbiasTensor(dbias->get_dim());
 
-    // Initialize input tensors with random values
     xTensor.fillWithRandomValues(static_cast<InputType>(-1.8f), static_cast<InputType>(1.8f));
     dyTensor.fillWithRandomValues(static_cast<InputType>(-1.8f), static_cast<InputType>(1.8f));
     scaleTensor.fillWithRandomValues(static_cast<IntermediateType>(0.5f),
@@ -145,12 +136,10 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     {
         std::cout << "Running CPU reference validation using CpuReferenceGraphExecutor...\n";
 
-        // Create reference tensors
         utilities::Tensor<InputType> dxRefTensor(dx->get_dim(), layout);
         utilities::Tensor<IntermediateType> dscaleRefTensor(dscale->get_dim());
         utilities::Tensor<IntermediateType> dbiasRefTensor(dbias->get_dim());
 
-        // Build variant pack for CPU execution (using host pointers)
         const std::unordered_map<int64_t, void*> cpuVariantPack{
             {x->get_uid(), xTensor.memory().hostData()},
             {dy->get_uid(), dyTensor.memory().hostData()},
@@ -162,7 +151,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
             {dscale->get_uid(), dscaleRefTensor.memory().hostData()},
             {dbias->get_uid(), dbiasRefTensor.memory().hostData()}};
 
-        // Execute on CPU using graph executor
         auto [serializedGraph, serErr] = graph->to_binary();
         if(serErr.is_bad())
         {

@@ -158,10 +158,6 @@ bool throwingKernelMatch(const MatchContext& /*context*/,
     throw std::runtime_error("a kernel matcher failed while deciding applicability");
 }
 
-// ---------------------------------------------------------------------------
-// Equivalence: begin (+ finish) against isApplicable() on an identical twin
-// ---------------------------------------------------------------------------
-
 enum class GraphKind
 {
     KEYED,
@@ -367,10 +363,6 @@ INSTANTIATE_TEST_SUITE_P(
                         /*secondCallGraphMatches=*/1}),
     [](const ::testing::TestParamInfo<EquivalenceCase>& info) { return info.param.name; });
 
-// ---------------------------------------------------------------------------
-// predictedVariants: the threading gate's cost estimate
-// ---------------------------------------------------------------------------
-
 struct PredictionCase
 {
     std::string name;
@@ -435,10 +427,6 @@ INSTANTIATE_TEST_SUITE_P(
                                      6}),
     [](const ::testing::TestParamInfo<PredictionCase>& info) { return info.param.name; });
 
-// ---------------------------------------------------------------------------
-// Finishing a pending this engine did not begin
-// ---------------------------------------------------------------------------
-
 TEST(TestIngestorStagedApplicability, FinishDeclinesAPendingBegunByAnotherEngine)
 {
     const ScopedSymbols symbols(GRAPH_SYMBOL, acceptGraph, KERNEL_SYMBOL, countingFloatKernels);
@@ -476,10 +464,6 @@ TEST(TestIngestorStagedApplicability, FinishDeclinesAnEmptyPending)
     EXPECT_FALSE(engine->finishApplicability(std::move(empty)));
     EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 1U);
 }
-
-// ---------------------------------------------------------------------------
-// One scope, one key build
-// ---------------------------------------------------------------------------
 
 /// Stages @p engines on one fresh scope the way a dispatcher does (every begin, then
 /// every pending finish), expecting each to apply, and returns how often that read the
@@ -554,10 +538,6 @@ TEST(TestIngestorStagedApplicability, WarmEnginesSharingAScopeKeyTheGraphOnce)
         oneKeyBuild)
         << "three cache hits on one scope must key the graph once, not once each";
 }
-
-// ---------------------------------------------------------------------------
-// Devices and resolvers: what a scope shares, and what it must not
-// ---------------------------------------------------------------------------
 
 /// Reports whichever device a test selects, with the properties registered for it. A device
 /// nobody registered has none, as HandleDeviceResolver reports for NO_DEVICE.
@@ -805,10 +785,6 @@ TEST(TestIngestorStagedApplicability, APendingCheckKeepsItsDeviceWhenTheResolver
             << "the check read the resolver's slot after it moved to another device";
     }
 }
-
-// ---------------------------------------------------------------------------
-// prewarmGraph
-// ---------------------------------------------------------------------------
 
 /// TestGraph's nodeWrappers() throws; this one also counts tensor-map reads.
 class TensorMapCountingGraph : public TestGraph
@@ -1303,10 +1279,6 @@ TEST(TestSlottedStagedApplicability, FinishDeclinesAPendingBegunByAnotherEngine)
     EXPECT_FALSE(stranger->finishApplicability(std::move(staged.pending)));
     EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 1U);
 }
-
-// ---------------------------------------------------------------------------
-// Concurrency: finishes on worker threads (TSAN target)
-// ---------------------------------------------------------------------------
 
 constexpr int ENGINE_COUNT = 8;
 constexpr const char* REJECT_KERNEL_SYMBOL = "test.kernel.reject";

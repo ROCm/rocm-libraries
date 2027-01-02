@@ -12,10 +12,7 @@ using hipdnn_test_sdk::utilities::StreamVec;
 class TestVectorLoggingUtils : public ::testing::Test
 {
 protected:
-    void SetUp() override
-    {
-        // Setup if needed
-    }
+    void SetUp() override {}
 };
 
 TEST_F(TestVectorLoggingUtils, FormatsEmptyVector)

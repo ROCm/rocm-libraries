@@ -99,7 +99,6 @@ inline std::pair<std::vector<HeuristicPolicyInfo>, Error>
 
     using hipdnn_data_sdk::utilities::bufferToString;
 
-    // Get policy count
     size_t numPolicies = 0;
     auto status = backend->getHeuristicPolicyCount(handle, &numPolicies);
     if(status != HIPDNN_STATUS_SUCCESS)
@@ -113,18 +112,15 @@ inline std::pair<std::vector<HeuristicPolicyInfo>, Error>
     std::vector<HeuristicPolicyInfo> infos;
     infos.reserve(numPolicies);
 
-    // Query each policy
     for(size_t i = 0; i < numPolicies; ++i)
     {
         HeuristicPolicyInfo info;
 
-        // First call: query required buffer sizes
         size_t policyNameLen = 0;
         size_t pluginNameLen = 0;
         size_t pluginVersionLen = 0;
         size_t apiVersionLen = 0;
 
-        // Size-query call: pass nullptr for every output to make the intent explicit.
         status = backend->getHeuristicPolicyInfo(handle,
                                                  i,
                                                  nullptr,
@@ -154,7 +150,6 @@ inline std::pair<std::vector<HeuristicPolicyInfo>, Error>
         std::vector<char> pluginVersionBuf(std::max<size_t>(pluginVersionLen, 1));
         std::vector<char> apiVersionBuf(std::max<size_t>(apiVersionLen, 1));
 
-        // Second call: retrieve actual strings
         status = backend->getHeuristicPolicyInfo(handle,
                                                  i,
                                                  &info.policyId,

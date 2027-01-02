@@ -208,8 +208,6 @@ TEST(TestBatchnormInferenceAttributes, SetYWithMove)
     EXPECT_EQ(retrieved.get(), rawPtr);
 }
 
-// Simplified move tests - testing move semantics without setting uid/name
-
 TEST(TestBatchnormInferenceAttributes, SimplifiedSetXWithMove)
 {
     hipdnn_frontend::graph::BatchnormInferenceAttributes batchnormAttributes;
@@ -217,7 +215,6 @@ TEST(TestBatchnormInferenceAttributes, SimplifiedSetXWithMove)
     auto xTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_x(std::move(xTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_x(), nullptr);
 }
 
@@ -228,7 +225,6 @@ TEST(TestBatchnormInferenceAttributes, SimplifiedSetMeanWithMove)
     auto meanTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_mean(std::move(meanTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_mean(), nullptr);
 }
 
@@ -239,7 +235,6 @@ TEST(TestBatchnormInferenceAttributes, SimplifiedSetInvVarianceWithMove)
     auto invVarianceTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_inv_variance(std::move(invVarianceTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_inv_variance(), nullptr);
 }
 
@@ -250,7 +245,6 @@ TEST(TestBatchnormInferenceAttributes, SimplifiedSetScaleWithMove)
     auto scaleTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_scale(std::move(scaleTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_scale(), nullptr);
 }
 
@@ -261,7 +255,6 @@ TEST(TestBatchnormInferenceAttributes, SimplifiedSetBiasWithMove)
     auto biasTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_bias(std::move(biasTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_bias(), nullptr);
 }
 
@@ -272,7 +265,6 @@ TEST(TestBatchnormInferenceAttributes, SimplifiedSetYWithMove)
     auto yTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_y(std::move(yTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_y(), nullptr);
 }
 
@@ -343,17 +335,15 @@ TEST(TestBatchnormInferenceAttributes, LogicalAndStrictEquality)
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Shapes/types don't match, so it's logically false
-    attr2.set_mean(mean2); // Revert to matching state
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_mean(mean2);
 
-    // Create an alternate X tensor with an isolated Tracking ID/Name, but matching shape configurations
     const auto logicalMatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     logicalMatchX->set_uid(1000)
         .set_name("DIVERGENT_INFERENCE_X")
         .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_x(logicalMatchX);
 
-    // Strict validation fails due to identity keys, but functional logic holds true!
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }

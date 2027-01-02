@@ -26,10 +26,6 @@
 namespace hipdnn_frontend
 {
 
-// Read-only snapshot of an engine's configuration. Provided for inspection and
-// filtering only - do not modify fields directly. Use add_engine_*() to create
-// plan specs from selected configs.
-
 /**
  * @brief Rich engine metadata returned by get_engine_configs()
  *
@@ -110,17 +106,11 @@ namespace hipdnn_frontend::autotune::detail
 // since two specs with the same engine and knobs always share them.
 struct PlanSpec
 {
-    int64_t engineId = -1; // Engine ID for this candidate
-    std::vector<KnobSetting> knobSettings; // Knob values for this candidate
-    int64_t workspaceSize = 0; // Workspace bytes (from EngineConfigInfo at add time)
-    bool supportsExhaustive
-        = false; // Engine exposes the benchmarking knob (from EngineConfigInfo / knobs at add time)
+    int64_t engineId = -1;
+    std::vector<KnobSetting> knobSettings;
+    int64_t workspaceSize = 0;
+    bool supportsExhaustive = false;
 
-    // Compare two PlanSpecs for equality (deduplication key).
-    //
-    // Two PlanSpecs are equal if they have the same engineId and
-    // equivalent knob settings (order-independent). workspaceSize
-    // is intentionally excluded from comparison.
     bool operator==(const PlanSpec& other) const
     {
         if(engineId != other.engineId)
@@ -133,7 +123,6 @@ struct PlanSpec
             return false;
         }
 
-        // Sort copies by knob ID for order-independent comparison
         auto sortedThis = sortedKnobs(knobSettings);
         auto sortedOther = sortedKnobs(other.knobSettings);
 
@@ -158,7 +147,6 @@ struct PlanSpec
     }
 
 private:
-    // Sort knob settings by knob ID for order-independent comparison
     static std::vector<KnobSetting> sortedKnobs(const std::vector<KnobSetting>& knobs)
     {
         auto sorted = knobs;

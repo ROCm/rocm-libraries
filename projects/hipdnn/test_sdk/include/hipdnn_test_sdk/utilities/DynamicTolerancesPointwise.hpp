@@ -104,15 +104,12 @@ float calculatePointwiseTolerance(double scale, PointwiseErrorClass errorClass)
 
     const auto epsilonCompute = static_cast<double>(std::numeric_limits<ComputeType>::epsilon());
 
-    // Core error: C * epsilon_compute * scale
     const double c = detail::getErrorMultiplier<ComputeType>(errorClass);
     double tolerance = c * epsilonCompute * scale;
 
-    // Input casting error: 1 distinct input for pointwise ops
     tolerance
         += hipdnn_test_sdk::utilities::computeInputCastingError<InputType, ComputeType>(scale, 1);
 
-    // Output casting error
     tolerance
         += hipdnn_test_sdk::utilities::computeOutputCastingError<OutputType, ComputeType>(scale);
 

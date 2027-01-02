@@ -29,7 +29,6 @@
 
 namespace hipdnn_plugin_sdk::ingestor::jsonexpr::detail
 {
-// ---- layout aliases -------------------------------------------------------
 // A `stride_order` is an array of integers: for each logical dimension, that
 // dimension's stride rank, where 0 is the fastest-varying. The common layouts
 // have names, and a name is expanded to its array here, at compile time, so

@@ -121,7 +121,6 @@ inline Error
     // The backend may fill fewer descriptors than were requested; drop the unfilled ones.
     engineConfigs.resize(firstConfigIndex + static_cast<size_t>(count));
 
-    // Finalize and get ids for engine configs
     engineIds.resize(static_cast<size_t>(count), -1);
     for(size_t i = 0; i < static_cast<size_t>(count); ++i)
     {
@@ -139,7 +138,6 @@ inline Error
                                                  static_cast<void*>(&engineDesc)),
             "Failed to get engine from engine configuration descriptor.");
 
-        // Clean-up engineDesc once we no longer need it within this scope.
         const ScopedHipdnnBackendDescriptor scopedEngineDesc(engineDesc);
 
         HIPDNN_RETURN_ON_BACKEND_FAILURE(

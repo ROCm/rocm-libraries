@@ -16,7 +16,6 @@
 using namespace hipdnn_frontend;
 using namespace hipdnn_frontend::graph;
 
-// --- Helper: create fully configured attributes for a valid node ---
 namespace
 {
 
@@ -53,16 +52,12 @@ RMSNormBackwardAttributes createValidAttributes()
 
 } // namespace
 
-// --- GetNodeType ---
-
 TEST(TestRMSNormBackwardNode, GetNodeTypeReturns)
 {
     const GraphAttributes graphAttrs;
     const RMSNormBackwardNode node(RMSNormBackwardAttributes{}, graphAttrs);
     EXPECT_EQ(node.getNodeType(), NodeType::RMS_NORM_BACKWARD);
 }
-
-// --- PreValidateNode (success case) ---
 
 TEST(TestRMSNormBackwardNode, PreValidateNode)
 {
@@ -75,13 +70,10 @@ TEST(TestRMSNormBackwardNode, PreValidateNode)
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
-// --- PreValidateNode: missing required tensors ---
-
 TEST(TestRMSNormBackwardNode, PreValidateNodeMissingDyTensor)
 {
     RMSNormBackwardAttributes attrs;
 
-    // Set all required tensors except dy
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({1, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
@@ -99,7 +91,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingDyTensor)
     dscaleTensor->set_stride({64, 1, 1, 1});
     attrs.set_dscale(dscaleTensor);
 
-    // dy tensor is missing
     const GraphAttributes graphAttributes;
     const RMSNormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -111,7 +102,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingXTensor)
 {
     RMSNormBackwardAttributes attrs;
 
-    // Set all required tensors except x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -129,7 +119,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingXTensor)
     dscaleTensor->set_stride({64, 1, 1, 1});
     attrs.set_dscale(dscaleTensor);
 
-    // x tensor is missing
     const GraphAttributes graphAttributes;
     const RMSNormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -141,7 +130,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingScaleTensor)
 {
     RMSNormBackwardAttributes attrs;
 
-    // Set all required tensors except scale
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -159,7 +147,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingScaleTensor)
     dscaleTensor->set_stride({64, 1, 1, 1});
     attrs.set_dscale(dscaleTensor);
 
-    // scale tensor is missing
     const GraphAttributes graphAttributes;
     const RMSNormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -171,7 +158,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingDxTensor)
 {
     RMSNormBackwardAttributes attrs;
 
-    // Set all required tensors except dx
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -189,7 +175,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingDxTensor)
     dscaleTensor->set_stride({64, 1, 1, 1});
     attrs.set_dscale(dscaleTensor);
 
-    // dx tensor is missing
     const GraphAttributes graphAttributes;
     const RMSNormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -199,7 +184,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingDxTensor)
 
 TEST(TestRMSNormBackwardNode, PreValidateNodeInputShape)
 {
-    // dy shape doesn't match x shape
     auto attrs = createValidAttributes();
     attrs.get_dy()->set_dim({2, 2, 2, 2});
     attrs.get_dy()->set_stride({8, 4, 2, 1});
@@ -213,7 +197,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeInputShape)
 
 TEST(TestRMSNormBackwardNode, PreValidateNodeDxShape)
 {
-    // dx shape doesn't match x shape
     auto attrs = createValidAttributes();
     attrs.get_dx()->set_dim({2, 2, 2, 2});
     attrs.get_dx()->set_stride({8, 4, 2, 1});
@@ -403,7 +386,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingDscaleTensor)
 {
     RMSNormBackwardAttributes attrs;
 
-    // Set all required tensors except dscale
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -421,7 +403,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeMissingDscaleTensor)
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
 
-    // dscale tensor is missing
     const GraphAttributes graphAttributes;
     const RMSNormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -504,8 +485,6 @@ TEST(TestRMSNormBackwardNode, PreValidateNodeAllValuesSet)
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
-// --- InferPropertiesNode ---
-
 TEST(TestRMSNormBackwardNode, InferPropertiesNode)
 {
     RMSNormBackwardAttributes attrs;
@@ -521,7 +500,7 @@ TEST(TestRMSNormBackwardNode, InferPropertiesNode)
         .set_name("DyTensor")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 3, 4})
-        .set_stride({24, 12, 4, 1}); // NCHW layout
+        .set_stride({24, 12, 4, 1});
 
     const auto scaleTensor = attrs.get_scale();
     scaleTensor->set_uid(2)
@@ -549,15 +528,11 @@ TEST(TestRMSNormBackwardNode, InferPropertiesNode)
     EXPECT_EQ(dxTensor->get_stride(), (std::vector<int64_t>{24, 12, 4, 1}));
 
     EXPECT_EQ(dscaleTensor->get_dim(), (std::vector<int64_t>{1, 2, 1, 1}));
-    EXPECT_EQ(dscaleTensor->get_stride(),
-              (std::vector<int64_t>{2, 1, 1, 1})); // Inherits NCHW layout
+    EXPECT_EQ(dscaleTensor->get_stride(), (std::vector<int64_t>{2, 1, 1, 1}));
 
     EXPECT_EQ(dbiasTensor->get_dim(), (std::vector<int64_t>{1, 2, 1, 1}));
-    EXPECT_EQ(dbiasTensor->get_stride(),
-              (std::vector<int64_t>{2, 1, 1, 1})); // Inherits NCHW layout
+    EXPECT_EQ(dbiasTensor->get_stride(), (std::vector<int64_t>{2, 1, 1, 1}));
 }
-
-// --- GatherHipdnnTensors ---
 
 TEST(TestRMSNormBackwardNode, GatherHipdnnTensor)
 {

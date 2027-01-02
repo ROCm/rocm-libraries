@@ -21,10 +21,6 @@ from .conv import (
 )
 from .parsing import parse_args
 
-# ---------------------------------------------------------------------------
-# Supported operation sets
-# ---------------------------------------------------------------------------
-
 _BNORM_OPERATIONS = {
     "bnorm",
     "bnormfp16",
@@ -34,11 +30,6 @@ _BNORM_OPERATIONS = {
 _CONV_OPERATIONS = {"conv", "convfp16", "convbfp16"}
 
 _ALL_OPERATIONS = _CONV_OPERATIONS | _BNORM_OPERATIONS
-
-
-# ---------------------------------------------------------------------------
-# Line parser dispatcher
-# ---------------------------------------------------------------------------
 
 
 def parse_line(line: str) -> Optional[Tuple[str, Dict[str, str]]]:
@@ -112,11 +103,6 @@ def convert_line(
         return [(name_stem, graph)]
     else:
         raise ValueError(f"Unsupported operation: {operation!r}")
-
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:

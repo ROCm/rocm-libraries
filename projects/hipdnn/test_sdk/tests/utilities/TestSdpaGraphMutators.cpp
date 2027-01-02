@@ -69,7 +69,6 @@ flatbuffers::FlatBufferBuilder withoutTensor(flatbuffers::FlatBufferBuilder&& bu
 
 TEST(TestSdpaGraphMutators, RaggedQkvoShareQoAndKvOffsets)
 {
-    // Batch 3 distinguishes the [B+1] offset extent from the default graph's other dims.
     const std::vector<int64_t> dims = {3, 8, 16, 64};
     const std::vector<int64_t> strides = {8192, 1024, 64, 1};
     const auto builder = sdpa::withRaggedTensors(
@@ -100,7 +99,6 @@ TEST(TestSdpaGraphMutators, RaggedQkvoShareQoAndKvOffsets)
     expectSeqstartTensor(qoOffset, dims[0]);
     expectSeqstartTensor(kvOffset, dims[0]);
 
-    // Two offsets appended with fresh uids; the original four tensors keep theirs.
     ASSERT_EQ(graph->tensors.size(), 6u);
     EXPECT_GT(*q.ragged_offset_tensor_uid, 4);
     EXPECT_GT(*k.ragged_offset_tensor_uid, 4);
@@ -112,7 +110,6 @@ TEST(TestSdpaGraphMutators, RaggedMarksOnlyNamedTensors)
     const auto graph = UnPackGraph(builder.GetBufferPointer());
 
     EXPECT_TRUE(findTensor(*graph, "q").ragged_offset_tensor_uid.has_value());
-    // O would share Q's offset but is not named, so it stays dense.
     for(const auto* name : {"k", "v", "o"})
     {
         const auto& tensor = findTensor(*graph, name);
@@ -157,11 +154,9 @@ TEST(TestSdpaGraphMutators, RaggedNonQkvoTensorGetsOwnOffset)
     const auto& offset = findTensor(*graph, *scale.ragged_offset_tensor_uid);
     EXPECT_EQ(offset.name, "scale_ragged_offset");
     expectSeqstartTensor(offset, 2);
-    // A rank-1 tensor has no sequence stride, so its multiplier keeps the default.
     EXPECT_EQ(scale.ragged_offset_multiplier, 1);
 
-    // No Q/K/V/O name was requested, so no qo/kv offsets are appended.
-    EXPECT_EQ(graph->tensors.size(), 6u); // q, k, v, o, scale, scale_ragged_offset
+    EXPECT_EQ(graph->tensors.size(), 6u);
     EXPECT_FALSE(findTensor(*graph, "q").ragged_offset_tensor_uid.has_value());
 }
 

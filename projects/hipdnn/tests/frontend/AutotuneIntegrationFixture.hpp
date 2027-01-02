@@ -3,28 +3,6 @@
 
 #pragma once
 
-// Shared fixture for the autotune frontend integration tests.
-//
-// Derives from the test_sdk IntegrationTestFixture and centralizes the graph
-// setup that every autotune integration test needs:
-//
-// 1. getPluginPaths() — loads the test_autotune_plugin.
-//
-// 2. ConvGraphBundle — owns a conv-fprop Graph, its tensor attributes, the
-//    backing device-side tensors, and the variant pack. buildVariantPack()
-//    populates the variant pack from the current tensor UIDs and must be
-//    called after build_operation_graph() assigns UIDs.
-//
-// 3. createConvGraph(name) — builds a small {1,4,4,4}/{4,4,3,3}/{1,4,4,4}
-//    conv-fprop graph filled with deterministic values. The graph name is a
-//    cosmetic label; each test passes its own.
-//
-// 4. assertAnySucceeded(results, message) — asserts the result vector is
-//    non-empty and that at least one engine succeeded.
-//
-// Header-only because the helpers are small and only consumed by the handful
-// of autotune integration translation units.
-
 #include <gtest/gtest.h>
 
 #include <memory>
@@ -88,7 +66,6 @@ protected:
         hipdnn_data_sdk::utilities::Tensor<float> yTensor;
         std::unordered_map<int64_t, void*> variantPack;
 
-        // Populate the variant pack using the current tensor UIDs.
         // Must be called after build_operation_graph() assigns UIDs.
         void buildVariantPack()
         {
@@ -200,14 +177,6 @@ protected:
         }
         ASSERT_TRUE(anySucceeded) << message;
     }
-
-    // ── Shared execute-path kit (consolidation R1) ───────────────────────────
-    //
-    // The helpers below replace the hand-rolled ConvGraphBundle path with the
-    // op-agnostic GraphExecuteTestKit. They take an OperationType so any future
-    // deferred op (matmul, sdpa, norms, pointwise) reuses them with no new graph
-    // or tensor code. The write graph and read graph MUST use the SAME op so
-    // their autotune match keys agree.
 
     /// Builds a fresh graph for @p op via FrontendGraphFactory, brings it through
     /// validate() + build_operation_graph() (which assigns UIDs), then constructs

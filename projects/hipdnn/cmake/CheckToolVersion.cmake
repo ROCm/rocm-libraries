@@ -1,7 +1,6 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-# Expected tool versions
 if(NOT EXPECTED_CLANG_FORMAT_VERSION)
     set(EXPECTED_CLANG_FORMAT_VERSION "18")
 endif()
@@ -41,7 +40,6 @@ endfunction()
 # find_program(PATHS) which is set to LLVM_TOOL_PATHS in this file. All folders are searched first
 # for the first program name, and this then repeats for each name provided in find_program(NAMES).
 if(NOT WIN32)
-    # Common search paths
     set(LLVM_TOOL_PATHS /usr/bin /usr/local/bin /opt/rocm/llvm/bin)
     if(DEFINED ROCM_PATH)
         list(APPEND LLVM_TOOL_PATHS ${ROCM_PATH}/llvm/bin)
@@ -87,7 +85,6 @@ function(checkToolVersion TOOL_BINARY TOOL_NAME EXPECTED_VERSION VERSION_REGEX
             message(STATUS "${SUCCESS_MSG}")
             set(${TOOL_NAME}_VERSION_MATCHED TRUE PARENT_SCOPE)
         endif()
-        # Set the major version in parent scope for potential use
         set(${TOOL_NAME}_MAJOR_VERSION ${TOOL_MAJOR_VERSION} PARENT_SCOPE)
     else()
         message(WARNING "Could not determine ${TOOL_NAME} version from: ${VERSION_OUTPUT}")
@@ -115,7 +112,6 @@ endfunction()
 # ~~~
 function(findAndCheckTool OUTPUT_VAR TOOL_NAME EXPECTED_VERSION VERSION_REGEX ERROR_LEVEL)
     cmake_parse_arguments(PARSE_ARGV 5 _CHECK_TOOL_VERSION "ALLOW_MISMATCH" "HINT_DIR" "")
-    # Build version-specific paths if LLVM_TOOL_HINTS is set
     set(SEARCH_HINTS)
     if(DEFINED LLVM_TOOL_HINTS)
         foreach(HINT ${LLVM_TOOL_HINTS})
@@ -135,7 +131,6 @@ function(findAndCheckTool OUTPUT_VAR TOOL_NAME EXPECTED_VERSION VERSION_REGEX ER
     )
 
     if(NOT ${OUTPUT_VAR})
-        # Format SEARCH_HINTS with one path per line for output.
         string(REPLACE ";" "\n  " FORMATTED_HINTS "${SEARCH_HINTS}")
         if(ERROR_LEVEL STREQUAL "FATAL_ERROR")
             message(
@@ -175,7 +170,6 @@ function(findAndCheckTool OUTPUT_VAR TOOL_NAME EXPECTED_VERSION VERSION_REGEX ER
         endif()
     endif()
 
-    # Export to parent scope
     set(${OUTPUT_VAR} ${${OUTPUT_VAR}} PARENT_SCOPE)
 endfunction()
 
@@ -190,7 +184,6 @@ function(findAndCheckClangFormat)
         "clang-format version ([0-9]+)\\." FATAL_ERROR ${_allow_mismatch_arg}
     )
 
-    # Export to parent scope
     set(CLANG_FORMAT_BINARY ${CLANG_FORMAT_BINARY} PARENT_SCOPE)
 endfunction()
 

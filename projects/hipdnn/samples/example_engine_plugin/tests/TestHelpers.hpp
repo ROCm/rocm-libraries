@@ -270,19 +270,15 @@ inline flatbuffers::FlatBufferBuilder createConvFwdGraph(int64_t inputUid = 1,
 {
     flatbuffers::FlatBufferBuilder builder;
 
-    // Compute output dimensions (accounting for dilation)
     const int64_t outH = (h + 2 * padH - (dilationH * (r - 1) + 1)) / strideH + 1;
     const int64_t outW = (w + 2 * padW - (dilationW * (s - 1) + 1)) / strideW + 1;
 
-    // Input tensor: NCHW
     const std::vector<int64_t> inputDims = {n, c, h, w};
     const std::vector<int64_t> inputStrides = {c * h * w, h * w, w, 1};
 
-    // Weight tensor: KCRS
     const std::vector<int64_t> weightDims = {k, c, r, s};
     const std::vector<int64_t> weightStrides = {c * r * s, r * s, s, 1};
 
-    // Output tensor: NKHW (with output spatial dims)
     const std::vector<int64_t> outputDims = {n, k, outH, outW};
     const std::vector<int64_t> outputStrides = {k * outH * outW, outH * outW, outW, 1};
 
@@ -313,7 +309,6 @@ inline flatbuffers::FlatBufferBuilder createConvFwdGraph(int64_t inputUid = 1,
         &outputStrides,
         &outputDims));
 
-    // Padding and stride vectors
     const std::vector<int64_t> prePadding = {padH, padW};
     const std::vector<int64_t> postPadding = {padH, padW};
     const std::vector<int64_t> stride = {strideH, strideW};
@@ -356,8 +351,6 @@ inline flatbuffers::FlatBufferBuilder createMultiNodeConvGraph()
 {
     flatbuffers::FlatBufferBuilder builder;
 
-    // Use small 4x4 input with 3x3 filter -> 2x2 output for first conv
-    // Second conv: 2x2 input with 1x1 filter -> 2x2 output
     const std::vector<int64_t> inputDims = {1, 1, 4, 4};
     const std::vector<int64_t> inputStrides = {16, 16, 4, 1};
 

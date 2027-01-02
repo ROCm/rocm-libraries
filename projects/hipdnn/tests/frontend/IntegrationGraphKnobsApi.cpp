@@ -40,7 +40,6 @@ class IntegrationGraphKnobsApi : public ::testing::TestWithParam<KnobQueryTestCa
 protected:
     void SetUp() override
     {
-        // Load test plugins: knobs plugin, constraint validation plugin, and good plugin
         const std::array<const char*, 3> paths
             = {hipdnn_tests::plugin_constants::testKnobsPluginPath().c_str(),
                hipdnn_tests::plugin_constants::testKnobConstraintValidationPluginPath().c_str(),
@@ -61,7 +60,6 @@ protected:
         }
     }
 
-    // Create and build a simple graph for testing
     Graph createAndBuildSimpleGraph()
     {
         Graph graph;
@@ -122,7 +120,6 @@ TEST_P(IntegrationGraphKnobsApi, QueryKnobsFromEngine)
     EXPECT_EQ(knobs.size(), testCase.requiredKnobIds.size())
         << "Engine returned unexpected number of knobs";
 
-    // Verify all required knob IDs are present
     for(const auto& requiredId : testCase.requiredKnobIds)
     {
         const auto it = std::find_if(knobs.begin(), knobs.end(), [&requiredId](const Knob& knob) {
@@ -195,7 +192,6 @@ TEST_P(IntegrationGraphKnobsApi, CreateExecutionPlanWithEmptyKnobs)
 
     Graph graph = createAndBuildSimpleGraph();
 
-    // Create execution plan with no knob settings (should use defaults)
     const std::vector<KnobSetting> emptySettings;
 
     const auto result = graph.create_execution_plan_ext(testCase.engineId, emptySettings);
@@ -243,7 +239,6 @@ TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithValidBoundaryKnobs)
     auto* floatConstraint = dynamic_cast<const FloatConstraint*>(floatKnobIt->constraint());
     ASSERT_NE(floatConstraint, nullptr) << "test.float_knob should have FloatConstraint";
 
-    // Test with minimum values
     {
         std::vector<KnobSetting> settings;
         settings.emplace_back("test.int_knob", intConstraint->getMinValue());
@@ -255,7 +250,6 @@ TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithValidBoundaryKnobs)
             << "Minimum values should be accepted: " << result.get_message();
     }
 
-    // Test with maximum values
     {
         std::vector<KnobSetting> settings;
         settings.emplace_back("test.int_knob", intConstraint->getMaxValue());
@@ -312,7 +306,6 @@ TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithInvalidStringKnob)
 
 TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithUnsupportedKnob)
 {
-    // Set up log recorder to capture warning about deprecated knob
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
 
@@ -327,7 +320,6 @@ TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithUnsupportedKnob)
     // Should succeed - unsupported knobs are ignored with warning
     EXPECT_TRUE(result.is_good()) << result.get_message();
 
-    // Verify warning log is emitted for unsupported knob
     EXPECT_TRUE(recorder.hasLogContaining(
         HIPDNN_SEV_WARN, "Ignoring knob nonexistent.knob when creating execution plan for graph"))
         << "Expected warning log 'Ignoring knob nonexistent.knob when creating execution plan for "
@@ -337,7 +329,6 @@ TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithUnsupportedKnob)
 
 TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithDeprecatedKnob)
 {
-    // Set up log recorder to capture warning about deprecated knob
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
 
@@ -351,7 +342,6 @@ TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithDeprecatedKnob)
     // Should succeed - deprecated knobs are used with warning
     EXPECT_TRUE(result.is_good()) << result.get_message();
 
-    // Verify warning log is emitted for deprecated knob
     EXPECT_TRUE(recorder.hasLogContaining(
         HIPDNN_SEV_WARN, "Knob test.deprecated_knob has been marked as deprecated."))
         << "Expected warning log 'Knob test.deprecated_knob has been marked as "
@@ -361,13 +351,11 @@ TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithDeprecatedKnob)
 
 TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithSharedKnob)
 {
-    // Set up log recorder to verify no deprecation warning is emitted
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
 
     Graph graph = createAndBuildSimpleGraph();
 
-    // Set shared knob for Engine A
     const int64_t engineIdA = hipdnn_tests::plugin_constants::engineId<KnobsPlugin>();
     std::vector<KnobSetting> settingsA;
     settingsA.emplace_back("test.shared.deterministic", static_cast<int64_t>(1));
@@ -376,7 +364,6 @@ TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithSharedKnob)
 
     EXPECT_TRUE(result.is_good()) << "Engine A should accept shared knob: " << result.get_message();
 
-    // Set same shared knob for Engine B
     const int64_t engineIdB = hipdnn_tests::plugin_constants::engineId<KnobsPluginEngineB>();
     std::vector<KnobSetting> settingsB;
     settingsB.emplace_back("test.shared.deterministic", static_cast<int64_t>(1));
@@ -384,7 +371,6 @@ TEST_F(IntegrationGraphKnobsApi, CreateExecutionPlanWithSharedKnob)
     result = graph.create_execution_plan_ext(engineIdB, settingsB);
     EXPECT_TRUE(result.is_good()) << "Engine B should accept shared knob: " << result.get_message();
 
-    // Verify no deprecation warning is emitted for shared knob
     EXPECT_FALSE(recorder.hasLogContaining("has been marked as deprecated"))
         << "Shared knob should not trigger deprecation warning.\nCaptured logs:\n"
         << recorder.getRecordedLogsAsString();

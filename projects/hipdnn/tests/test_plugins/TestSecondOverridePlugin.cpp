@@ -1,8 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Second override-implementing fake with a distinct engine id.
-
 #include "TestPluginCommon.hpp"
 #include "TestPluginEngineIdMap.hpp"
 
@@ -57,13 +55,10 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<SecondOverridePlugin>());
 }
 
-// Register all standard plugin API functions PLUS the optional override
-// execute entry.
 REGISTER_TEST_PLUGIN_API()
 REGISTER_TEST_PLUGIN_OVERRIDE_API()

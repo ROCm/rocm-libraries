@@ -29,7 +29,6 @@ namespace
 class IntegrationLayerNormDescriptorLifting : public IntegrationTestFixture
 {
 protected:
-    // Builds a standard training layernorm graph with all tensors set
     static std::shared_ptr<TestableGraphLifting> buildTrainingGraph()
     {
         auto graph = std::make_shared<TestableGraphLifting>();
@@ -83,9 +82,6 @@ protected:
     }
 };
 
-// Builds a layernorm graph in TRAINING mode (with mean/inv_variance), lowers
-// via build_operation_graph(handle), lifts back with fromBackendDescriptor(),
-// and verifies all operation attributes and tensors.
 TEST_F(IntegrationLayerNormDescriptorLifting, LayernormTrainingRoundTripViaCApi)
 {
     const auto graph = buildTrainingGraph();
@@ -93,12 +89,10 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormTrainingRoundTripViaCApi)
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID (7 tensors: x, scale, bias, epsilon, y, mean, inv_variance)
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 7u);
 
@@ -148,7 +142,6 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormTrainingRoundTripViaCApi)
     EXPECT_EQ(tensorMap[ln_constants::K_LAYERNORM_TENSOR_INV_VARIANCE_UID]->get_dim(),
               toVec(ln_constants::K_LAYERNORM_TENSOR_INV_VARIANCE_DIMS));
 
-    // Verify the lifted graph has 1 layernorm sub-node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -157,10 +150,8 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormTrainingRoundTripViaCApi)
 
     EXPECT_EQ(lnNode->attributes.get_forward_phase(), NormFwdPhase::TRAINING);
     EXPECT_EQ(lnNode->attributes.get_name(), "layernorm_op");
-    // X_DIMS={2,64,32,32}, SCALE_DIMS={1,64,32,32}: 3 trailing dims are normalized
     EXPECT_EQ(lnNode->attributes.get_normalized_dim_count(), 3);
 
-    // Verify tensor references on the node
     EXPECT_EQ(lnNode->attributes.get_x()->get_uid(), ln_constants::K_LAYERNORM_TENSOR_X_UID);
     EXPECT_EQ(lnNode->attributes.get_scale()->get_uid(),
               ln_constants::K_LAYERNORM_TENSOR_SCALE_UID);
@@ -175,9 +166,6 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormTrainingRoundTripViaCApi)
               ln_constants::K_LAYERNORM_TENSOR_INV_VARIANCE_UID);
 }
 
-// Builds a layernorm graph in INFERENCE mode (no mean/inv_variance), lowers
-// via build_operation_graph(handle), lifts back with fromBackendDescriptor(),
-// and verifies all operation attributes and that optional tensors are absent.
 TEST_F(IntegrationLayerNormDescriptorLifting, LayernormInferenceRoundTripViaCApi)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -222,14 +210,12 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormInferenceRoundTripViaCApi
 
     auto [y, mean, invVariance] = graph->layernorm(x, scale, bias, layernormAttrs);
     y->set_uid(ln_constants::K_LAYERNORM_TENSOR_Y_UID).set_output(true).set_name("Y");
-    // mean and invVariance should be nullptr in INFERENCE mode
     EXPECT_EQ(mean, nullptr);
     EXPECT_EQ(invVariance, nullptr);
 
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify tensors by UID (5 tensors: x, scale, bias, epsilon, y — no mean or inv_variance)
     const auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 5u);
 
@@ -239,11 +225,9 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormInferenceRoundTripViaCApi
     ASSERT_NE(tensorMap.count(ln_constants::K_LAYERNORM_TENSOR_EPSILON_UID), 0u);
     ASSERT_NE(tensorMap.count(ln_constants::K_LAYERNORM_TENSOR_Y_UID), 0u);
 
-    // Mean and inv_variance should NOT be in the tensor map
     EXPECT_EQ(tensorMap.count(ln_constants::K_LAYERNORM_TENSOR_MEAN_UID), 0u);
     EXPECT_EQ(tensorMap.count(ln_constants::K_LAYERNORM_TENSOR_INV_VARIANCE_UID), 0u);
 
-    // Verify the lifted graph has 1 layernorm sub-node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -253,13 +237,10 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormInferenceRoundTripViaCApi
     EXPECT_EQ(lnNode->attributes.get_forward_phase(), NormFwdPhase::INFERENCE);
     EXPECT_EQ(lnNode->attributes.get_name(), "layernorm_inference_op");
 
-    // Optional tensors should be null on the lifted node
     EXPECT_EQ(lnNode->attributes.get_mean(), nullptr);
     EXPECT_EQ(lnNode->attributes.get_inv_variance(), nullptr);
 }
 
-// Verifies that tensor objects are shared between the tensor map and the
-// layernorm node attributes after lifting.
 TEST_F(IntegrationLayerNormDescriptorLifting, LayernormTensorSharingPreserved)
 {
     const auto graph = buildTrainingGraph();
@@ -275,7 +256,6 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormTensorSharingPreserved)
     auto* lnNode = dynamic_cast<LayerNormNode*>(subNodes[0].get());
     ASSERT_NE(lnNode, nullptr);
 
-    // Verify tensor objects are shared (same pointer) between map and node
     EXPECT_EQ(tensorMap[ln_constants::K_LAYERNORM_TENSOR_X_UID].get(),
               lnNode->attributes.get_x().get());
     EXPECT_EQ(tensorMap[ln_constants::K_LAYERNORM_TENSOR_SCALE_UID].get(),
@@ -292,9 +272,6 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormTensorSharingPreserved)
               lnNode->attributes.get_inv_variance().get());
 }
 
-// Builds a layernorm graph, serializes to binary, creates a backend descriptor
-// from bytes (no handle, no finalize), calls fromBackendDescriptor(), and verifies
-// the layernorm operation survives the FlatBuffer-direct deserialization path.
 TEST_F(IntegrationLayerNormDescriptorLifting, LayernormLiftWithoutFinalization)
 {
     const auto graph = buildTrainingGraph();
@@ -326,7 +303,6 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormLiftWithoutFinalization)
     EXPECT_EQ(lnNode->attributes.get_inv_variance()->get_uid(),
               ln_constants::K_LAYERNORM_TENSOR_INV_VARIANCE_UID);
 
-    // Verify tensor dims
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 7u);
     EXPECT_EQ(tensorMap[ln_constants::K_LAYERNORM_TENSOR_X_UID]->get_dim(),
@@ -339,7 +315,6 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormLiftWithoutFinalization)
               toVec(ln_constants::K_LAYERNORM_TENSOR_Y_STRIDES));
 }
 
-// Exercises the deserialize() path with a handle for a layernorm graph.
 TEST_F(IntegrationLayerNormDescriptorLifting, LayernormDeserializeViaBackendWithHandle)
 {
     const auto graph = buildTrainingGraph();
@@ -351,17 +326,14 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormDeserializeViaBackendWith
     auto [data, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
 
-    // Create a new graph and use deserialize with handle
     const auto liftedGraph = std::make_shared<TestableGraphLifting>();
     result = liftedGraph->deserialize(_handle, data);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -371,7 +343,6 @@ TEST_F(IntegrationLayerNormDescriptorLifting, LayernormDeserializeViaBackendWith
     EXPECT_EQ(lnNode->attributes.get_forward_phase(), NormFwdPhase::TRAINING);
     EXPECT_EQ(lnNode->attributes.get_name(), "layernorm_op");
 
-    // Verify tensor dims
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 7u);
     EXPECT_EQ(tensorMap[ln_constants::K_LAYERNORM_TENSOR_X_UID]->get_dim(),

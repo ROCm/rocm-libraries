@@ -396,9 +396,6 @@ def test_stabilize_ids_rewrites_kernel_ids_and_refuses_referenced_ones(
         tool.stabilize_ids(kdp)
 
 
-# ---- Direct identities ----
-
-
 @pytest.fixture(scope="module")
 def forward_direct_identities():
     """Every forward identity of rocKE's direct sweep, both dtypes."""
@@ -800,8 +797,6 @@ def test_dumped_config_has_one_line_per_shape_and_loads_back(seed_specs):
     assert len(rows) == len(seed_specs)
 
 
-# ---- The GPU suites' selected counts ----
-
 _GPU_SUITE = (
     _REPO
     / "dnn-providers/hip-kernel-provider/src/integration_tests"
@@ -934,8 +929,6 @@ def test_gpu_suite_selects_every_seed_instance_for_some_graph(catalogs):
         ]
         assert not missing, (dtype, missing)
 
-
-# ---- The unit suite's selection sample ----
 
 _SELECTION_SUITE = (
     _PROVIDER.parent.parent
@@ -1081,8 +1074,6 @@ def test_the_seed_runs_every_knob_value_the_catalog_ships(seed_identities):
                 position,
             )
 
-
-# ---- The native direct launch's golden table ----
 
 _GEOMETRY_TEST = (
     _REPO

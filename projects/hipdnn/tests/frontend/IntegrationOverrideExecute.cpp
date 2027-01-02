@@ -67,8 +67,6 @@ std::shared_ptr<Graph> createSimplePointwiseGraph(const std::string& graphName,
         graphName, declaredDims, /*strides=*/{}, overrideShapeEnabled);
 }
 
-// Bring the shared `compileGraph(graph, handle)` helper into the file's
-// anonymous namespace so existing call sites resolve unqualified.
 using hipdnn_tests::override_test_utils::compileGraph;
 
 /// Common fixture: load a configurable set of fake plugins and create a handle.
@@ -82,7 +80,6 @@ protected:
         ASSERT_EQ(hipInit(0), hipSuccess);
         int deviceId = 0;
         ASSERT_EQ(hipGetDevice(&deviceId), hipSuccess);
-        // Reset any override-execute fake plugin already loaded in this process.
         hipdnn_tests::override_test_utils::resetAllOverrideFakePluginRecords();
     }
 
@@ -343,14 +340,12 @@ TEST_F(IntegrationOverrideExecutePluginDispatch,
     EXPECT_EQ(afterLoad->whichEntry, TestPluginExecuteEntry::OP_GRAPH);
 }
 
-// ----------------------------------------------------------------------------
 // Four-corner matrix: graph flag × plugin capability (RFC §9.4).
 //
 //   Corner 1 (false × omitting):       legacy graph, legacy plugin → legacy entry
 //   Corner 2 (false × implementing):   legacy graph, new plugin    → legacy entry
 //   Corner 3 (true  × omitting):       new graph, legacy plugin    → no applicable engine
 //   Corner 4 (true  × implementing):   new graph, new plugin       → override entry
-// ----------------------------------------------------------------------------
 
 class IntegrationOverrideExecuteFourCorner : public IntegrationOverrideExecuteBase
 {
@@ -453,7 +448,6 @@ TEST_F(IntegrationOverrideExecuteFourCorner, OverrideGraphOmittingPluginNoApplic
         EXPECT_NE(plansResult.code, ErrorCode::OK);
     }
 
-    // No execute entry should have been touched.
     const auto* record = getRecordForOwnedPlugin(
         hipdnn_tests::plugin_constants::testOverrideOmittingPluginPath(), "OverrideOmitting");
     ASSERT_NE(record, nullptr);
@@ -475,7 +469,6 @@ TEST_F(IntegrationOverrideExecuteFourCorner, OverrideGraphImplementingPluginUses
         "FourCorner_OverrideGraphImplementingPlugin", declaredDims, /*overrideShapeEnabled=*/true);
     compileGraph(graph, _handle);
 
-    // Override the X and Y tensors to a smaller shape, packed-strided.
     const std::vector<int64_t> overrideShape = {1, 3, 2, 2};
     const std::vector<int64_t> overrideStride = {int64_t{3} * 2 * 2, int64_t{2} * 2, 2, 1};
 
@@ -549,10 +542,6 @@ TEST_F(IntegrationOverrideExecuteFourCorner,
         expectCapturedOverrides(*secondRecord, overrideUids, overrideShapes, overrideStrides);
     }
 }
-
-// ----------------------------------------------------------------------------
-// No-overrides short-circuit and map vs parallel-array equivalence.
-// ----------------------------------------------------------------------------
 
 class IntegrationOverrideExecuteShortCircuit : public IntegrationOverrideExecuteBase
 {
@@ -652,7 +641,6 @@ TEST_F(IntegrationOverrideExecuteEquivalence, MapAndParallelArrayProduceSameDisp
     const std::vector<int64_t> shape = {1, 3, 2, 2};
     const std::vector<int64_t> stride = {int64_t{3} * 2 * 2, int64_t{2} * 2, 2, 1};
 
-    // First call: parallel-array form.
     {
         const std::vector<int64_t> uids = {1, 2};
         const std::vector<std::vector<int64_t>> shapes = {shape, shape};
@@ -667,11 +655,9 @@ TEST_F(IntegrationOverrideExecuteEquivalence, MapAndParallelArrayProduceSameDisp
     EXPECT_EQ(recordAfterArray->whichEntry, TestPluginExecuteEntry::OP_GRAPH_WITH_OVERRIDES);
     expectCapturedOverrides(*recordAfterArray, {1, 2}, {shape, shape}, {stride, stride});
 
-    // Reset between calls so we observe just the second invocation's record.
     resetRecordForOwnedPlugin(hipdnn_tests::plugin_constants::testOverrideImplementingPluginPath(),
                               "OverrideImplementing");
 
-    // Second call: map form with identical content.
     {
         std::unordered_map<int64_t, OverrideEntry> overrides;
         overrides[1] = OverrideEntry{shape, stride};
@@ -733,7 +719,6 @@ TEST_F(IntegrationOverrideExecuteEquivalence, SinglePlanExecutesMultipleOverride
     }
 }
 
-// ----------------------------------------------------------------------------
 // Execution-plan validity guard for the override-execute parallel-array form.
 //
 // The non-override `Graph::execute()` overload guards against a missing
@@ -742,7 +727,6 @@ TEST_F(IntegrationOverrideExecuteEquivalence, SinglePlanExecutesMultipleOverride
 // `build_plans()` (or `from_compiled_plan_binary()`) gets a clean
 // INVALID_VALUE diagnostic instead of dereferencing a null/invalid plan
 // descriptor.
-// ----------------------------------------------------------------------------
 
 class IntegrationOverrideExecutePlanGuard : public IntegrationOverrideExecuteBase
 {
@@ -792,10 +776,6 @@ TEST_F(IntegrationOverrideExecutePlanGuard, ArrayFormRejectedBeforeBuildPlan)
     EXPECT_EQ(record->whichEntry, TestPluginExecuteEntry::NONE)
         << "Plan-guard rejection must precede any backend dispatch.";
 }
-
-// ----------------------------------------------------------------------------
-// Compiled-plan-only execution.
-// ----------------------------------------------------------------------------
 
 class IntegrationOverrideExecutePlanOnly : public IntegrationOverrideExecuteBase
 {

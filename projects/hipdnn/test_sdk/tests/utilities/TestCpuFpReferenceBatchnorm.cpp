@@ -21,8 +21,6 @@ using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_data_sdk::types;
 using hipdnn_test_sdk::detail::safeTestTypeCast;
 
-//--------------------------
-
 template <typename T1, typename T2>
 struct TypePair
 {
@@ -126,7 +124,6 @@ TEST(TestCpuFpReferenceBatchnormFp64, BatchnormFwdInferenceSanityValidationNchw)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdInference2D)
 {
-    // Test with 2D tensor (batch, channel)
     Tensor<float> inputTensor({4, 3});
     Tensor<float> outputTensor({4, 3});
     Tensor<float> scaleTensor({1, 3});
@@ -149,7 +146,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdInference2D)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdInference3D)
 {
-    // Test with 3D tensor (batch, channel, length)
     Tensor<float> inputTensor({2, 3, 10});
     Tensor<float> outputTensor({2, 3, 10});
     Tensor<float> scaleTensor({1, 3});
@@ -157,7 +153,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdInference3D)
     Tensor<float> meanTensor({1, 3});
     Tensor<float> varianceTensor({1, 3});
 
-    // Initialize tensors with test data
     inputTensor.fillWithValue(2.0f);
     for(int i = 0; i < 3; i++)
     {
@@ -173,7 +168,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdInference3D)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdInferenceNcdhw)
 {
-    // Test with 5D tensor (batch, channel, depth, height, width)
     Tensor<float> inputTensor({2, 3, 4, 5, 6});
     Tensor<float> outputTensor({2, 3, 4, 5, 6});
     Tensor<float> scaleTensor({1, 3});
@@ -448,7 +442,6 @@ TEST(TestCpuFpReferenceBatchnormFp64, BatchnormBwdSanityValidationNchw)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackward2D)
 {
-    // Test with 2D tensor (batch, channel)
     Tensor<float> xTensor({4, 3});
     Tensor<float> dyTensor({4, 3});
     Tensor<float> dxTensor({4, 3});
@@ -479,7 +472,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackward2D)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackward3D)
 {
-    // Test with 3D tensor (batch, channel, length)
     Tensor<float> xTensor({2, 3, 10});
     Tensor<float> dyTensor({2, 3, 10});
     Tensor<float> dxTensor({2, 3, 10});
@@ -510,7 +502,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackward3D)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackwardNcdhw)
 {
-    // Test with 5D tensor (batch, channel, depth, height, width)
     Tensor<float> xTensor({2, 3, 4, 5, 6});
     Tensor<float> dyTensor({2, 3, 4, 5, 6});
     Tensor<float> dxTensor({2, 3, 4, 5, 6});
@@ -629,7 +620,6 @@ TEST(TestCpuFpReferenceBatchnormFp64, BatchnormBwdSanityValidationNchwWithoutSav
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackwardWithoutSavedStatsSingleElement)
 {
-    // Edge case: single element per channel so variance = 0
     const std::vector<int64_t> dims = {1, 1, 1, 1};
 
     Tensor<float> xTensor(dims);
@@ -667,7 +657,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackwardWithoutSavedStatsSingleEl
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackwardWithoutSavedStatsZeroVariance)
 {
-    // Edge case: all identical values so variance = 0
     const std::vector<int64_t> dims = {1, 1, 2, 2};
 
     Tensor<float> xTensor(dims);
@@ -726,7 +715,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackwardWithoutSavedStatsZeroVari
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackwardWithoutSavedStats2DMinimal)
 {
-    // Edge case: minimum valid 2D tensor (batch, channel only - no spatial dims)
     const std::vector<int64_t> dims = {2, 1};
 
     Tensor<float> xTensor(dims);
@@ -768,7 +756,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackwardWithoutSavedStats2DMinima
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormBackwardWithoutSavedStatsLargeEpsilon)
 {
-    // Edge case: test with large epsilon to ensure it affects invVariance computation
     const std::vector<int64_t> dims = {1, 1, 1, 1};
 
     Tensor<float> xTensor(dims);
@@ -820,7 +807,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNchwBasic)
         biasTensor.setHostValue(0.0f, 0, i);
     }
 
-    // Call without optional tensors
     CpuFpReferenceBatchnorm::fwdTraining(
         inputTensor, scaleTensor, biasTensor, outputTensor, BATCHNORM_DEFAULT_EPSILON, 0.1);
 }
@@ -841,7 +827,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNchwWithSavedStats)
         biasTensor.setHostValue(0.0f, 0, i);
     }
 
-    // Call with saved statistics for backward pass
     CpuFpReferenceBatchnorm::fwdTraining(inputTensor,
                                          scaleTensor,
                                          biasTensor,
@@ -851,7 +836,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNchwWithSavedStats)
                                          &savedMean,
                                          &savedInvVariance);
 
-    // Verify saved statistics were populated
     for(int i = 0; i < 3; i++)
     {
         EXPECT_NE(savedMean.getHostValue(0, i), 0.0f);
@@ -940,12 +924,9 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNchwWithRunningStats)
         &nextRunningMean,
         &nextRunningVariance);
 
-    // Verify running statistics were updated
     for(int i = 0; i < 3; i++)
     {
-        // Next running mean should be different from previous
         EXPECT_NE(nextRunningMean.getHostValue(0, i), prevRunningMean.getHostValue(0, i));
-        // Next running variance should be different from previous
         EXPECT_NE(nextRunningVariance.getHostValue(0, i), prevRunningVariance.getHostValue(0, i));
     }
 }
@@ -972,7 +953,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNchwFullFeatures)
         prevRunningVariance.setHostValue(1.0f, 0, i);
     }
 
-    // Initialize input with known values
     for(int b = 0; b < 2; b++)
     {
         for(int c = 0; c < 3; c++)
@@ -987,7 +967,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNchwFullFeatures)
         }
     }
 
-    // Call with all optional parameters
     CpuFpReferenceBatchnorm::fwdTraining(inputTensor,
                                          scaleTensor,
                                          biasTensor,
@@ -1001,7 +980,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNchwFullFeatures)
                                          &nextRunningMean,
                                          &nextRunningVariance);
 
-    // Verify all outputs were populated
     for(int i = 0; i < 3; i++)
     {
         EXPECT_GT(savedInvVariance.getHostValue(0, i), 0.0f);
@@ -1090,7 +1068,6 @@ TEST(TestCpuFpReferenceBatchnormFp64, BatchnormFwdTrainingSanityValidationNchw)
     scaleTensor.setHostValue(2.0, 0, 0);
     biasTensor.setHostValue(0.5, 0, 0);
 
-    // Initialize running statistics
     prevRunningMean.setHostValue(0.0, 0, 0);
     prevRunningVariance.setHostValue(1.0, 0, 0);
 
@@ -1119,17 +1096,14 @@ TEST(TestCpuFpReferenceBatchnormFp64, BatchnormFwdTrainingSanityValidationNchw)
 
     const auto tolerance = 1e-6;
 
-    // Verify output values
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 0), expectedOutput[0], tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 1), expectedOutput[1], tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 1, 0), expectedOutput[2], tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 1, 1), expectedOutput[3], tolerance);
 
-    // Verify saved statistics
     EXPECT_NEAR(savedMean.getHostValue(0, 0), 2.5, tolerance);
     EXPECT_NEAR(savedInvVariance.getHostValue(0, 0), 0.894423613312618, tolerance);
 
-    // Verify running statistics update
     // newRunningMean = (1 - 0.1) * 0.0 + 0.1 * 2.5 = 0.25
     EXPECT_NEAR(nextRunningMean.getHostValue(0, 0), 0.25, tolerance);
 
@@ -1140,7 +1114,6 @@ TEST(TestCpuFpReferenceBatchnormFp64, BatchnormFwdTrainingSanityValidationNchw)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTraining2D)
 {
-    // Test with 2D tensor (batch, channel)
     Tensor<float> inputTensor({4, 3});
     Tensor<float> outputTensor({4, 3});
     Tensor<float> scaleTensor({1, 3});
@@ -1159,7 +1132,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTraining2D)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTraining3D)
 {
-    // Test with 3D tensor (batch, channel, length)
     Tensor<float> inputTensor({2, 3, 10});
     Tensor<float> outputTensor({2, 3, 10});
     Tensor<float> scaleTensor({1, 3});
@@ -1178,7 +1150,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTraining3D)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNcdhw)
 {
-    // Test with 5D tensor (batch, channel, depth, height, width)
     Tensor<float> inputTensor({2, 3, 4, 5, 6});
     Tensor<float> outputTensor({2, 3, 4, 5, 6});
     Tensor<float> scaleTensor({1, 3});
@@ -1205,7 +1176,6 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNcdhw)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNdhwc)
 {
-    // Test with 5D tensor in NDHWC layout
     Tensor<float> inputTensor({2, 3, 4, 5, 6}, TensorLayout::NDHWC);
     Tensor<float> outputTensor({2, 3, 4, 5, 6}, TensorLayout::NDHWC);
     Tensor<float> scaleTensor({1, 3});

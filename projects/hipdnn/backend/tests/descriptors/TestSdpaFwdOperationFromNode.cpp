@@ -28,10 +28,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// SdpaFwdOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestSdpaFwdOperationFromNode : public ::testing::Test
 {
 protected:
@@ -39,7 +35,6 @@ protected:
 
     void SetUp() override
     {
-        // Required tensors: Q, K, V, O
         const auto addTensor = [this](int64_t uid,
                                       const std::vector<int64_t>& dims,
                                       const std::vector<int64_t>& strides) {
@@ -56,7 +51,6 @@ protected:
         addTensor(K_SDPA_TENSOR_V_UID, toVec(K_SDPA_TENSOR_V_DIMS), toVec(K_SDPA_TENSOR_V_STRIDES));
         addTensor(K_SDPA_TENSOR_O_UID, toVec(K_SDPA_TENSOR_O_DIMS), toVec(K_SDPA_TENSOR_O_STRIDES));
 
-        // Optional tensors
         addTensor(K_SDPA_TENSOR_ATTN_MASK_UID,
                   toVec(K_SDPA_TENSOR_ATTN_MASK_DIMS),
                   toVec(K_SDPA_TENSOR_ATTN_MASK_STRIDES));
@@ -215,12 +209,9 @@ TEST_F(TestSdpaFwdOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -229,7 +220,6 @@ TEST_F(TestSdpaFwdOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<SdpaFwdOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().q_tensor_uid, K_SDPA_TENSOR_Q_UID);
     EXPECT_EQ(desc->getData().k_tensor_uid, K_SDPA_TENSOR_K_UID);
     EXPECT_EQ(desc->getData().v_tensor_uid, K_SDPA_TENSOR_V_UID);
@@ -291,8 +281,6 @@ TEST_F(TestSdpaFwdOperationFromNode, NodeFactoryDelegatesCorrectly)
     EXPECT_EQ(desc->getAmaxODesc()->getData().uid, K_SDPA_TENSOR_AMAX_O_UID);
 }
 
-// -- 3c: Parameterized compute data type tests --
-
 class TestSdpaFwdComputeDataType : public TestSdpaFwdOperationFromNode,
                                    public ::testing::WithParamInterface<DataType>
 {
@@ -314,8 +302,6 @@ INSTANTIATE_TEST_SUITE_P(ComputeDataTypes,
                                            DataType::FP8_E4M3,
                                            DataType::FP8_E5M2));
 
-// -- 3c: Parameterized diagonal alignment tests --
-
 class TestSdpaFwdDiagonalAlignment : public TestSdpaFwdOperationFromNode,
                                      public ::testing::WithParamInterface<DiagonalAlignment>
 {
@@ -336,8 +322,6 @@ INSTANTIATE_TEST_SUITE_P(DiagonalAlignments,
                          TestSdpaFwdDiagonalAlignment,
                          ::testing::Values(DiagonalAlignment::TOP_LEFT,
                                            DiagonalAlignment::BOTTOM_RIGHT));
-
-// -- 3c: Parameterized attention implementation tests --
 
 class TestSdpaFwdAttentionImplementation
     : public TestSdpaFwdOperationFromNode,
@@ -616,12 +600,10 @@ TEST_F(TestSdpaFwdOperationFromNode, SucceedsWithOnlyRequiredTensors)
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Required tensor getters are non-null
     EXPECT_NE(desc->getQDesc(), nullptr);
     EXPECT_NE(desc->getKDesc(), nullptr);
     EXPECT_NE(desc->getVDesc(), nullptr);
     EXPECT_NE(desc->getODesc(), nullptr);
-    // Optional tensor getters are null
     EXPECT_EQ(desc->getAttnMaskDesc(), nullptr);
     EXPECT_EQ(desc->getScaleDesc(), nullptr);
     EXPECT_EQ(desc->getSeqLenQDesc(), nullptr);
@@ -648,8 +630,6 @@ TEST_F(TestSdpaFwdOperationFromNode, SucceedsWithOnlyRequiredTensors)
     EXPECT_EQ(desc->getAmaxODesc(), nullptr);
 }
 
-// -- 3d: Parameterized optional tensor missing tests --
-
 class TestSdpaFwdOptionalTensorMissing : public TestSdpaFwdOperationFromNode,
                                          public ::testing::WithParamInterface<int64_t>
 {
@@ -664,7 +644,6 @@ TEST_P(TestSdpaFwdOptionalTensorMissing, SucceedsWhenOptionalTensorMissing)
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify the erased tensor's getter returns nullptr
     const std::unordered_map<int64_t, std::function<std::shared_ptr<TensorDescriptor>()>> getterMap
         = {
             {K_SDPA_TENSOR_ATTN_MASK_UID, [&] { return desc->getAttnMaskDesc(); }},
@@ -1074,14 +1053,12 @@ TEST_F(TestSdpaFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = SdpaFwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_SDPA_FWD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify diagonal_alignment
     hipdnnDiagonalAlignment_t diagonalAlignment = {};
     int64_t diagonalAlignmentCount = 0;
     desc->getAttribute(HIPDNN_ATTR_SDPA_FWD_DIAGONAL_ALIGNMENT_EXT,
@@ -1091,7 +1068,6 @@ TEST_F(TestSdpaFwdOperationFromNode, GetAttributeWorksAfterFromNode)
                        &diagonalAlignment);
     ASSERT_EQ(diagonalAlignment, HIPDNN_DIAGONAL_ALIGNMENT_TOP_LEFT_EXT);
 
-    // Verify implementation
     hipdnnAttentionImplementation_t implementation = {};
     int64_t implementationCount = 0;
     desc->getAttribute(HIPDNN_ATTR_SDPA_FWD_IMPLEMENTATION_EXT,
@@ -1101,7 +1077,6 @@ TEST_F(TestSdpaFwdOperationFromNode, GetAttributeWorksAfterFromNode)
                        &implementation);
     ASSERT_EQ(implementation, HIPDNN_ATTENTION_IMPLEMENTATION_AUTO_EXT);
 
-    // Verify q tensor
     hipdnn_backend::ScopedDescriptor qScoped;
     int64_t qCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_FWD_QDESC,
@@ -1117,7 +1092,6 @@ TEST_F(TestSdpaFwdOperationFromNode, GetAttributeWorksAfterFromNode)
                                                            toVec(K_SDPA_TENSOR_Q_DIMS),
                                                            toVec(K_SDPA_TENSOR_Q_STRIDES));
 
-    // Verify k tensor
     hipdnn_backend::ScopedDescriptor kScoped;
     int64_t kCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_FWD_KDESC,
@@ -1133,7 +1107,6 @@ TEST_F(TestSdpaFwdOperationFromNode, GetAttributeWorksAfterFromNode)
                                                            toVec(K_SDPA_TENSOR_K_DIMS),
                                                            toVec(K_SDPA_TENSOR_K_STRIDES));
 
-    // Verify v tensor
     hipdnn_backend::ScopedDescriptor vScoped;
     int64_t vCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_FWD_VDESC,
@@ -1149,7 +1122,6 @@ TEST_F(TestSdpaFwdOperationFromNode, GetAttributeWorksAfterFromNode)
                                                            toVec(K_SDPA_TENSOR_V_DIMS),
                                                            toVec(K_SDPA_TENSOR_V_STRIDES));
 
-    // Verify o tensor
     hipdnn_backend::ScopedDescriptor oScoped;
     int64_t oCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_FWD_ODESC,
@@ -1221,7 +1193,6 @@ TEST_F(TestSdpaFwdOperationFromNode, BuildNodePreservesName)
 
 TEST_F(TestSdpaFwdOperationFromNode, FromNodeFailsWithWrongAttributeType)
 {
-    // A node with ConvolutionFwdAttributes should fail SDPA fromNode — wrong union type.
     NodeT node;
     node.compute_data_type = DataType::FLOAT;
     node.attributes.Set(hipdnn_flatbuffers_sdk::data_objects::ConvolutionFwdAttributesT{});

@@ -17,7 +17,6 @@ namespace hipdnn_data_sdk::logging
 
 namespace detail
 {
-// Cached log level for fast lookups
 // HIPDNN_HIDDEN ensures each shared object has its own copy of the static variable
 HIPDNN_HIDDEN inline std::atomic<hipdnnSeverity_t>& getLogLevelCache()
 {
@@ -41,7 +40,6 @@ HIPDNN_HIDDEN inline std::atomic<bool>& getLogLevelInitialized()
  */
 inline std::optional<hipdnnSeverity_t> stringToSeverity(const std::string& level)
 {
-    // Normalize input: trim whitespace and convert to lowercase
     const std::string normalized = utilities::toLower(utilities::trim(level));
 
     if(normalized == "off")
@@ -97,7 +95,7 @@ inline void initializeLogLevel()
     // the log level cache initialization.
     if(detail::getLogLevelInitialized().load(std::memory_order_acquire))
     {
-        return; // Already initialized
+        return;
     }
 
     const std::string logLevel = hipdnn_data_sdk::utilities::getEnv("HIPDNN_LOG_LEVEL", "off");

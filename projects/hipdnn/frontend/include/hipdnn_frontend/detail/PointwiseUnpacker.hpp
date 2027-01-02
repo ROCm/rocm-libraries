@@ -18,7 +18,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::PointwiseAttributes& attributes)
 {
-    // Unpack input_0 tensor
     std::shared_ptr<graph::TensorAttributes> input0Tensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT,
@@ -27,7 +26,6 @@ namespace hipdnn_frontend::detail
                                                "pointwise IN_0 tensor"));
     attributes.set_input_0(input0Tensor);
 
-    // Unpack output_0 tensor
     std::shared_ptr<graph::TensorAttributes> output0Tensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_POINTWISE_OUT_0_EXT,
@@ -36,7 +34,6 @@ namespace hipdnn_frontend::detail
                                                "pointwise OUT_0 tensor"));
     attributes.set_output_0(output0Tensor);
 
-    // Unpack input_1 tensor (optional)
     std::shared_ptr<graph::TensorAttributes> input1Tensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_POINTWISE_IN_1_EXT,
@@ -48,7 +45,6 @@ namespace hipdnn_frontend::detail
         attributes.set_input_1(input1Tensor);
     }
 
-    // Unpack input_2 tensor (optional)
     std::shared_ptr<graph::TensorAttributes> input2Tensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_POINTWISE_IN_2_EXT,
@@ -60,7 +56,6 @@ namespace hipdnn_frontend::detail
         attributes.set_input_2(input2Tensor);
     }
 
-    // Unpack operation
     hipdnnPointwiseMode_t operation{};
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(opDesc,
                                                HIPDNN_ATTR_POINTWISE_MODE,
@@ -74,7 +69,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_mode(operationResult);
 
-    // Unpack relu_lower_clip (optional)
     {
         std::optional<float> reluLowerClip;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -88,7 +82,6 @@ namespace hipdnn_frontend::detail
         }
     }
 
-    // Unpack relu_upper_clip (optional)
     {
         std::optional<float> reluUpperClip;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -102,7 +95,6 @@ namespace hipdnn_frontend::detail
         }
     }
 
-    // Unpack relu_lower_clip_slope (optional)
     {
         std::optional<float> reluLowerClipSlope;
         HIPDNN_CHECK_ERROR(
@@ -117,7 +109,6 @@ namespace hipdnn_frontend::detail
         }
     }
 
-    // Unpack swish_beta (optional)
     {
         std::optional<float> swishBeta;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -131,7 +122,6 @@ namespace hipdnn_frontend::detail
         }
     }
 
-    // Unpack elu_alpha (optional)
     {
         std::optional<float> eluAlpha;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -145,7 +135,6 @@ namespace hipdnn_frontend::detail
         }
     }
 
-    // Unpack softplus_beta (optional)
     {
         std::optional<float> softplusBeta;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -159,7 +148,6 @@ namespace hipdnn_frontend::detail
         }
     }
 
-    // Unpack axis (optional)
     {
         std::optional<int64_t> axis;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(
@@ -170,7 +158,6 @@ namespace hipdnn_frontend::detail
         }
     }
 
-    // Unpack compute data type
     auto [dt, dtErr] = unpackGraphDataType(
         opDesc, HIPDNN_ATTR_POINTWISE_MATH_PREC, "pointwise compute data type");
     if(dtErr.is_bad())
@@ -179,7 +166,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

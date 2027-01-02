@@ -197,12 +197,9 @@ def test_exhaustive_sweep_docstring_states_the_locked_fields_correctly():
 def test_exhaustive_sweep_docstring_states_the_full_sweep_contract():
     """The record is keyed on graph+device only, so a partial sweep must not persist."""
     doc = hipdnn.Graph.autotune_exhaustive_sweep.__doc__
-    # No knob variants.
     assert "no knob variants" in doc
-    # No filtering, and an adequate workspace.
     assert "engine_id_filter" in doc
     assert "get_autotune_workspace_size()" in doc
-    # And what happens when the caller does it anyway.
     assert "NOT_ATTEMPTED_PARTIAL_SWEEP" in doc
 
 
@@ -568,7 +565,6 @@ def test_manual_plan_index_tuning_loop():
             assert result.get_message()
     assert executed, "no compiled plan executed"
 
-    # Selecting a plan by index makes it the plan a plain execute() runs.
     winner = executed[0]
     assert graph.build_plan_at_index(winner).is_good()
     # The active plan is the one selected, and get_plan_name() reports it without
@@ -584,7 +580,6 @@ def test_manual_plan_index_tuning_loop():
         workspace_buffer.ptr() if workspace_buffer else 0,
     ).is_good()
 
-    # Out-of-bounds indices are reported, not crashed on.
     assert graph.execute_plan_at_index(handle, variant_pack, 0, count).is_bad()
     assert graph.build_plan_at_index(count).is_bad()
     with pytest.raises(RuntimeError):

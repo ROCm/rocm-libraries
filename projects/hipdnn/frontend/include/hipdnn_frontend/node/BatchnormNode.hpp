@@ -36,26 +36,6 @@ public:
 
     Error pre_validate_node() const override
     {
-        // ====================================================================
-        // BATCH NORMALIZATION FORWARD TRAINING VALIDATION
-        // (Spatial Mode: per-channel statistics over N×H×W for 4D, N×D×H×W for 5D)
-        // ====================================================================
-        // Algorithm Overview:
-        // For each channel c, BN computes batch statistics over (N,H,W):
-        //   mean_c = (1/m) * Σ_{n,h,w} x[n,c,h,w]  where m = N*H*W
-        //   var_c  = (1/m) * Σ_{n,h,w} (x[n,c,h,w] - mean_c)²
-        //
-        // Normalizes: xhat[n,c,h,w] = (x[n,c,h,w] - mean_c) / sqrt(var_c + ε)
-        // Transforms: y[n,c,h,w] = scale_c * xhat[n,c,h,w] + bias_c
-        //
-        // Optionally outputs mean_c and invStd_c to device buffers
-        // (consumed by backward pass for gradient computation)
-        //
-        // Updates running stats: runMean_c = (1-momentum)*runMean_c + momentum*mean_c
-        //                       runVar_c  = (1-momentum)*runVar_c  + momentum*var_c
-        // ====================================================================
-
-        // SECTION 1: Validate Required Tensor Pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_x(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "BatchnormNode missing x for pre-validation");
@@ -76,44 +56,24 @@ public:
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "BatchnormNode missing epsilon for pre-validation");
 
-        // Get tensor references
         const auto x = attributes.get_x();
         const auto y = attributes.get_y();
         const auto scale = attributes.get_scale();
         const auto bias = attributes.get_bias();
         const auto epsilon = attributes.get_epsilon();
 
-        // SECTION 2: Validate Parameter Dimensions
-        // Required parameters ( x, y, scale, bias and epsilon) must have valid dimensions.
         HIPDNN_CHECK_ERROR(detail::validateMinimumTensorDimensions(x, 2, "Input tensor (x)"));
         HIPDNN_CHECK_ERROR(detail::validateMinimumTensorDimensions(scale, 1, "Scale tensor"));
         HIPDNN_CHECK_ERROR(detail::validateMinimumTensorDimensions(bias, 1, "Bias tensor"));
 
-        // Epsilon (ε) provides numerical stability: xhat = (x - mean) / sqrt(var + ε)
-        // Without ε, division by zero occurs when var ≈ 0. Must be a scalar.
         HIPDNN_CHECK_ERROR(detail::validateScalarParameter(epsilon, "Epsilon"));
 
-        // SECTION 3: Validate Output Tensor Shape Consistency
-        // Why: BN preserves tensor shape - it only transforms values, not dimensions.
-        // Output y[n,c,h,w] has same shape as input x[n,c,h,w].
         HIPDNN_CHECK_ERROR(
             detail::validateTensorShapesMatchIfSet(x, y, "Input tensor (x)", "Output tensor (y)"));
 
-        // SECTION 4: Validate Channel Dimensions and Parameter Tensor Shapes
-        // Why:
-        // - BatchNorm operates per-channel: statistics (mean, variance) are computed for each channel.
-        // - Scale and bias must have the same shape and carry the channel count of x. A scale with
-        //   more than one dimension whose first dimension is 1 ([1, C], [1, C, 1, ..., 1]) carries
-        //   it at index 1; every other scale ([C], [C, 1, ..., 1]) carries it at index 0. Only the
-        //   channel dimension is checked here.
-        // - Mean and inverse variance tensors are strictly per-channel (channel-only shape).
-        // - Backend providers may enforce additional constraints on scale and bias shapes.
-
-        // Extract channel count - safe to access xDims[1] after SECTION 2 validation
         auto& xDims = x->get_dim();
         const int64_t channels = xDims[1];
 
-        // Validate that scale and bias tensors have matching shapes
         HIPDNN_CHECK_ERROR(
             detail::validateTensorShapesMatchIfSet(scale, bias, "Scale tensor", "Bias tensor"));
         const auto& scaleDims = scale->get_dim();
@@ -125,24 +85,16 @@ public:
                                 + " channel dimension (index " + std::to_string(scaleChannelIndex)
                                 + ") must be " + std::to_string(channels) + ", got "
                                 + std::to_string(scaleDims[scaleChannelIndex]));
-        // Validate optional mean and inv_variance tensors (only if dimensions set)
         HIPDNN_CHECK_ERROR(
             detail::validateChannelOnlyShapeIfSet(attributes.get_mean(), channels, "Mean tensor"));
         HIPDNN_CHECK_ERROR(detail::validateChannelOnlyShapeIfSet(
             attributes.get_inv_variance(), channels, "Inverse variance tensor"));
 
-        // SECTION 5: Validate Running Stats Consistency
-        // Why: Running statistics are updated together during training:
-        //   nextRunMean_c = (1-momentum)*prevRunMean_c + momentum*batchMean_c
-        //   nextRunVar_c  = (1-momentum)*prevRunVar_c  + momentum*batchVar_c
-        // These are used for inference after training completes. If any are provided,
-        // all must be provided to ensure consistent exponential moving average updates.
         const auto prevRunningMean = attributes.get_prev_running_mean();
         const auto prevRunningVar = attributes.get_prev_running_variance();
         const auto nextRunningMean = attributes.get_next_running_mean();
         const auto nextRunningVar = attributes.get_next_running_variance();
 
-        // If any running stat is provided, all must be provided
         const bool hasPrevRunningMean = prevRunningMean != nullptr;
         const bool hasPrevRunningVar = prevRunningVar != nullptr;
         const bool hasNextRunningMean = nextRunningMean != nullptr;
@@ -158,7 +110,6 @@ public:
                 "(prev_running_mean, prev_running_variance, next_running_mean, "
                 "next_running_variance) must be provided");
 
-            // Validate running stats have correct shapes (only if dimensions set)
             HIPDNN_CHECK_ERROR(detail::validateChannelOnlyShapeIfSet(
                 prevRunningMean, channels, "Previous running mean tensor"));
             HIPDNN_CHECK_ERROR(detail::validateChannelOnlyShapeIfSet(
@@ -169,10 +120,6 @@ public:
                 nextRunningVar, channels, "Next running variance tensor"));
         }
 
-        // SECTION 6: Validate Spatial Mode Constraints
-        // Why: For spatial BN, statistics are computed over N*H*W elements per channel.
-        // We need N*H*W > 1 to compute meaningful statistics (mean and variance).
-        // With only 1 element, variance is undefined and normalization degenerates.
         HIPDNN_CHECK_ERROR(detail::validateBatchNormTrainingSpatialDimensions(
             x, scale, "Batch normalization training"));
 

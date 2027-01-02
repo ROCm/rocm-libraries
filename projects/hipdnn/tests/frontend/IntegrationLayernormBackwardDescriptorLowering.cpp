@@ -29,8 +29,6 @@ using NodeAttrType = hipdnn_flatbuffers_sdk::data_objects::NodeAttributes;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationLayernormBackwardDescriptorLowering : public IntegrationTestFixture
 {
 protected:
@@ -142,8 +140,6 @@ protected:
     }
 };
 
-// Lowering round-trip: builds a graph, lowers via descriptors, and verifies
-// the deserialized FlatBuffer attributes match.
 TEST_F(IntegrationLayernormBackwardDescriptorLowering,
        LayernormBackwardLoweringRoundTripWithOptionals)
 {
@@ -152,10 +148,8 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
 
     auto graphT = buildAndDeserialize(attrs, true, true);
 
-    // Verify tensors
     ASSERT_EQ(graphT.tensors.size(), 9u);
 
-    // Verify tensor attributes
     auto tensorMap = buildTensorMap(graphT);
     ASSERT_NE(tensorMap.count(K_LAYERNORMBACKWARD_TENSOR_DY_UID), 0u);
     EXPECT_EQ(tensorMap[K_LAYERNORMBACKWARD_TENSOR_DY_UID]->dims,
@@ -207,7 +201,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
               toVec(K_LAYERNORMBACKWARD_TENSOR_DBIAS_STRIDES));
     EXPECT_EQ(tensorMap[K_LAYERNORMBACKWARD_TENSOR_DBIAS_UID]->data_type, DataTypeSdk::FLOAT);
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -215,7 +208,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
     auto* opNode = node->attributes.AsLayernormBackwardAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Verify required tensor UIDs
     EXPECT_EQ(opNode->dy_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DY_UID);
     EXPECT_EQ(opNode->x_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_X_UID);
     EXPECT_EQ(opNode->scale_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_SCALE_UID);
@@ -226,12 +218,9 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
     EXPECT_EQ(opNode->dbias_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DBIAS_UID);
     EXPECT_EQ(opNode->epsilon_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_EPSILON_UID);
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "test_op");
 }
 
-// Lowering round-trip: builds a graph, lowers via descriptors, and verifies
-// the deserialized FlatBuffer attributes match.
 TEST_F(IntegrationLayernormBackwardDescriptorLowering,
        LayernormBackwardLoweringRoundTripWithoutOptionals)
 {
@@ -240,10 +229,8 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
 
     auto graphT = buildAndDeserialize(attrs, false, true);
 
-    // Verify tensors
     ASSERT_EQ(graphT.tensors.size(), 6u);
 
-    // Verify tensor attributes
     auto tensorMap = buildTensorMap(graphT);
     ASSERT_NE(tensorMap.count(K_LAYERNORMBACKWARD_TENSOR_DY_UID), 0u);
     EXPECT_EQ(tensorMap[K_LAYERNORMBACKWARD_TENSOR_DY_UID]->dims,
@@ -282,7 +269,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
               toVec(K_LAYERNORMBACKWARD_TENSOR_DBIAS_STRIDES));
     EXPECT_EQ(tensorMap[K_LAYERNORMBACKWARD_TENSOR_DBIAS_UID]->data_type, DataTypeSdk::FLOAT);
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -290,7 +276,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
     auto* opNode = node->attributes.AsLayernormBackwardAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Verify required tensor UIDs
     EXPECT_EQ(opNode->dy_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DY_UID);
     EXPECT_EQ(opNode->x_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_X_UID);
     EXPECT_EQ(opNode->scale_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_SCALE_UID);
@@ -298,12 +283,9 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
     EXPECT_EQ(opNode->dscale_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DSCALE_UID);
     EXPECT_EQ(opNode->dbias_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DBIAS_UID);
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "test_op");
 }
 
-// Lowering round-trip: builds a graph, lowers via descriptors, and verifies
-// the deserialized FlatBuffer attributes match.
 TEST_F(IntegrationLayernormBackwardDescriptorLowering,
        LayernormBackwardLoweringRoundTripAutoAssignedUids)
 {
@@ -312,7 +294,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
 
     auto graphT = buildAndDeserialize(attrs, true, false);
 
-    // Verify tensors
     ASSERT_EQ(graphT.tensors.size(), 9u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -322,7 +303,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
     EXPECT_EQ(uids.size(), 9u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -330,7 +310,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
     auto* opNode = node->attributes.AsLayernormBackwardAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(opNode->dy_tensor_uid) > 0)
         << "DY tensor UID " << opNode->dy_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -362,7 +341,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
         << "Epsilon tensor UID " << opNode->epsilon_tensor_uid.value()
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All nine tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids = {opNode->dy_tensor_uid,
                                                   opNode->x_tensor_uid,
                                                   opNode->scale_tensor_uid,
@@ -375,7 +353,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
     EXPECT_EQ(nodeUids.size(), 9u)
         << "Node tensor UIDs are not distinct"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify tensor attributes
     auto tensorMap = buildTensorMap(graphT);
     ASSERT_NE(tensorMap.count(opNode->dy_tensor_uid), 0u);
     EXPECT_EQ(tensorMap[opNode->dy_tensor_uid]->dims, toVec(K_LAYERNORMBACKWARD_TENSOR_DY_DIMS));
@@ -423,7 +400,6 @@ TEST_F(IntegrationLayernormBackwardDescriptorLowering,
               toVec(K_LAYERNORMBACKWARD_TENSOR_DBIAS_STRIDES));
     EXPECT_EQ(tensorMap[opNode->dbias_tensor_uid]->data_type, DataTypeSdk::FLOAT);
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "test_op");
 }
 

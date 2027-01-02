@@ -75,7 +75,6 @@ TEST(IntegrationGetLastErrorString, BufferTruncationAndNullTermination)
 
 TEST(IntegrationGetLastErrorString, PerThreadErrorIsolation)
 {
-    // Set error in main thread
     hipdnnDestroy(nullptr);
     char mainBuf[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnPeekLastErrorString_ext(mainBuf, sizeof(mainBuf));
@@ -108,16 +107,13 @@ TEST(IntegrationGetLastErrorString, BufferLargerThanMax)
 
 TEST(IntegrationGetLastErrorString, GetClearsError)
 {
-    // Generate an error
     const hipdnnStatus_t status = hipdnnDestroy(nullptr);
     ASSERT_EQ(status, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 
-    // First call should return the error
     char buffer1[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnGetLastErrorString(buffer1, sizeof(buffer1));
     ASSERT_STRNE(buffer1, "");
 
-    // Second call should return empty (error was cleared)
     char buffer2[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnGetLastErrorString(buffer2, sizeof(buffer2));
     ASSERT_STREQ(buffer2, "");
@@ -125,21 +121,17 @@ TEST(IntegrationGetLastErrorString, GetClearsError)
 
 TEST(IntegrationGetLastErrorString, PeekDoesNotClearError)
 {
-    // Generate an error
     const hipdnnStatus_t status = hipdnnDestroy(nullptr);
     ASSERT_EQ(status, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 
-    // First peek should return the error
     char buffer1[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnPeekLastErrorString_ext(buffer1, sizeof(buffer1));
     ASSERT_STRNE(buffer1, "");
 
-    // Second peek should return the same error (not cleared)
     char buffer2[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnPeekLastErrorString_ext(buffer2, sizeof(buffer2));
     ASSERT_STREQ(buffer1, buffer2);
 
-    // Third peek should still return the same error
     char buffer3[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnPeekLastErrorString_ext(buffer3, sizeof(buffer3));
     ASSERT_STREQ(buffer1, buffer3);
@@ -147,20 +139,16 @@ TEST(IntegrationGetLastErrorString, PeekDoesNotClearError)
 
 TEST(IntegrationGetLastErrorString, PeekThenGetClears)
 {
-    // Generate an error
     hipdnnDestroy(nullptr);
 
-    // Peek should return the error without clearing
     char peekBuffer[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnPeekLastErrorString_ext(peekBuffer, sizeof(peekBuffer));
     ASSERT_STRNE(peekBuffer, "");
 
-    // Get should return the same error and clear it
     char getBuffer[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnGetLastErrorString(getBuffer, sizeof(getBuffer));
     ASSERT_STREQ(peekBuffer, getBuffer);
 
-    // Next peek should return empty (error was cleared by previous get)
     char emptyBuffer[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnPeekLastErrorString_ext(emptyBuffer, sizeof(emptyBuffer));
     ASSERT_STREQ(emptyBuffer, "");
@@ -168,20 +156,17 @@ TEST(IntegrationGetLastErrorString, PeekThenGetClears)
 
 TEST(IntegrationGetLastErrorString, ClearingIsThreadLocal)
 {
-    // Set error in main thread
     hipdnnDestroy(nullptr);
     char mainBuffer[HIPDNN_ERROR_STRING_MAX_LENGTH];
     hipdnnPeekLastErrorString_ext(mainBuffer, sizeof(mainBuffer));
     ASSERT_STRNE(mainBuffer, "");
 
-    // Worker thread generates and clears its own error
     std::thread t([]() {
         hipdnnDestroy(nullptr);
         char workerBuffer[HIPDNN_ERROR_STRING_MAX_LENGTH];
         hipdnnGetLastErrorString(workerBuffer, sizeof(workerBuffer));
         ASSERT_STRNE(workerBuffer, "");
 
-        // Error should be cleared after get
         char emptyBuffer[HIPDNN_ERROR_STRING_MAX_LENGTH];
         hipdnnGetLastErrorString(emptyBuffer, sizeof(emptyBuffer));
         ASSERT_STREQ(emptyBuffer, "");

@@ -13,7 +13,6 @@
 #include "handle/Handle.hpp"
 #include "utilities/EngineOrdering.hpp"
 
-// Heuristics framework
 #include "heuristics/DeviceProperties.hpp"
 #include "heuristics/RankingMetric.hpp"
 #include "heuristics/SelectionHeuristic.hpp"
@@ -65,7 +64,6 @@ std::vector<int64_t> EngineHeuristicDescriptor::resolveHeuristicPolicyOrder()
         std::string token;
         while(std::getline(iss, token, ','))
         {
-            // Trim whitespace
             token.erase(0, token.find_first_not_of(" \t\n\r"));
             token.erase(token.find_last_not_of(" \t\n\r") + 1);
             if(token.empty())
@@ -148,7 +146,6 @@ void EngineHeuristicDescriptor::syncPolicySlots(const std::vector<int64_t>& orde
 
     if(_orderedPolicyIds == orderedPolicyIds && !_policySlots.empty())
     {
-        // Policy list unchanged and slots already created
         return;
     }
 
@@ -166,7 +163,6 @@ void EngineHeuristicDescriptor::syncPolicySlots(const std::vector<int64_t>& orde
     {
         if(heurRm->getHeuristicHandleForPolicyId(policyId) == nullptr)
         {
-            // Policy not loaded - add null placeholder
             _policySlots.push_back(nullptr);
             continue;
         }
@@ -203,7 +199,6 @@ void EngineHeuristicDescriptor::syncPolicySlots(const std::vector<int64_t>& orde
 
 void EngineHeuristicDescriptor::finalize()
 {
-    // Outer loop policy selection
     THROW_IF_TRUE(isFinalized(),
                   HIPDNN_STATUS_BAD_PARAM,
                   "EngineHeuristicDescriptor::finalize() failed: Already finalized.");
@@ -222,7 +217,6 @@ void EngineHeuristicDescriptor::finalize()
 
     _effectiveRankingMetric = resolveRankingMetric();
 
-    // Get candidate engine IDs from engine plugins
     auto candidates = engineRm->getApplicableEngineIds(_graph.get(), _findFirst);
 
     // If no engines available, finalize with empty result (no need to invoke heuristics).
@@ -249,7 +243,6 @@ void EngineHeuristicDescriptor::finalize()
     const hipdnnPluginConstData_t devicePropsWrapper
         = heuristics::wrapSerializedDeviceProperties(devicePropsSerialized);
 
-    // Get serialized graph from GraphDescriptor
     const hipdnnPluginConstData_t serializedGraph = _graph->getSerializedGraph();
     // Predictions are requested in the effective metric; answers in another metric come back
     // INVALID (RFC 0019 §11.4).
@@ -266,16 +259,12 @@ void EngineHeuristicDescriptor::finalize()
               return engineRm->getEnginePrediction(configBytes, serializedGraph, kind);
           };
 
-    // Resolve ordered policy IDs
     const auto orderedPolicyIds = resolveHeuristicPolicyOrder();
 
-    // Ensure policy slots match the ordered policy list
     syncPolicySlots(orderedPolicyIds);
 
-    // Set device properties on all distinct plugin handles (once per handle, not per slot)
     // NOTE: Multiple policies may share the same plugin handle if they come from the same
     // .so file (e.g., a single plugin providing multiple ordering strategies like Fast/Balanced/Accurate).
-    // Use a map to deduplicate and call setDeviceProperties only once per unique handle.
     std::unordered_map<hipdnnHeuristicHandle_t, const plugin::HeuristicPlugin*> distinctHandles;
     for(const int64_t policyId : orderedPolicyIds)
     {
@@ -290,7 +279,6 @@ void EngineHeuristicDescriptor::finalize()
         }
     }
 
-    // Call SetDeviceProperties on each distinct handle.
     // Sort by handle pointer so the call order is stable *within this process
     // run* — std::unordered_map iteration order is otherwise unspecified, which
     // would scramble the order of any per-handle log lines emitted below and
@@ -341,27 +329,22 @@ void EngineHeuristicDescriptor::finalize()
         }
     }
 
-    // Outer policy loop: try each policy in order until one succeeds
     bool success = false;
     for(size_t i = 0; i < _policySlots.size(); ++i)
     {
         const auto& selection = _policySlots[i];
         if(selection == nullptr)
         {
-            // Policy plugin not loaded - continue to next policy
             continue;
         }
 
         try
         {
-            // Set candidate engine IDs and serialized graph on the policy descriptor
             selection->setEngineIds(candidates);
             selection->setSerializedGraph(&serializedGraph);
 
-            // Call finalize on this policy
             if(!selection->finalize(predict, _effectiveRankingMetric))
             {
-                // Policy declined or not applicable - continue to next policy
                 continue;
             }
 
@@ -386,7 +369,6 @@ void EngineHeuristicDescriptor::finalize()
         }
         catch(const HipdnnException& e)
         {
-            // Policy threw an exception - log and continue to next policy
             HIPDNN_BACKEND_LOG_WARN("Heuristic policy at slot {} (ID {}) threw exception: {}. "
                                     "Continuing to next policy.",
                                     i,
@@ -613,7 +595,6 @@ void EngineHeuristicDescriptor::getEngineConfigs(hipdnnBackendAttributeType_t at
                   "EngineHeuristicDescriptor failed to get engine configs: Negative requested "
                   "element count.");
 
-    // Return the number of engine configs if they aren't requesting any.
     if(requestedElementCount == 0)
     {
         THROW_IF_NULL(elementCount,
@@ -633,7 +614,6 @@ void EngineHeuristicDescriptor::getEngineConfigs(hipdnnBackendAttributeType_t at
                       "EngineHeuristicDescriptor failed to get engine config: Null pointer for "
                       "element count.");
 
-        // Create engine config descriptors for each engine ID
         auto outputArray = static_cast<hipdnnBackendDescriptor_t*>(arrayOfElements);
         for(size_t i = 0; i < _engineIds.size() && i < static_cast<size_t>(requestedElementCount);
             ++i)

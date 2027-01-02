@@ -101,7 +101,6 @@ private:
                               int64_t* elementCount,
                               void* arrayOfElements) const;
 
-    // Build GraphT from operation descriptors and return it
     std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> buildGraphFromOperations() const;
 
     // Clears the cached serialized buffer.

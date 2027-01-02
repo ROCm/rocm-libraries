@@ -188,10 +188,6 @@ TEST(TestResampleBwdPlan, ExecuteReadsIndexTensor)
         {1, dy.memory().hostData()}, {2, dx.memory().hostData()}, {3, index.memory().hostData()}};
     plan.execute(variantPack);
 
-    // Verify that the dx tensor has been populated correctly
-    // since, for maxpool, the dx values should be equal to the
-    // corresponding dy values at the indices specified in the
-    // index tensor
     EXPECT_EQ(dx.memory().hostData()[5], dy.memory().hostData()[0]);
     EXPECT_EQ(dx.memory().hostData()[7], dy.memory().hostData()[1]);
     EXPECT_EQ(dx.memory().hostData()[13], dy.memory().hostData()[2]);

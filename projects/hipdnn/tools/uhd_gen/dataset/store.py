@@ -78,11 +78,6 @@ class DatasetError(ValueError):
     """A contribution that cannot join this dataset, or a dataset that cannot be read."""
 
 
-# ---------------------------------------------------------------------------------------------
-# Reading
-# ---------------------------------------------------------------------------------------------
-
-
 def read_manifest(directory: pathlib.Path) -> dict[str, Any] | None:
     path = pathlib.Path(directory) / MANIFEST_FILE
     if not path.is_file():
@@ -223,11 +218,6 @@ def training_view_matches(directory: pathlib.Path, manifest: dict[str, Any]) -> 
     return "sha256" in view and view["sha256"] == _file_digest(
         pathlib.Path(directory) / TRAINING_FILE
     )
-
-
-# ---------------------------------------------------------------------------------------------
-# Writing: one append path, under a lock
-# ---------------------------------------------------------------------------------------------
 
 
 @contextlib.contextmanager
@@ -596,11 +586,6 @@ def add(
     return add_many(directory, [(entry, rows_by_source)])[0]
 
 
-# ---------------------------------------------------------------------------------------------
-# Converters: each source's record -> (manifest entry, rows by source). Nothing else.
-# ---------------------------------------------------------------------------------------------
-
-
 def _check_immediate(rows_by_source: dict[Any, list[dict[str, Any]]]) -> None:
     """An L1 contribution's rows pass the checks training applies to them (§13.2, the binding).
     Its repeats (one graph measured on several GPUs of one kind) are stored as measured;
@@ -877,11 +862,6 @@ def export_rows(
         except ValueError as error:
             raise DatasetError(str(error)) from None
     return rows
-
-
-# ---------------------------------------------------------------------------------------------
-# `python -m uhd_gen.dataset add`
-# ---------------------------------------------------------------------------------------------
 
 
 def main(argv: list[str] | None = None) -> int:

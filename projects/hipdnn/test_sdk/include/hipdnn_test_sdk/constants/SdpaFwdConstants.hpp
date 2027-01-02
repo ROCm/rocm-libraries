@@ -9,10 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard SDPA fprop constants for testing.
-// Represents: batch=2, num_heads=4, seq_len=128, head_dim=64
-
-// Required input tensors
 constexpr int64_t K_SDPA_TENSOR_Q_UID = 1800;
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_Q_DIMS = {2, 4, 128, 64};
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_Q_STRIDES = {32768, 8192, 64, 1};
@@ -25,12 +21,10 @@ constexpr int64_t K_SDPA_TENSOR_V_UID = 1802;
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_V_DIMS = {2, 4, 128, 64};
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_V_STRIDES = {32768, 8192, 64, 1};
 
-// Required output tensor
 constexpr int64_t K_SDPA_TENSOR_O_UID = 1803;
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_O_DIMS = {2, 4, 128, 64};
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_O_STRIDES = {32768, 8192, 64, 1};
 
-// Optional tensors (1D scalars or masks)
 constexpr int64_t K_SDPA_TENSOR_ATTN_MASK_UID = 1804;
 constexpr int64_t K_SDPA_TENSOR_SCALE_UID = 1805;
 constexpr int64_t K_SDPA_TENSOR_SEQ_LEN_Q_UID = 1806;
@@ -61,19 +55,15 @@ constexpr int64_t K_SDPA_TENSOR_CU_SEQ_LEN_KV_UID = 1829;
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_STATS_DIMS = {2, 4, 128, 1};
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_STATS_STRIDES = {512, 128, 1, 1};
 
-// Attention mask: [batch=2, num_heads=4, seq_q=128, seq_kv=128]
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_ATTN_MASK_DIMS = {2, 4, 128, 128};
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_ATTN_MASK_STRIDES = {65536, 16384, 128, 1};
 
-// Scalar tensor (volume == 1) for descale/scale/amax/seed/offset
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_SCALAR_DIMS = {1, 1, 1, 1};
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_SCALAR_STRIDES = {1, 1, 1, 1};
 
-// Cumulative sequence length tensors: [batch + 1, 1, 1, 1] for batch=2
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_CU_SEQ_LEN_DIMS = {3, 1, 1, 1};
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_CU_SEQ_LEN_STRIDES = {1, 1, 1, 1};
 
-// seq_len_q / seq_len_kv: INT32 [batch=2, 1, 1, 1]
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_SEQ_LEN_DIMS = {2, 1, 1, 1};
 constexpr std::array<int64_t, 4> K_SDPA_TENSOR_SEQ_LEN_STRIDES = {1, 1, 1, 1};
 

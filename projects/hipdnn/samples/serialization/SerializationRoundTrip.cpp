@@ -139,26 +139,21 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     std::cout << "\n=== Running serialization round-trip test " << inputType << " [" << layout
               << "] ===\n";
 
-    // Input
     const int64_t n = !config.dims.empty() ? config.dims[0] : 4;
     const int64_t c = config.dims.size() > 1 ? config.dims[1] : 8;
     const int64_t h = config.dims.size() > 2 ? config.dims[2] : 8;
     const int64_t w = config.dims.size() > 3 ? config.dims[3] : 8;
 
-    // Filter
     const int64_t k = !config.filter.empty() ? config.filter[0] : 8;
     const int64_t r = config.filter.size() > 1 ? config.filter[1] : 3;
     const int64_t s = config.filter.size() > 2 ? config.filter[2] : 3;
 
-    // Stride
     const int64_t u = !config.stride.empty() ? config.stride[0] : 1;
     const int64_t v = config.stride.size() > 1 ? config.stride[1] : 1;
 
-    // Padding
     const int64_t padH = !config.padding.empty() ? config.padding[0] : 1;
     const int64_t padW = config.padding.size() > 1 ? config.padding[1] : 1;
 
-    // Dilation
     const int64_t dilH = !config.dilation.empty() ? config.dilation[0] : 1;
     const int64_t dilW = config.dilation.size() > 1 ? config.dilation[1] : 1;
 
@@ -173,7 +168,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     xTensor.fillWithRandomValues(static_cast<InputType>(0.0f), static_cast<InputType>(1.0f));
     wTensor.fillWithRandomValues(static_cast<InputType>(0.0f), static_cast<InputType>(1.0f));
 
-    // ==================== ORIGINAL GRAPH ====================
     std::cout << "\n--- Building and executing original graph ---\n";
     graph::Graph originalGraph;
     originalGraph.set_name("original_conv_graph");
@@ -202,7 +196,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
         originalGraph, handle, xAttrOrig, wAttrOrig, yAttrOrig, xTensor, wTensor, yOriginal);
     std::cout << "Original graph execution complete.\n";
 
-    // ==================== RUN SERIALIZATION TESTS ====================
 #ifndef HIPDNN_FRONTEND_SKIP_JSON_LIB
     const bool jsonMatch = testJsonSerialization<InputType>(
         originalGraph, handle, xTensor, wTensor, yOriginal, layout);

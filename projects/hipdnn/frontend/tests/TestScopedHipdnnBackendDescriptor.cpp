@@ -85,7 +85,7 @@ TEST_F(TestScopedHipdnnBackendDescriptor, ConstructWithTypeFailure)
         .WillOnce([](hipdnnBackendDescriptorType_t, hipdnnBackendDescriptor_t*) {
             return HIPDNN_STATUS_BAD_PARAM;
         });
-    EXPECT_CALL(*_mockBackend, getLastErrorString).Times(AnyNumber()); // Uninteresting call
+    EXPECT_CALL(*_mockBackend, getLastErrorString).Times(AnyNumber());
 
     const auto desc = ScopedHipdnnBackendDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR);
     EXPECT_FALSE(desc.valid());
@@ -116,7 +116,7 @@ TEST_F(TestScopedHipdnnBackendDescriptor, ConstructWithSerializedGraphFailure)
         .WillOnce([](hipdnnBackendDescriptor_t*, const uint8_t*, size_t) {
             return HIPDNN_STATUS_BAD_PARAM;
         });
-    EXPECT_CALL(*_mockBackend, getLastErrorString).Times(AnyNumber()); // Uninteresting call
+    EXPECT_CALL(*_mockBackend, getLastErrorString).Times(AnyNumber());
 
     const auto desc = ScopedHipdnnBackendDescriptor(fakeGraph.data(), fakeGraph.size());
     EXPECT_FALSE(desc.valid());
@@ -147,7 +147,7 @@ TEST_F(TestScopedHipdnnBackendDescriptor, ConstructWithJsonGraphFailure)
         .WillOnce([](hipdnnBackendDescriptor_t*, const char*, size_t) {
             return HIPDNN_STATUS_BAD_PARAM;
         });
-    EXPECT_CALL(*_mockBackend, getLastErrorString).Times(AnyNumber()); // Uninteresting call
+    EXPECT_CALL(*_mockBackend, getLastErrorString).Times(AnyNumber());
 
     const auto desc = ScopedHipdnnBackendDescriptor(fakeJson.c_str(), fakeJson.size());
     EXPECT_FALSE(desc.valid());
@@ -181,7 +181,7 @@ TEST_F(TestScopedHipdnnBackendDescriptor, DestructorHandlesDestroyFailure)
         });
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(fakeDesc))
         .WillOnce(Return(HIPDNN_STATUS_BAD_PARAM));
-    EXPECT_CALL(*_mockBackend, getLastErrorString).Times(AnyNumber()); // Uninteresting call
+    EXPECT_CALL(*_mockBackend, getLastErrorString).Times(AnyNumber());
 
     {
         const auto desc = ScopedHipdnnBackendDescriptor(HIPDNN_BACKEND_ENGINECFG_DESCRIPTOR);

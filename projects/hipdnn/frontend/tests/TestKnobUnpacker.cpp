@@ -35,18 +35,15 @@ protected:
         _mockBackend.reset();
     }
 
-    // Helper: mock reading a string attribute via the size-query + data-read pattern
     void mockStringAttr(hipdnnBackendDescriptor_t desc,
                         hipdnnBackendAttributeName_t attrName,
                         const std::string& value)
     {
-        // Size query (count only, nullptr data)
         EXPECT_CALL(*_mockBackend,
                     backendGetAttribute(desc, attrName, HIPDNN_TYPE_CHAR, 0, _, nullptr))
             .WillOnce(DoAll(SetArgPointee<4>(static_cast<int64_t>(value.size() + 1)),
                             Return(HIPDNN_STATUS_SUCCESS)));
 
-        // Data read
         EXPECT_CALL(*_mockBackend,
                     backendGetAttribute(desc,
                                         attrName,
@@ -65,7 +62,6 @@ protected:
                 Return(HIPDNN_STATUS_SUCCESS)));
     }
 
-    // Helper: mock reading a scalar attribute
     template <typename T>
     void mockScalarAttr(hipdnnBackendDescriptor_t desc,
                         hipdnnBackendAttributeName_t attrName,
@@ -82,22 +78,18 @@ protected:
                             Return(HIPDNN_STATUS_SUCCESS)));
     }
 
-    // Helper: mock an optional scalar attribute that is present
     template <typename T>
     void mockOptionalScalarAttr(hipdnnBackendDescriptor_t desc,
                                 hipdnnBackendAttributeName_t attrName,
                                 hipdnnBackendAttributeType_t attrType,
                                 T value)
     {
-        // Count query (returns 1 = present)
         EXPECT_CALL(*_mockBackend, backendGetAttribute(desc, attrName, attrType, 0, _, nullptr))
             .WillOnce(DoAll(SetArgPointee<4>(1), Return(HIPDNN_STATUS_SUCCESS)));
 
-        // Value read
         mockScalarAttr(desc, attrName, attrType, value);
     }
 
-    // Helper: mock an optional scalar attribute that is absent
     void mockOptionalScalarAbsent(hipdnnBackendDescriptor_t desc,
                                   hipdnnBackendAttributeName_t attrName,
                                   hipdnnBackendAttributeType_t attrType)
@@ -106,50 +98,37 @@ protected:
             .WillOnce(DoAll(SetArgPointee<4>(0), Return(HIPDNN_STATUS_SUCCESS)));
     }
 
-    // Helper: mock int64 vector attribute (empty)
     void mockEmptyVecAttr(hipdnnBackendDescriptor_t desc, hipdnnBackendAttributeName_t attrName)
     {
-        // Count query returns 0
         EXPECT_CALL(*_mockBackend,
                     backendGetAttribute(desc, attrName, HIPDNN_TYPE_INT64, 0, _, nullptr))
             .WillOnce(DoAll(SetArgPointee<4>(0), Return(HIPDNN_STATUS_SUCCESS)));
     }
 };
 
-// ============================================================================
-// unpackKnobDescriptor tests
-// ============================================================================
-
 TEST_F(TestKnobUnpacker, UnpackIntKnobWithConstraints)
 {
     auto fakeDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
 
-    // Mock: knob ID
     mockStringAttr(fakeDesc, HIPDNN_ATTR_KNOB_INFO_TYPE, "test.int_knob");
 
-    // Mock: description
     mockStringAttr(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DESCRIPTION, "An integer knob");
 
-    // Mock: deprecated flag
     mockScalarAttr<bool>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEPRECATED, HIPDNN_TYPE_BOOLEAN, false);
 
-    // Mock: default value type = INT64
     mockScalarAttr<int64_t>(fakeDesc,
                             HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE_TYPE,
                             HIPDNN_TYPE_INT64,
                             static_cast<int64_t>(HIPDNN_TYPE_INT64));
 
-    // Mock: default value = 50
     mockScalarAttr<int64_t>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, HIPDNN_TYPE_INT64, 50);
 
-    // Mock: int constraints (min=0, max=100, stride=10)
     mockOptionalScalarAttr<int64_t>(
         fakeDesc, HIPDNN_ATTR_KNOB_INFO_MINIMUM_VALUE, HIPDNN_TYPE_INT64, 0);
     mockOptionalScalarAttr<int64_t>(
         fakeDesc, HIPDNN_ATTR_KNOB_INFO_MAXIMUM_VALUE, HIPDNN_TYPE_INT64, 100);
     mockOptionalScalarAttr<int64_t>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_STRIDE, HIPDNN_TYPE_INT64, 10);
 
-    // Mock: valid values (empty)
     mockEmptyVecAttr(fakeDesc, HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_INT);
 
     auto [err, knob] = unpackKnobDescriptor(fakeDesc);
@@ -165,7 +144,6 @@ TEST_F(TestKnobUnpacker, UnpackIntKnobWithConstraints)
     ASSERT_NE(defaultVal, nullptr);
     EXPECT_EQ(*defaultVal, 50);
 
-    // Check constraint
     ASSERT_NE(unpackedKnob.constraint(), nullptr);
     auto* intConstraint = dynamic_cast<const IntConstraint*>(unpackedKnob.constraint());
     ASSERT_NE(intConstraint, nullptr);
@@ -182,16 +160,13 @@ TEST_F(TestKnobUnpacker, UnpackFloatKnobWithConstraints)
     mockStringAttr(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DESCRIPTION, "A float knob");
     mockScalarAttr<bool>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEPRECATED, HIPDNN_TYPE_BOOLEAN, false);
 
-    // Default value type = DOUBLE
     mockScalarAttr<int64_t>(fakeDesc,
                             HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE_TYPE,
                             HIPDNN_TYPE_INT64,
                             static_cast<int64_t>(HIPDNN_TYPE_DOUBLE));
 
-    // Default value = 0.5
     mockScalarAttr<double>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, HIPDNN_TYPE_DOUBLE, 0.5);
 
-    // Float constraints: min=0.0, max=1.0
     mockOptionalScalarAttr<double>(
         fakeDesc, HIPDNN_ATTR_KNOB_INFO_MINIMUM_VALUE, HIPDNN_TYPE_DOUBLE, 0.0);
     mockOptionalScalarAttr<double>(
@@ -223,32 +198,26 @@ TEST_F(TestKnobUnpacker, UnpackStringKnobWithValidValues)
     mockStringAttr(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DESCRIPTION, "A string knob");
     mockScalarAttr<bool>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEPRECATED, HIPDNN_TYPE_BOOLEAN, false);
 
-    // Default value type = CHAR
     mockScalarAttr<int64_t>(fakeDesc,
                             HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE_TYPE,
                             HIPDNN_TYPE_INT64,
                             static_cast<int64_t>(HIPDNN_TYPE_CHAR));
 
-    // Default value = "fast"
     mockStringAttr(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, "fast");
 
-    // String constraints: max length = 20
     mockOptionalScalarAttr<int32_t>(
         fakeDesc, HIPDNN_ATTR_KNOB_INFO_STRING_MAX_LENGTH, HIPDNN_TYPE_INT32, 20);
 
-    // Valid values string: "fast\0accurate\0balanced\0"
     const std::string validValBuf
         = std::string("fast") + '\0' + "accurate" + '\0' + "balanced" + '\0';
     const auto validValBufLen = static_cast<int64_t>(validValBuf.size());
 
-    // Size query
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(
             fakeDesc, HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_STRING, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(validValBufLen), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data read
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(fakeDesc,
                                     HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_STRING,
@@ -297,18 +266,14 @@ TEST_F(TestKnobUnpacker, UnpackDeprecatedKnob)
     mockStringAttr(fakeDesc, HIPDNN_ATTR_KNOB_INFO_TYPE, "test.deprecated_knob");
     mockStringAttr(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DESCRIPTION, "A deprecated knob");
 
-    // Deprecated = true
     mockScalarAttr<bool>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEPRECATED, HIPDNN_TYPE_BOOLEAN, true);
 
-    // Default value type = INT64
     mockScalarAttr<int64_t>(fakeDesc,
                             HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE_TYPE,
                             HIPDNN_TYPE_INT64,
                             static_cast<int64_t>(HIPDNN_TYPE_INT64));
-    // Default value = 0
     mockScalarAttr<int64_t>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, HIPDNN_TYPE_INT64, 0);
 
-    // No constraints
     mockOptionalScalarAbsent(fakeDesc, HIPDNN_ATTR_KNOB_INFO_MINIMUM_VALUE, HIPDNN_TYPE_INT64);
     mockOptionalScalarAbsent(fakeDesc, HIPDNN_ATTR_KNOB_INFO_MAXIMUM_VALUE, HIPDNN_TYPE_INT64);
     mockOptionalScalarAbsent(fakeDesc, HIPDNN_ATTR_KNOB_INFO_STRIDE, HIPDNN_TYPE_INT64);
@@ -446,7 +411,6 @@ TEST_F(TestKnobUnpacker, UnpackKnobWithNoConstraintsGetsEmptyConstraint)
                             static_cast<int64_t>(HIPDNN_TYPE_INT64));
     mockScalarAttr<int64_t>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, HIPDNN_TYPE_INT64, 42);
 
-    // All optional constraints absent
     mockOptionalScalarAbsent(fakeDesc, HIPDNN_ATTR_KNOB_INFO_MINIMUM_VALUE, HIPDNN_TYPE_INT64);
     mockOptionalScalarAbsent(fakeDesc, HIPDNN_ATTR_KNOB_INFO_MAXIMUM_VALUE, HIPDNN_TYPE_INT64);
     mockOptionalScalarAbsent(fakeDesc, HIPDNN_ATTR_KNOB_INFO_STRIDE, HIPDNN_TYPE_INT64);
@@ -466,7 +430,6 @@ TEST_F(TestKnobUnpacker, UnpackFailsWithEmptyKnobId)
 {
     auto fakeDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
 
-    // Mock: knob ID size query returns 0
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(fakeDesc, HIPDNN_ATTR_KNOB_INFO_TYPE, HIPDNN_TYPE_CHAR, 0, _, nullptr))
@@ -486,7 +449,6 @@ TEST_F(TestKnobUnpacker, UnpackFailsWithUnknownValueType)
     mockStringAttr(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DESCRIPTION, "Bad type knob");
     mockScalarAttr<bool>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEPRECATED, HIPDNN_TYPE_BOOLEAN, false);
 
-    // Default value type = some unknown type (9999)
     mockScalarAttr<int64_t>(
         fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE_TYPE, HIPDNN_TYPE_INT64, 9999);
 
@@ -510,14 +472,11 @@ TEST_F(TestKnobUnpacker, UnpackIntKnobWithValidValues)
                             static_cast<int64_t>(HIPDNN_TYPE_INT64));
     mockScalarAttr<int64_t>(fakeDesc, HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, HIPDNN_TYPE_INT64, 8);
 
-    // No min/max/stride
     mockOptionalScalarAbsent(fakeDesc, HIPDNN_ATTR_KNOB_INFO_MINIMUM_VALUE, HIPDNN_TYPE_INT64);
     mockOptionalScalarAbsent(fakeDesc, HIPDNN_ATTR_KNOB_INFO_MAXIMUM_VALUE, HIPDNN_TYPE_INT64);
     mockOptionalScalarAbsent(fakeDesc, HIPDNN_ATTR_KNOB_INFO_STRIDE, HIPDNN_TYPE_INT64);
 
-    // Valid values: {8, 16, 32, 64}
     std::vector<int64_t> validValues = {8, 16, 32, 64};
-    // Count query
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(
@@ -525,7 +484,6 @@ TEST_F(TestKnobUnpacker, UnpackIntKnobWithValidValues)
         .WillOnce(DoAll(SetArgPointee<4>(static_cast<int64_t>(validValues.size())),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data read
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(fakeDesc,
                                     HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_INT,
@@ -560,10 +518,6 @@ TEST_F(TestKnobUnpacker, UnpackIntKnobWithValidValues)
     EXPECT_NE(vv.find(32), vv.end());
     EXPECT_NE(vv.find(64), vv.end());
 }
-
-// ============================================================================
-// unpackKnobsFromDescriptors tests
-// ============================================================================
 
 class TestUnpackKnobsFromDescriptors : public TestKnobUnpacker
 {
@@ -694,10 +648,8 @@ TEST_F(TestUnpackKnobsFromDescriptors, MidArrayFailureSkipsInvalidKnob)
 {
     expectKnobDescArrayQuery({_fakeDesc1, _fakeDesc2});
 
-    // First knob unpacks successfully
     expectIntKnobMocks(_fakeDesc1, "knob.one");
 
-    // Second knob fails — knob ID query returns empty string → triggers "empty knob ID" error
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _fakeDesc2, HIPDNN_ATTR_KNOB_INFO_TYPE, HIPDNN_TYPE_CHAR, 0, _, nullptr))

@@ -244,10 +244,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -282,10 +278,6 @@ INSTANTIATE_TEST_SUITE_P(
                       HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_WEIGHT_DESC,
                       HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_FIRST_TOKEN_OFFSET_DESC,
                       HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_OUTPUT_DESC));
-
-// ============================================================================
-// Mode-rule descriptor contract
-// ============================================================================
 
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, FinalizeSucceedsForNONEMode)
 {
@@ -410,10 +402,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, FinalizeFailsWithoutComputeType)
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, SetTensorDescriptorToken)
 {
     const auto desc = getDescriptor();
@@ -422,7 +410,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, SetTensorDescriptorToken)
                                        1,
                                        &_tokenDesc));
 
-    // Verify UID extracted via getData()
     ASSERT_EQ(desc->getData().token_tensor_uid, K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID);
     ASSERT_NE(desc->getTokenDesc(), nullptr);
 }
@@ -531,10 +518,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, SetTensorFailsNullPointer)
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// SetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, SetMoeGroupedMatmulMode)
 {
     const auto desc = getDescriptor();
@@ -596,10 +579,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, SetComputeDataTypeWrongElementCo
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
@@ -623,10 +602,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -645,16 +620,11 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeTensorDescriptor)
     const std::unique_ptr<HipdnnBackendDescriptor> guardToken(retrievedToken);
 }
 
-// =============================================================================
-// GetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeMoeGroupedMatmulParams)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // mode
     hipdnnMoeGroupedMatmulMode_t mode = HIPDNN_MOE_GROUPED_MATMUL_MODE_SCATTER;
     int64_t modeCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_MODE,
@@ -665,7 +635,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeMoeGroupedMatmulPara
     ASSERT_EQ(modeCount, 1);
     EXPECT_EQ(mode, HIPDNN_MOE_GROUPED_MATMUL_MODE_SCATTER);
 
-    // top k
     int32_t topK = 0;
     int64_t topKCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -694,10 +663,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -738,10 +703,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeUnsupported)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeTensorTokenQueryReturnsOne)
 {
@@ -884,16 +845,11 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor,
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Verify the tensor descriptors are preserved
     ASSERT_NE(desc->getTokenDesc(), nullptr);
     ASSERT_NE(desc->getWeightDesc(), nullptr);
     ASSERT_NE(desc->getFirstTokenOffsetDesc(), nullptr);
@@ -901,7 +857,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, FinalizePreservesTensorReference
     ASSERT_NE(desc->getTokenKsDesc(), nullptr);
     ASSERT_NE(desc->getOutputDesc(), nullptr);
 
-    // Verify UIDs match
     ASSERT_EQ(desc->getTokenDesc()->getData().uid, K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID);
     ASSERT_EQ(desc->getWeightDesc()->getData().uid, K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID);
     ASSERT_EQ(desc->getFirstTokenOffsetDesc()->getData().uid,
@@ -911,10 +866,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, FinalizePreservesTensorReference
     ASSERT_EQ(desc->getTokenKsDesc()->getData().uid, K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_KS_UID);
     ASSERT_EQ(desc->getOutputDesc()->getData().uid, K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID);
 }
-
-// =============================================================================
-// ToString Test
-// =============================================================================
 
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, ToStringContainsExpectedInfo)
 {
@@ -939,10 +890,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, ToStringContainsExpectedInfo)
               std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
-
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
 
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {
@@ -1009,7 +956,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor,
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 6);
-    // Verify ordering: [TOKEN_DESC, WEIGHT_DESC, FIRST_TOKEN_OFFSET_DESC, TOKEN_INDEX_DESC, TOKEN_KS_DESC, OUTPUT_DESC] matches UIDs [1900, 1901, 1902, 1903, 1904, 1905]
     EXPECT_EQ(tensors[0], desc->getTokenDesc());
     EXPECT_EQ(tensors[1], desc->getWeightDesc());
     EXPECT_EQ(tensors[2], desc->getFirstTokenOffsetDesc());
@@ -1025,7 +971,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, TryAsInterfaceReturnsValidGraphO
     const auto graphOp = _wrapper->tryAsGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the returned interface is the same underlying object
     auto tensors = graphOp->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 6);
     ASSERT_EQ(tensors[0]->getData().uid, K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID);
@@ -1033,14 +978,9 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, TryAsInterfaceReturnsValidGraphO
 
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
 {
-    // TensorDescriptor does not implement IGraphOperation
     const auto graphOp = _tokenDesc->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }
-
-// =============================================================================
-// Operation Name Tests
-// =============================================================================
 
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, SetAttributeNameSuccess)
 {
@@ -1052,7 +992,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, SetAttributeNameSuccess)
                                        static_cast<int64_t>(name.size()),
                                        name.c_str()));
 
-    // Finalize and verify name round-trips
     setRequiredAttributes();
     desc->finalize();
 
@@ -1082,10 +1021,6 @@ TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeNameQueryReturnsSize
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &count, nullptr);
     EXPECT_EQ(count, static_cast<int64_t>(name.size() + 1));
 }
-
-// =============================================================================
-// Operation Type Tests
-// =============================================================================
 
 TEST_F(TestMoeGroupedMatmulOperationDescriptor, GetAttributeOperationTypeReturnsCorrectType)
 {

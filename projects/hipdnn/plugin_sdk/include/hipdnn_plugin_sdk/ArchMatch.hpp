@@ -43,8 +43,6 @@ inline bool archMatches(std::string_view deviceArch, std::string_view candidate,
         return deviceArch.find(candidate) != std::string_view::npos;
     }
 
-    // PREFIX: candidate is a prefix of deviceArch followed by ':' or end.
-    // e.g. candidate "gfx942" matches device "gfx942:sramecc+:xnack-".
     return deviceArch.size() >= candidate.size()
            && deviceArch.compare(0, candidate.size(), candidate) == 0
            && (deviceArch.size() == candidate.size() || deviceArch[candidate.size()] == ':');

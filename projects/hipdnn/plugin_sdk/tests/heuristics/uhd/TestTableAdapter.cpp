@@ -130,10 +130,10 @@ TEST_F(TestTableAdapter, LoadFromBufferBasic)
     auto buffer = TableModelBuilder()
                       .setNumFeatures(2)
                       .setFeaturesHash(TEST_HASH)
-                      .addBucket(0, {5.0}) // Feature 0: buckets [0-5), [5+)
-                      .addBucket(1, {10.0}) // Feature 1: buckets [0-10), [10+)
-                      .addEntry({0, 0}, 1.0) // Bucket (0,0) -> score 1.0
-                      .addEntry({1, 1}, 2.0) // Bucket (1,1) -> score 2.0
+                      .addBucket(0, {5.0})
+                      .addBucket(1, {10.0})
+                      .addEntry({0, 0}, 1.0)
+                      .addEntry({1, 1}, 2.0)
                       .build();
 
     const auto adapter = TableAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
@@ -156,10 +156,8 @@ TEST_F(TestTableAdapter, ScoreExactMatch)
     const auto adapter = TableAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
-    // Feature vector {3.0, 7.0} -> buckets {0, 0} -> score 1.5
     EXPECT_DOUBLE_EQ(adapter->score({3.0, 7.0}), 1.5);
 
-    // Feature vector {6.0, 12.0} -> buckets {1, 1} -> score 3.5
     EXPECT_DOUBLE_EQ(adapter->score({6.0, 12.0}), 3.5);
 }
 
@@ -234,30 +232,25 @@ TEST_F(TestTableAdapter, TrainingArchDetection)
 
 TEST_F(TestTableAdapter, MultipleBuckets)
 {
-    // 3 features, 2 boundaries each -> 3 buckets per feature
     auto buffer = TableModelBuilder()
                       .setNumFeatures(3)
                       .setFeaturesHash(TEST_HASH)
-                      .addBucket(0, {2.0, 4.0}) // Feature 0: [<2), [2-4), [>=4)
-                      .addBucket(1, {8.0, 16.0}) // Feature 1: [<8), [8-16), [>=16)
-                      .addBucket(2, {1.0, 10.0}) // Feature 2: [<1), [1-10), [>=10)
-                      .addEntry({0, 0, 1}, 10.0) // Low, low, mid
-                      .addEntry({2, 2, 2}, 20.0) // High, high, high
+                      .addBucket(0, {2.0, 4.0})
+                      .addBucket(1, {8.0, 16.0})
+                      .addBucket(2, {1.0, 10.0})
+                      .addEntry({0, 0, 1}, 10.0)
+                      .addEntry({2, 2, 2}, 20.0)
                       .build();
 
     const auto adapter = TableAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
-    // {1.5, 5.0, 5.0} -> buckets {0, 0, 1} -> score 10.0
     EXPECT_DOUBLE_EQ(adapter->score({1.5, 5.0, 5.0}), 10.0);
 
-    // {5.0, 20.0, 15.0} -> buckets {2, 2, 2} -> score 20.0
     EXPECT_DOUBLE_EQ(adapter->score({5.0, 20.0, 15.0}), 20.0);
 
-    // {1.0, 1.0, 1.0} -> buckets {0, 0, 1} -> score 10.0 (boundary case)
     EXPECT_DOUBLE_EQ(adapter->score({1.0, 1.0, 1.0}), 10.0);
 
-    // {3.0, 9.0, 2.0} -> buckets {1, 1, 1} -> no entry, declined
     EXPECT_EQ(adapter->score({3.0, 9.0, 2.0}), -std::numeric_limits<double>::infinity());
 }
 

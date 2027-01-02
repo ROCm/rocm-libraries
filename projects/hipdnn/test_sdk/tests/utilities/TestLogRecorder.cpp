@@ -16,20 +16,16 @@ class TestLogRecorder : public ::testing::Test
 protected:
     void SetUp() override
     {
-        // Clear any previous logs and stop recording (use SHARED for infrastructure tests)
         LogRecording::instance(LogRecording::Id::SHARED).stopRecording();
         LogRecording::instance(LogRecording::Id::SHARED).clearLogs();
     }
 
     void TearDown() override
     {
-        // Clean up after each test
         LogRecording::instance(LogRecording::Id::SHARED).stopRecording();
         LogRecording::instance(LogRecording::Id::SHARED).clearLogs();
     }
 };
-
-// === Basic Recording Control ===
 
 TEST_F(TestLogRecorder, RecordingStartsOff)
 {
@@ -51,12 +47,10 @@ TEST_F(TestLogRecorder, StopRecordingDisablesCapture)
 
 TEST_F(TestLogRecorder, RecordLogOnlyWhenRecording)
 {
-    // Recording is off - should not capture
     LogRecording::instance(LogRecording::Id::SHARED)
         .recordLog(HIPDNN_SEV_INFO, "should not capture");
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::SHARED).getRecordedLogCount(), 0);
 
-    // Enable recording - should capture
     LogRecording::instance(LogRecording::Id::SHARED).startRecording();
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(HIPDNN_SEV_INFO, "should capture");
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::SHARED).getRecordedLogCount(), 1);
@@ -72,8 +66,6 @@ TEST_F(TestLogRecorder, ClearLogsEmptiesBuffer)
     LogRecording::instance(LogRecording::Id::SHARED).clearLogs();
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::SHARED).getRecordedLogCount(), 0);
 }
-
-// === RAII Log Level Management ===
 
 TEST_F(TestLogRecorder, WithOverrideLevelChangesLevel)
 {
@@ -94,7 +86,6 @@ TEST_F(TestLogRecorder, WithOverrideLevelRestoresOriginal)
         EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_ERROR);
     }
 
-    // Should restore to WARN
     EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_WARN);
 }
 
@@ -107,7 +98,6 @@ TEST_F(TestLogRecorder, WithCurrentLevelPreservesLevel)
         EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_WARN);
     }
 
-    // Should still be WARN
     EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_WARN);
 }
 
@@ -117,11 +107,9 @@ TEST_F(TestLogRecorder, WithCurrentLevelRestoresOnDestroy)
 
     {
         const auto recorder = SharedLogRecorder::withCurrentLevel();
-        // Manually change level during recording
         hipdnn_data_sdk::logging::setLogLevel(HIPDNN_SEV_ERROR);
     }
 
-    // Should restore to original level (INFO)
     EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_INFO);
 }
 
@@ -132,8 +120,6 @@ TEST_F(TestLogRecorder, GetSavedLogLevelReturnsOriginal)
     const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(recorder.getSavedLogLevel(), HIPDNN_SEV_WARN);
 }
-
-// === Query Methods ===
 
 TEST_F(TestLogRecorder, HasLogContainingFindsSubstring)
 {
@@ -157,7 +143,6 @@ TEST_F(TestLogRecorder, HasLogContainingWithSeverityFilters)
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "warn message"));
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "error message"));
 
-    // Wrong severity should not match
     EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "info message"));
     EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "warn message"));
 }
@@ -231,11 +216,8 @@ TEST_F(TestLogRecorder, SharedRecorderClearLogsAllowsNewRecording)
     EXPECT_TRUE(recorder.hasLogContaining("after clear"));
 }
 
-// === getRecordedLogsAsString() ===
-
 TEST_F(TestLogRecorder, GetRecordedLogsAsStringShowsEmptyMessage)
 {
-    // No logs recorded
     const auto recorder = SharedLogRecorder::withCurrentLevel();
     EXPECT_EQ(recorder.getRecordedLogsAsString(), "(No logs captured.)\n");
 }
@@ -262,16 +244,13 @@ TEST_F(TestLogRecorder, GetRecordedLogsAsStringWithMaxLogsLimitsOutput)
 
     const std::string output = recorder.getRecordedLogsAsString(3);
 
-    // Should contain first 3 logs
     EXPECT_NE(output.find("log 1"), std::string::npos);
     EXPECT_NE(output.find("log 2"), std::string::npos);
     EXPECT_NE(output.find("log 3"), std::string::npos);
 
-    // Should NOT contain logs 4 and 5
     EXPECT_EQ(output.find("log 4"), std::string::npos);
     EXPECT_EQ(output.find("log 5"), std::string::npos);
 
-    // Should contain skip message
     EXPECT_NE(output.find("(Skipped 2 additional logs.)"), std::string::npos);
 }
 
@@ -283,7 +262,6 @@ TEST_F(TestLogRecorder, GetRecordedLogsAsStringSkipMessageSingular)
 
     const std::string output = recorder.getRecordedLogsAsString(1);
 
-    // Should say "log" (singular) not "logs"
     EXPECT_NE(output.find("(Skipped 1 additional log.)"), std::string::npos);
 }
 
@@ -294,14 +272,12 @@ TEST_F(TestLogRecorder, GetRecordedLogsAsStringNoLimitShowsAll)
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(HIPDNN_SEV_INFO, "log 2");
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(HIPDNN_SEV_INFO, "log 3");
 
-    const std::string output = recorder.getRecordedLogsAsString(0); // 0 = no limit
+    const std::string output = recorder.getRecordedLogsAsString(0);
 
-    // Should contain all logs
     EXPECT_NE(output.find("log 1"), std::string::npos);
     EXPECT_NE(output.find("log 2"), std::string::npos);
     EXPECT_NE(output.find("log 3"), std::string::npos);
 
-    // Should NOT contain skip message
     EXPECT_EQ(output.find("Skipped"), std::string::npos);
 }
 
@@ -311,13 +287,11 @@ TEST_F(TestLogRecorder, GetRecordedLogsAsStringMaxLogsGreaterThanCountShowsAll)
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(HIPDNN_SEV_INFO, "log 1");
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(HIPDNN_SEV_INFO, "log 2");
 
-    const std::string output = recorder.getRecordedLogsAsString(10); // More than available
+    const std::string output = recorder.getRecordedLogsAsString(10);
 
-    // Should contain all logs
     EXPECT_NE(output.find("log 1"), std::string::npos);
     EXPECT_NE(output.find("log 2"), std::string::npos);
 
-    // Should NOT contain skip message
     EXPECT_EQ(output.find("Skipped"), std::string::npos);
 }
 
@@ -331,19 +305,15 @@ TEST_F(TestLogRecorder, GetRecordedLogsAsStringFormatsSeverities)
 
     const std::string output = recorder.getRecordedLogsAsString();
 
-    // Verify all severity levels formatted correctly
     EXPECT_NE(output.find("[info] info msg"), std::string::npos);
     EXPECT_NE(output.find("[error] error msg"), std::string::npos);
     EXPECT_NE(output.find("[warn] warn msg"), std::string::npos);
     EXPECT_NE(output.find("[fatal] fatal msg"), std::string::npos);
 
-    // Verify order preserved
     EXPECT_LT(output.find("[info]"), output.find("[error]"));
     EXPECT_LT(output.find("[error]"), output.find("[warn]"));
     EXPECT_LT(output.find("[warn]"), output.find("[fatal]"));
 }
-
-// === LogRecordingOutput Filtering ===
 
 TEST_F(TestLogRecorder, LogRecordingOutputCallsCallbackWhenLevelAllows)
 {
@@ -373,14 +343,11 @@ TEST_F(TestLogRecorder, LogRecordingOutputDoesNotCallCallbackWhenLevelBlocks)
         s_callbackWasCalled = true;
     };
 
-    // Set level to ERROR - INFO should be blocked
     LogRecordingOutput::instance().initialize(HIPDNN_SEV_ERROR, testCallback);
     LogRecordingOutput::instance().outputToChainedCallback(HIPDNN_SEV_INFO, "test", false);
 
     EXPECT_FALSE(s_callbackWasCalled);
 }
-
-// === Edge Cases ===
 
 TEST_F(TestLogRecorder, EmptyLogMessagesAreRecorded)
 {
@@ -413,10 +380,8 @@ TEST_F(TestLogRecorder, MultipleRecordersCanExist)
             const auto recorder2 = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
             EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_ERROR);
         }
-        // Inner recorder destroyed - should restore to outer's level
         EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_WARN);
     }
-    // Outer recorder destroyed - should restore to original
     EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_INFO);
 }
 
@@ -427,7 +392,6 @@ TEST_F(TestLogRecorder, SeverityToStringReturnsCorrectStrings)
     EXPECT_STREQ(severityToString(HIPDNN_SEV_ERROR), "error");
     EXPECT_STREQ(severityToString(HIPDNN_SEV_FATAL), "fatal");
     EXPECT_STREQ(severityToString(HIPDNN_SEV_OFF), "off");
-    // Cast invalid integer to severity type
     const auto invalidSeverity = static_cast<hipdnnSeverity_t>(999);
     EXPECT_STREQ(severityToString(invalidSeverity), "UNKNOWN");
 }
@@ -439,7 +403,6 @@ TEST_F(TestLogRecorder, LogRecordingCallbackIgnoresNullMessage)
 
     logRecordingCallback(HIPDNN_SEV_INFO, nullptr);
 
-    // Should not record anything
     EXPECT_EQ(recorder.getRecordedLogCount(), countBefore);
 }
 
@@ -448,7 +411,6 @@ TEST_F(TestLogRecorder, LogRecordingCallbackRecordsValidMessage)
     const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_OFF);
     logRecordingCallback(HIPDNN_SEV_WARN, "test message");
 
-    // Should record to SHARED instance
     EXPECT_EQ(recorder.getRecordedLogCount(), 1);
     auto logs = recorder.getRecordedLogs();
     EXPECT_EQ(logs[0].message, "test message");
@@ -460,7 +422,6 @@ TEST_F(TestLogRecorder, LogChainedRecordingCallbackRecordsValidMessage)
     const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_OFF);
     logChainedRecordingCallback(HIPDNN_SEV_ERROR, "chained test message");
 
-    // Should record to SHARED instance
     EXPECT_EQ(recorder.getRecordedLogCount(), 1);
     auto logs = recorder.getRecordedLogs();
     EXPECT_EQ(logs[0].message, "chained test message");
@@ -474,29 +435,24 @@ TEST_F(TestLogRecorder, LogChainedRecordingCallbackIgnoresNullMessage)
 
     logChainedRecordingCallback(HIPDNN_SEV_INFO, nullptr);
 
-    // Should not record anything
     EXPECT_EQ(recorder.getRecordedLogCount(), countBefore);
 }
 
 TEST_F(TestLogRecorder, SimpleStderrOutputCallbackOutputsValidMessage)
 {
-    // Redirect stderr to capture output
     const std::stringstream capturedOutput;
     std::streambuf* oldCerr = std::cerr.rdbuf(capturedOutput.rdbuf());
 
     simpleStderrOutputCallback(HIPDNN_SEV_WARN, "test warning message");
 
-    // Restore stderr
     std::cerr.rdbuf(oldCerr);
 
-    // Verify output format: "[severity] message\n"
     const std::string output = capturedOutput.str();
     EXPECT_EQ(output, "[warn] test warning message\n");
 }
 
 TEST_F(TestLogRecorder, SimpleStderrOutputCallbackHandlesNullMessage)
 {
-    // Should not crash with nullptr message
     simpleStderrOutputCallback(HIPDNN_SEV_INFO, nullptr);
     SUCCEED();
 }
@@ -529,8 +485,6 @@ TEST_F(TestLogRecorder, SimpleStderrOutputCallbackFormatsAllSeverities)
     }
 }
 
-// === IsolatedLogRecorder ===
-
 TEST_F(TestLogRecorder, IsolatedWithOverrideLevelChangesLevel)
 {
     hipdnn_data_sdk::logging::setLogLevel(HIPDNN_SEV_INFO);
@@ -550,7 +504,6 @@ TEST_F(TestLogRecorder, IsolatedWithOverrideLevelRestoresOriginal)
         EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_ERROR);
     }
 
-    // Should restore to WARN
     EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_WARN);
 }
 
@@ -563,7 +516,6 @@ TEST_F(TestLogRecorder, IsolatedWithCurrentLevelPreservesLevel)
         EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_WARN);
     }
 
-    // Should still be WARN
     EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_WARN);
 }
 
@@ -575,24 +527,19 @@ TEST_F(TestLogRecorder, IsolatedGetCallbackReturnsValidCallback)
 
 TEST_F(TestLogRecorder, IsolatedCallbackRecordsToIsolatedInstance)
 {
-    // Clear ISOLATED instance
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 
-    // Start recording on ISOLATED instance
     LogRecording::instance(LogRecording::Id::ISOLATED).startRecording();
 
-    // Get the callback and invoke it directly
     hipdnnCallback_t callback = IsolatedLogRecorder::getIsolatedRecordingCallback();
     callback(HIPDNN_SEV_INFO, "test isolated message");
 
-    // Verify log was recorded to ISOLATED instance
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogCount(), 1);
     auto logs = LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogs();
     EXPECT_EQ(logs[0].message, "test isolated message");
     EXPECT_EQ(logs[0].severity, HIPDNN_SEV_INFO);
 
-    // Cleanup
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 }
@@ -605,47 +552,37 @@ TEST_F(TestLogRecorder, IsolatedGetUserCallbackReturnsValidCallback)
 
 TEST_F(TestLogRecorder, IsolatedUserCallbackRecordsToIsolatedInstance)
 {
-    // Clear ISOLATED instance
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 
-    // Start recording on ISOLATED instance
     LogRecording::instance(LogRecording::Id::ISOLATED).startRecording();
 
-    // Get the user callback and invoke it directly
     hipdnnUserLogCallback_t callback = IsolatedLogRecorder::getIsolatedUserRecordingCallback();
     int dummyHandle = 0;
     callback(&dummyHandle, HIPDNN_SEV_WARN, "test isolated user message");
 
-    // Verify log was recorded to ISOLATED instance
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogCount(), 1);
     auto logs = LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogs();
     EXPECT_EQ(logs[0].message, "test isolated user message");
     EXPECT_EQ(logs[0].severity, HIPDNN_SEV_WARN);
 
-    // Cleanup
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 }
 
 TEST_F(TestLogRecorder, IsolatedUserCallbackIgnoresNullMessage)
 {
-    // Clear ISOLATED instance
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 
-    // Start recording on ISOLATED instance
     LogRecording::instance(LogRecording::Id::ISOLATED).startRecording();
 
-    // Invoke user callback with null message
     hipdnnUserLogCallback_t callback = IsolatedLogRecorder::getIsolatedUserRecordingCallback();
     int dummyHandle = 0;
     callback(&dummyHandle, HIPDNN_SEV_INFO, nullptr);
 
-    // Should not record anything
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogCount(), 0);
 
-    // Cleanup
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 }
@@ -679,79 +616,61 @@ TEST_F(TestLogRecorder, IsolatedRecorderClearLogsAllowsNewRecording)
 
 TEST_F(TestLogRecorder, IsolatedAndSharedInstancesAreIndependent)
 {
-    // Clear both instances
     LogRecording::instance(LogRecording::Id::SHARED).stopRecording();
     LogRecording::instance(LogRecording::Id::SHARED).clearLogs();
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 
-    // Start recording on both instances
     LogRecording::instance(LogRecording::Id::SHARED).startRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).startRecording();
 
-    // Record to SHARED only
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(HIPDNN_SEV_INFO, "shared message");
 
-    // Record to ISOLATED only
     LogRecording::instance(LogRecording::Id::ISOLATED)
         .recordLog(HIPDNN_SEV_WARN, "isolated message");
 
-    // Verify SHARED has only its message
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::SHARED).getRecordedLogCount(), 1);
     auto sharedLogs = LogRecording::instance(LogRecording::Id::SHARED).getRecordedLogs();
     EXPECT_EQ(sharedLogs[0].message, "shared message");
 
-    // Verify ISOLATED has only its message
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogCount(), 1);
     auto isolatedLogs = LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogs();
     EXPECT_EQ(isolatedLogs[0].message, "isolated message");
 
-    // Cleanup
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 }
 
-// === LogRecording ISOLATED Instance ===
-
 TEST_F(TestLogRecorder, SharedAndIsolatedInstancesAreSeparate)
 {
-    // Get references to both instances
     const auto& sharedInstance = LogRecording::instance(LogRecording::Id::SHARED);
     const auto& isolatedInstance = LogRecording::instance(LogRecording::Id::ISOLATED);
 
-    // Verify they are different instances (different addresses)
     EXPECT_NE(&sharedInstance, &isolatedInstance);
 }
 
 TEST_F(TestLogRecorder, LogsDoNotLeakBetweenInstances)
 {
-    // Clear both instances
     LogRecording::instance(LogRecording::Id::SHARED).stopRecording();
     LogRecording::instance(LogRecording::Id::SHARED).clearLogs();
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 
-    // Start recording on SHARED only
     LogRecording::instance(LogRecording::Id::SHARED).startRecording();
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(HIPDNN_SEV_INFO, "shared only");
 
-    // ISOLATED should have no logs (not recording)
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogCount(), 0);
 
-    // Start recording on ISOLATED and add a log
     LogRecording::instance(LogRecording::Id::ISOLATED).startRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).recordLog(HIPDNN_SEV_WARN, "isolated only");
 
-    // Verify counts are independent
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::SHARED).getRecordedLogCount(), 1);
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogCount(), 1);
 
-    // Clear SHARED - should not affect ISOLATED
     LogRecording::instance(LogRecording::Id::SHARED).clearLogs();
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::SHARED).getRecordedLogCount(), 0);
     EXPECT_EQ(LogRecording::instance(LogRecording::Id::ISOLATED).getRecordedLogCount(), 1);
 
-    // Cleanup
     LogRecording::instance(LogRecording::Id::ISOLATED).stopRecording();
     LogRecording::instance(LogRecording::Id::ISOLATED).clearLogs();
 }
@@ -760,18 +679,15 @@ TEST_F(TestLogRecorder, SharedAndIsolatedRecordersWorkTogether)
 {
     hipdnn_data_sdk::logging::setLogLevel(HIPDNN_SEV_INFO);
 
-    // Create both recorders simultaneously
     const auto sharedRecorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const auto isolatedRecorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     // The last one to set the level wins (IsolatedLogRecorder)
     EXPECT_EQ(hipdnn_data_sdk::logging::getLogLevel(), HIPDNN_SEV_ERROR);
 
-    // Record logs to each instance via their respective mechanisms
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(HIPDNN_SEV_WARN, "shared log");
     LogRecording::instance(LogRecording::Id::ISOLATED).recordLog(HIPDNN_SEV_ERROR, "isolated log");
 
-    // Each recorder should see only its own logs
     EXPECT_EQ(sharedRecorder.getRecordedLogCount(), 1);
     EXPECT_TRUE(sharedRecorder.hasLogContaining("shared log"));
     EXPECT_FALSE(sharedRecorder.hasLogContaining("isolated log"));
@@ -780,14 +696,9 @@ TEST_F(TestLogRecorder, SharedAndIsolatedRecordersWorkTogether)
     EXPECT_TRUE(isolatedRecorder.hasLogContaining("isolated log"));
     EXPECT_FALSE(isolatedRecorder.hasLogContaining("shared log"));
 
-    // Verify getSavedLogLevel returns the level that was active when each was created
-    // sharedRecorder was created first when level was INFO
     EXPECT_EQ(sharedRecorder.getSavedLogLevel(), HIPDNN_SEV_INFO);
-    // isolatedRecorder was created second when level was WARN (set by sharedRecorder)
     EXPECT_EQ(isolatedRecorder.getSavedLogLevel(), HIPDNN_SEV_WARN);
 }
-
-// === waitForLogCount ===
 
 TEST_F(TestLogRecorder, WaitForLogCountReturnsTrueWhenAlreadyMet)
 {
@@ -817,8 +728,6 @@ TEST_F(TestLogRecorder, WaitForLogCountZeroTargetReturnsTrueImmediately)
     auto recorder = SharedLogRecorder::withCurrentLevel();
     EXPECT_TRUE(recorder.waitForLogCount(0, std::chrono::milliseconds(100)));
 }
-
-// === waitForLogsContaining ===
 
 TEST_F(TestLogRecorder, WaitForLogsContainingReturnsTrueWhenAlreadyPresent)
 {

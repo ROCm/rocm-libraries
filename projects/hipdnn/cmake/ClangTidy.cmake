@@ -84,7 +84,6 @@ function(add_clang_tidy_custom_target)
             set(_TIDY_SCOPE_ARG "")
         endif()
 
-        # Target for running tidy on all files using HIP args for all files.
         add_custom_target(
             ${_TIDY_TARGET}
             COMMAND
@@ -97,7 +96,6 @@ function(add_clang_tidy_custom_target)
             VERBATIM
         )
 
-        # Target for running tidy on all C++ language files (no HIP args)
         add_custom_target(
             ${_TIDY_CXX_TARGET}
             COMMAND
@@ -109,7 +107,6 @@ function(add_clang_tidy_custom_target)
             VERBATIM
         )
 
-        # Alias targets with consistent hyphenated naming
         add_custom_target(
             ${PROJECT_NAME}-tidy
             DEPENDS ${_TIDY_TARGET}

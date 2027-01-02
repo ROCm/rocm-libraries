@@ -162,11 +162,9 @@ public:
             const int64_t yBatchOffset = hipdnn_test_sdk::detail::flatOffset(
                 batchIndices.data(), yStrides.data(), batchDimCount);
 
-            // Pass 1: Welford's online algorithm for mean and variance
             const auto [batchMean, invStd] = welfordMeanAndRstd<ComputeDataType>(
                 xBase + xBatchOffset, xNormOffsets, epsilonCompute);
 
-            // Pass 2: normalize and apply scale/bias
             for(size_t element = 0; element < normElementCount; ++element)
             {
                 const auto xVal
@@ -186,7 +184,6 @@ public:
                 yBase[yBatchOffset + yNormOffsets[element]] = static_cast<YDataType>(yVal);
             }
 
-            // Save mean and rstd for this batch position if requested
             if(meanBase != nullptr)
             {
                 meanBase[hipdnn_test_sdk::detail::flatOffset(
@@ -201,7 +198,6 @@ public:
             }
         };
 
-        // Parallelize over batch dimensions
         const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(layernormFpropFunc, batchExtents);
         parallelFunc(std::thread::hardware_concurrency());
@@ -365,7 +361,6 @@ public:
         std::vector<ComputeDataType> batchRstd(batchElementCount);
         const auto batchRowMajorStrides = hipdnn_data_sdk::utilities::generateStrides(batchExtents);
 
-        // Pass 1: backward values
         const auto layernormBpropValuesFunc = [&](const std::vector<int64_t>& batchIndices) {
             const int64_t dyBatchOffset = hipdnn_test_sdk::detail::flatOffset(
                 batchIndices.data(), dyStrides.data(), batchDimCount);
@@ -425,7 +420,6 @@ public:
             }
         };
 
-        // Pass 2: backward weights
         const int64_t* dscaleStrides = trailingStrides(dscale, normCount);
         const int64_t* dbiasStrides = trailingStrides(dbias, normCount);
         const auto layernormBpropWeightsFunc = [&](const std::vector<int64_t>& normIndices) {
@@ -454,7 +448,6 @@ public:
                 = static_cast<ScaleBiasDataType>(dbiasVal);
         };
 
-        // Parallelize pass 1 over the batch and pass 2 over the normalized dimensions
         const auto parallelValuesFunc = hipdnn_test_sdk::detail::makeParallelTensorFunctor(
             layernormBpropValuesFunc, batchExtents);
         parallelValuesFunc(std::thread::hardware_concurrency());

@@ -158,10 +158,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestBatchnormBackwardOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -327,10 +323,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, FinalizeFailsWithoutComputeType
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestBatchnormBackwardOperationDescriptor, SetTensorDescriptorDy)
 {
     const auto desc = getDescriptor();
@@ -339,7 +331,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, SetTensorDescriptorDy)
                                        1,
                                        &_dyDesc));
 
-    // Verify UID extracted via getData()
     ASSERT_EQ(desc->getData().dy_tensor_uid, K_BN_BWD_TENSOR_DY_UID);
     ASSERT_NE(desc->getDyDesc(), nullptr);
 }
@@ -467,10 +458,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, SetTensorFailsNullPointer)
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// SetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestBatchnormBackwardOperationDescriptor, SetComputeDataType)
 {
     const auto desc = getDescriptor();
@@ -492,10 +479,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, SetComputeDataTypeWrongElementC
             HIPDNN_ATTR_BATCHNORM_BACKWARD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 2, &computeType),
         HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestBatchnormBackwardOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
@@ -519,10 +502,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestBatchnormBackwardOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -540,10 +519,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, GetAttributeTensorDescriptor)
     ASSERT_EQ(elementCount, 1);
     ASSERT_NE(retrievedDy, nullptr);
 }
-
-// =============================================================================
-// GetAttribute Tests - Data Fields
-// =============================================================================
 
 TEST_F(TestBatchnormBackwardOperationDescriptor, GetAttributeComputeType)
 {
@@ -565,10 +540,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestBatchnormBackwardOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -607,10 +578,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, GetAttributeUnsupported)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 
 TEST_F(TestBatchnormBackwardOperationDescriptor, GetAttributeTensorDyQueryReturnsOne)
 {
@@ -751,16 +718,11 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, GetAttributeTensorQueryFailsNul
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestBatchnormBackwardOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Verify the tensor descriptors are preserved
     ASSERT_NE(desc->getDyDesc(), nullptr);
     ASSERT_NE(desc->getXDesc(), nullptr);
     ASSERT_NE(desc->getScaleDesc(), nullptr);
@@ -770,7 +732,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, FinalizePreservesTensorReferenc
     ASSERT_NE(desc->getMeanDesc(), nullptr);
     ASSERT_NE(desc->getInvVarianceDesc(), nullptr);
 
-    // Verify UIDs match
     ASSERT_EQ(desc->getDyDesc()->getData().uid, K_BN_BWD_TENSOR_DY_UID);
     ASSERT_EQ(desc->getXDesc()->getData().uid, K_BN_BWD_TENSOR_X_UID);
     ASSERT_EQ(desc->getScaleDesc()->getData().uid, K_BN_BWD_TENSOR_SCALE_UID);
@@ -780,10 +741,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, FinalizePreservesTensorReferenc
     ASSERT_EQ(desc->getMeanDesc()->getData().uid, K_BN_BWD_TENSOR_MEAN_UID);
     ASSERT_EQ(desc->getInvVarianceDesc()->getData().uid, K_BN_BWD_TENSOR_INV_VARIANCE_UID);
 }
-
-// =============================================================================
-// ToString Test
-// =============================================================================
 
 TEST_F(TestBatchnormBackwardOperationDescriptor, ToStringContainsExpectedInfo)
 {
@@ -806,10 +763,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, ToStringContainsExpectedInfo)
               std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
-
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
 
 TEST_F(TestBatchnormBackwardOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {
@@ -878,7 +831,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor,
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 8);
-    // Verify ordering: [DY, X, SCALE, DX, DSCALE, DBIAS, MEAN, INV_VARIANCE]
     EXPECT_EQ(tensors[0], desc->getDyDesc());
     EXPECT_EQ(tensors[1], desc->getXDesc());
     EXPECT_EQ(tensors[2], desc->getScaleDesc());
@@ -896,7 +848,6 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, TryAsInterfaceReturnsValidGraph
     const auto graphOp = _wrapper->tryAsGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the returned interface is the same underlying object
     auto tensors = graphOp->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 8);
     ASSERT_EQ(tensors[0]->getData().uid, K_BN_BWD_TENSOR_DY_UID);
@@ -904,14 +855,9 @@ TEST_F(TestBatchnormBackwardOperationDescriptor, TryAsInterfaceReturnsValidGraph
 
 TEST_F(TestBatchnormBackwardOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
 {
-    // TensorDescriptor does not implement IGraphOperation
     const auto graphOp = _dyDesc->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }
-
-// =============================================================================
-// Tensor Array Tests - PeerStats
-// =============================================================================
 
 TEST_F(TestBatchnormBackwardOperationDescriptor, SetPeerStatsTensorArray)
 {

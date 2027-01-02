@@ -9,9 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard 2D convolution wgrad constants for testing get/set of valid conv operations.
-// These represent "any valid conv" — specific values are not significant.
-
 constexpr int64_t K_WGRAD_TENSOR_X_UID = 1200;
 constexpr std::array<int64_t, 4> K_WGRAD_TENSOR_X_DIMS = {1, 3, 32, 32};
 constexpr std::array<int64_t, 4> K_WGRAD_TENSOR_X_STRIDES = {3072, 1024, 32, 1};

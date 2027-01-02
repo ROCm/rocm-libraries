@@ -10,10 +10,6 @@
 
 using namespace hipdnn_data_sdk::utilities;
 
-// ============================================================================
-// Basic Typed Iteration Tests
-// ============================================================================
-
 TEST(TestTensorView, BasicIteration)
 {
     Tensor<float> tensor({2, 3});
@@ -25,7 +21,6 @@ TEST(TestTensorView, BasicIteration)
     int count = 0;
     for(auto it = view.begin(); it != view.end(); ++it)
     {
-        // No cast needed! Direct typed reference
         const float& value = *it;
         EXPECT_EQ(value, 1.0f);
         ++count;
@@ -42,14 +37,12 @@ TEST(TestTensorView, ModifyValues)
     ITensor* iTensor = &tensor;
     TensorView<float> view(*iTensor);
 
-    // Modify all values through typed iterator
     for(auto it = view.begin(); it != view.end(); ++it)
     {
         float& value = *it;
         value = 5.0f;
     }
 
-    // Verify modifications
     for(auto it = view.begin(); it != view.end(); ++it)
     {
         EXPECT_EQ(*it, 5.0f);
@@ -65,7 +58,6 @@ TEST(TestTensorView, RangeBasedForLoop)
     TensorView<float> view(*iTensor);
 
     int count = 0;
-    // Clean range-based for loop without casts
     for(float& value : view)
     {
         EXPECT_FLOAT_EQ(value, 3.14f);
@@ -75,16 +67,11 @@ TEST(TestTensorView, RangeBasedForLoop)
 
     EXPECT_EQ(count, 4);
 
-    // Verify modifications
     for(const float& value : view)
     {
         EXPECT_FLOAT_EQ(value, 2.71f);
     }
 }
-
-// ============================================================================
-// Const Correctness Tests
-// ============================================================================
 
 TEST(TestTensorView, ConstIteration)
 {
@@ -113,7 +100,6 @@ TEST(TestTensorView, ConstViewFromConstTensor)
     const ITensor& iTensor = tensor;
     ConstTensorView<float> view(iTensor); // NOLINT(misc-const-correctness) begin() not const
 
-    // Should be able to read through const view
     for(const float& value : view)
     {
         EXPECT_FLOAT_EQ(value, 1.5f);
@@ -137,10 +123,6 @@ TEST(TestTensorView, ConstRangeBasedForLoop)
 
     EXPECT_EQ(count, 9);
 }
-
-// ============================================================================
-// Iterator Comparison Tests
-// ============================================================================
 
 TEST(TestTensorView, EqualityComparison)
 {
@@ -175,7 +157,6 @@ TEST(TestTensorView, EndComparison)
 
     EXPECT_NE(it, end);
 
-    // Advance to end
     for(int i = 0; i < 4; ++i)
     {
         ++it;
@@ -183,10 +164,6 @@ TEST(TestTensorView, EndComparison)
 
     EXPECT_EQ(it, end);
 }
-
-// ============================================================================
-// Copy and Move Semantics Tests
-// ============================================================================
 
 TEST(TestTensorView, CopyConstructor)
 {
@@ -198,7 +175,7 @@ TEST(TestTensorView, CopyConstructor)
 
     auto it1 = view.begin();
     // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
-    auto it2 = it1; // Copy
+    auto it2 = it1;
 
     const float& val1 = *it1;
     const float& val2 = *it2;
@@ -218,7 +195,7 @@ TEST(TestTensorView, CopyAssignment)
     const auto it1 = view.begin();
     auto it2 = view.end();
 
-    it2 = it1; // Copy assignment
+    it2 = it1;
 
     EXPECT_EQ(it1, it2);
 }
@@ -232,7 +209,7 @@ TEST(TestTensorView, MoveConstructor)
     TensorView<float> view(*iTensor);
 
     auto it1 = view.begin();
-    auto it2 = std::move(it1); // Move
+    auto it2 = std::move(it1);
 
     const float& val = *it2;
     EXPECT_EQ(val, 4.0f);
@@ -245,18 +222,13 @@ TEST(TestTensorView, ViewCopy)
 
     ITensor* iTensor = &tensor;
     TensorView<float> view1(*iTensor);
-    TensorView<float> view2(view1); // Copy view
+    TensorView<float> view2(view1);
 
-    // Both views should iterate the same tensor
     auto it1 = view1.begin();
     auto it2 = view2.begin();
 
     EXPECT_EQ(*it1, *it2);
 }
-
-// ============================================================================
-// Type Safety Tests
-// ============================================================================
 
 TEST(TestTensorView, AutoTypeDeduction)
 {
@@ -266,17 +238,12 @@ TEST(TestTensorView, AutoTypeDeduction)
     ITensor* iTensor = &tensor;
     TensorView<float> view(*iTensor);
 
-    // auto should correctly deduce float&
     // NOLINTNEXTLINE(misc-const-correctness) the deduction under test is auto&, not const auto&
     for(auto& value : view)
     {
         static_assert(std::is_same_v<decltype(value), float&>, "Type should be float&");
     }
 }
-
-// ============================================================================
-// Different Data Types
-// ============================================================================
 
 TEST(TestTensorViewDouble, BasicIteration)
 {
@@ -306,37 +273,27 @@ TEST(TestTensorViewInt, BasicIteration)
     }
 }
 
-// ============================================================================
-// Strided Tensor Tests
-// ============================================================================
-
 TEST(TestTensorView, StridedTensor)
 {
     const std::vector<int64_t> dims = {2, 2};
-    const std::vector<int64_t> strides = {3, 1}; // Non-standard strides
+    const std::vector<int64_t> strides = {3, 1};
 
     Tensor<float> tensor(dims, strides);
 
     ITensor* iTensor = &tensor;
     TensorView<float> view(*iTensor);
 
-    // Set values using view
     int counter = 0;
     for(float& value : view)
     {
         value = static_cast<float>(counter++);
     }
 
-    // Verify using indices
     EXPECT_EQ(tensor.getHostValue(0, 0), 0.0f);
     EXPECT_EQ(tensor.getHostValue(0, 1), 1.0f);
     EXPECT_EQ(tensor.getHostValue(1, 0), 2.0f);
     EXPECT_EQ(tensor.getHostValue(1, 1), 3.0f);
 }
-
-// ============================================================================
-// Multi-Dimensional Tests
-// ============================================================================
 
 TEST(TestTensorView, TwoDimensionalTensor)
 {
@@ -345,7 +302,6 @@ TEST(TestTensorView, TwoDimensionalTensor)
     ITensor* iTensor = &tensor;
     TensorView<float> view(*iTensor);
 
-    // Fill with sequence
     int counter = 0;
     for(float& value : view)
     {
@@ -354,7 +310,6 @@ TEST(TestTensorView, TwoDimensionalTensor)
 
     EXPECT_EQ(counter, 12);
 
-    // Verify a few values
     EXPECT_EQ(tensor.getHostValue(0, 0), 0.0f);
     EXPECT_EQ(tensor.getHostValue(2, 3), 11.0f);
 }
@@ -366,7 +321,6 @@ TEST(TestTensorView, ThreeDimensionalTensor)
     ITensor* iTensor = &tensor;
     TensorView<float> view(*iTensor);
 
-    // Fill with index-based values
     int counter = 0;
     for(float& value : view)
     {
@@ -375,7 +329,6 @@ TEST(TestTensorView, ThreeDimensionalTensor)
 
     EXPECT_EQ(counter, 24);
 
-    // Verify first and last elements
     EXPECT_EQ(tensor.getHostValue(0, 0, 0), 0.0f);
     EXPECT_EQ(tensor.getHostValue(1, 2, 3), 23.0f);
 }
@@ -398,13 +351,9 @@ TEST(TestTensorView, FourDimensionalTensor)
     EXPECT_EQ(tensor.getHostValue(1, 1, 1, 1), 15.0f);
 }
 
-// ============================================================================
-// Edge Cases
-// ============================================================================
-
 TEST(TestTensorView, EmptyTensor)
 {
-    const std::vector<int64_t> dims = {}; // Zero dimensions
+    const std::vector<int64_t> dims = {};
     Tensor<float> tensor(dims);
 
     ITensor* iTensor = &tensor;
@@ -432,10 +381,6 @@ TEST(TestTensorView, SingleElement)
 
     EXPECT_EQ(count, 1);
 }
-
-// ============================================================================
-// Interoperability Tests
-// ============================================================================
 
 TEST(TestTensorView, FromITensorReference)
 {
@@ -470,39 +415,31 @@ TEST(TestTensorView, ViewAndDirectAccess)
     Tensor<float> tensor({2, 2});
 
     TensorView<float> view(tensor);
-    // Set values through view
     int counter = 0;
     for(float& value : view)
     {
         value = static_cast<float>(counter++);
     }
 
-    // Verify through direct tensor access
     EXPECT_EQ(tensor.getHostValue(0, 0), 0.0f);
     EXPECT_EQ(tensor.getHostValue(0, 1), 1.0f);
     EXPECT_EQ(tensor.getHostValue(1, 0), 2.0f);
     EXPECT_EQ(tensor.getHostValue(1, 1), 3.0f);
 }
 
-// ============================================================================
-// STL Algorithm Compatibility
-// ============================================================================
-
 TEST(TestTensorView, StdCount)
 {
     Tensor<int> tensor({5});
     TensorView<int> view(tensor);
 
-    // Fill with values
     int counter = 0;
     for(int& value : view)
     {
         value = (counter++ % 2 == 0) ? 1 : 2;
     }
 
-    // Count occurrences of 1
     const auto count = std::count(view.begin(), view.end(), 1);
-    EXPECT_EQ(count, 3); // Indices 0, 2, 4
+    EXPECT_EQ(count, 3);
 }
 
 TEST(TestTensorView, StdAccumulate)
@@ -510,12 +447,10 @@ TEST(TestTensorView, StdAccumulate)
     Tensor<int> tensor({5});
     TensorView<int> view(tensor);
 
-    // Fill with sequence 1, 2, 3, 4, 5
     std::iota(view.begin(), view.end(), 1);
 
-    // Sum all values
     const int sum = std::accumulate(view.begin(), view.end(), 0);
-    EXPECT_EQ(sum, 15); // 1+2+3+4+5
+    EXPECT_EQ(sum, 15);
 }
 
 TEST(TestTensorView, StdTransform)
@@ -523,13 +458,10 @@ TEST(TestTensorView, StdTransform)
     Tensor<float> tensor({4});
     TensorView<float> view(tensor);
 
-    // Fill with initial values
     std::iota(view.begin(), view.end(), 1.0f);
 
-    // Double all values
     std::transform(view.begin(), view.end(), view.begin(), [](float val) { return val * 2.0f; });
 
-    // Verify
     int idx = 0;
     for(const float& value : view)
     {
@@ -543,13 +475,10 @@ TEST(TestTensorView, StdForEach)
     Tensor<int> tensor({3, 3});
     TensorView<int> view(tensor);
 
-    // Initialize
     std::iota(view.begin(), view.end(), 1);
 
-    // Multiply each by 3
     std::for_each(view.begin(), view.end(), [](int& val) { val *= 3; });
 
-    // Verify
     int expected = 3;
     for(const int& value : view)
     {
@@ -557,10 +486,6 @@ TEST(TestTensorView, StdForEach)
         expected += 3;
     }
 }
-
-// ============================================================================
-// Prefix vs Postfix Increment
-// ============================================================================
 
 TEST(TestTensorView, PrefixIncrement)
 {
@@ -571,9 +496,8 @@ TEST(TestTensorView, PrefixIncrement)
     TensorView<int> view(tensor);
 
     auto it = view.begin();
-    auto it2 = ++it; // Prefix increment
+    auto it2 = ++it;
 
-    // Both should point to same element
     const int& val1 = *it;
     const int& val2 = *it2;
     EXPECT_EQ(&val1, &val2);
@@ -589,13 +513,11 @@ TEST(TestTensorView, PostfixIncrement)
     TensorView<int> view(tensor);
 
     auto it = view.begin();
-    auto it2 = it++; // Postfix increment
+    auto it2 = it++;
 
-    // it2 should point to old position
     const int& val2 = *it2;
     EXPECT_EQ(val2, 10);
 
-    // it should point to new position
     const int& val1 = *it;
     EXPECT_EQ(val1, 20);
 }

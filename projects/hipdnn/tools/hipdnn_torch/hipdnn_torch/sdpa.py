@@ -138,12 +138,12 @@ def _output_layout(q_shape, q_stride, dv):
     shape = (*q_shape[:-1], dv)
     rank = len(shape)
     order = sorted(range(rank), key=lambda i: (-q_stride[i], i))
-    span = 1  # elements covered by the dims inner to the current one
+    span = 1
     for i in reversed(order):
         if q_shape[i] == 1:
             continue
         if q_stride[i] < span:
-            order = list(range(rank))  # overlapping: no order to follow
+            order = list(range(rank))
             break
         span = q_stride[i] * q_shape[i]
     alloc_dims = [shape[i] for i in order]
@@ -1274,7 +1274,7 @@ class SdpaOverride(OpOverride):
         if bias_spec is not None:
             self._declare_bias(g, attrs, bias_spec)
 
-        o_t = g.sdpa(q_t, k_t, v_t, attrs)[0]  # [o, stats]; stats is None
+        o_t = g.sdpa(q_t, k_t, v_t, attrs)[0]
         o_t.set_dim(list(o_dims))
         o_t.set_stride(list(o_str))
         o_t.set_data_type(st.dtype_map[o_dtype])
@@ -1438,7 +1438,6 @@ class SdpaOverride(OpOverride):
         operands = (query, key, value, attn_mask)
         cast_flags = tuple(_needs_autocast_cast(torch, t, target) for t in operands)
 
-        # Census dims are best-effort; guard the shape reads for exotic call sites.
         try:
             sq = int(query.shape[-2])
             skv = int(key.shape[-2])
@@ -1576,14 +1575,8 @@ class SdpaOverride(OpOverride):
         torch = self.state.torch
         eff_scale = _eff_scale(scale, query.shape[-1])
         try:
-            # attn_mask -> additive bias. A bool mask (True=keep) is materialized to
-            # a 0/-inf additive tensor; a float mask is used as-is. We own the
-            # materialized tensor, so its strides are known.
             bias, bias_spec, extras = self._materialize_bias(torch, query, attn_mask)
 
-            # Output takes Q's dimension order with V's head dim (Dv). We own it,
-            # so its strides are known. See the module docstring for why this does
-            # not copy any one native backend's layout.
             dv = int(value.shape[-1])
             alloc_dims, inverse = _output_layout(
                 tuple(query.shape), tuple(query.stride()), dv

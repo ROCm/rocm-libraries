@@ -30,10 +30,6 @@ void PointwiseOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<PointwiseOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void PointwiseOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                 hipdnnBackendAttributeType_t attributeType,
                                                 int64_t elementCount,
@@ -159,10 +155,6 @@ void PointwiseOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t att
                               "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void PointwiseOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                 hipdnnBackendAttributeType_t attributeType,
@@ -308,10 +300,6 @@ void PointwiseOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t att
                               "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     PointwiseOperationDescriptor::getTensorDescriptors() const

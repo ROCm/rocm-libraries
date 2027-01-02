@@ -81,7 +81,6 @@ TEST_F(IntegrationTensorDescriptorApi, SetAndGetAllAttributes)
 
     ASSERT_EQ(hipdnnBackendFinalize(desc), HIPDNN_STATUS_SUCCESS);
 
-    // Read back and verify all attributes
     int64_t elementCount = 0;
 
     int64_t gotUid = 0;
@@ -660,10 +659,6 @@ TEST_F(IntegrationTensorDescriptorApi, FinalizeWithoutRequiredAttributesFails)
 
     hipdnnBackendDestroyDescriptor(desc);
 }
-
-// =============================================================================
-// RFC-0016 Runtime Pass-By-Value attributes
-// =============================================================================
 
 // Contract: HIPDNN_ATTR_TENSOR_IS_RUNTIME_PASS_BY_VALUE (1308) is a settable +
 // gettable bool that round-trips through finalize.

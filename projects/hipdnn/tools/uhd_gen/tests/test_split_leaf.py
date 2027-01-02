@@ -152,9 +152,6 @@ def test_an_unknown_encoding_choice_is_refused(keyword):
         build_gbdt_model(_dump(_leaf(1.0)), "sha256:x", **keyword)
 
 
-# ---- The offline verifier refuses what TreeDataAdapter refuses ---------------------
-
-
 def _two_splits() -> GbdtModelT:
     dump = _dump(_split(0, 0.5, _split(1, 1.5, _leaf(1.0), _leaf(2.0)), _leaf(3.0)))
     return _model(build_gbdt_model(dump, "sha256:x"))
@@ -335,8 +332,6 @@ def test_repeated_split_leaf_trees_cannot_claim_more_nodes_than_the_buffer_holds
         _check_trees([model.trees[0]] * 100, table, 2, "model", 0, 64)
 
 
-# ---- The verifier port refuses the typed arrays the runtime's verifier refuses ------
-#
 # Edits of a real converter output (60 trees: UInt16Array threshold ids, Float32Array
 # leaves): a union member, or its `values`, copied to the end of the buffer and pointed at.
 

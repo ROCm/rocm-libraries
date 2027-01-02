@@ -13,7 +13,6 @@
 namespace hipdnn_frontend::compatibility::cudnn_frontend::detail
 {
 
-// Maps a hipDNN backend status to the closest cuDNN status.
 inline cudnnStatus_t toCudnnStatus(hipdnnStatus_t status)
 {
     switch(status)
@@ -62,7 +61,6 @@ constexpr cudnnStatus_t toCudnnStatus(hipdnn_frontend::ErrorCode code) noexcept
     }
 }
 
-// Maps a cuDNN status to the closest hipDNN backend status.
 inline hipdnnStatus_t toHipdnnStatus(cudnnStatus_t status)
 {
     switch(status)

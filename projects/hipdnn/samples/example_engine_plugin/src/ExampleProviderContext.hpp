@@ -12,7 +12,6 @@
 // base classes and needs no operation-specific changes. The dual inheritance
 // (HipdnnEnginePluginExecutionContext + ExecutionContextBase) is required by the SDK.
 
-// Forward declaration
 struct ExampleProviderHandle;
 
 /// Execution context for the plugin.

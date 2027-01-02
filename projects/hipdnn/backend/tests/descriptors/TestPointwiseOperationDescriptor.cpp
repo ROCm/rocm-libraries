@@ -115,10 +115,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestPointwiseOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -180,17 +176,12 @@ TEST_F(TestPointwiseOperationDescriptor, FinalizeFailsWithoutPointwiseMode)
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestPointwiseOperationDescriptor, SetTensorDescriptorIn0)
 {
     const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_in0Desc));
 
-    // Verify UID extracted via getData()
     ASSERT_EQ(desc->getData().in_0_tensor_uid, K_PW_TENSOR_IN0_UID);
     ASSERT_NE(desc->getIn0Desc(), nullptr);
 }
@@ -288,10 +279,6 @@ TEST_F(TestPointwiseOperationDescriptor, SetTensorFailsNullPointer)
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// SetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestPointwiseOperationDescriptor, SetPointwiseMode)
 {
     const auto desc = getDescriptor();
@@ -334,10 +321,6 @@ TEST_F(TestPointwiseOperationDescriptor, SetComputeDataTypeWrongElementCount)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestPointwiseOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
@@ -359,10 +342,6 @@ TEST_F(TestPointwiseOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestPointwiseOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -381,16 +360,11 @@ TEST_F(TestPointwiseOperationDescriptor, GetAttributeTensorDescriptor)
     ASSERT_NE(retrievedIn0, nullptr);
 }
 
-// =============================================================================
-// GetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestPointwiseOperationDescriptor, GetAttributePointwiseParams)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // operation
     hipdnnPointwiseMode_t operation = HIPDNN_POINTWISE_ABS;
     int64_t operationCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -415,10 +389,6 @@ TEST_F(TestPointwiseOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestPointwiseOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -457,10 +427,6 @@ TEST_F(TestPointwiseOperationDescriptor, GetAttributeUnsupported)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests (Parameterized)
-// =============================================================================
 
 struct QueryReturnsOneParam
 {
@@ -555,31 +521,21 @@ TEST_F(TestPointwiseOperationDescriptor, GetAttributePointwiseModeQueryFailsNull
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestPointwiseOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Verify the tensor descriptors are preserved
     ASSERT_NE(desc->getIn0Desc(), nullptr);
     ASSERT_NE(desc->getOut0Desc(), nullptr);
     ASSERT_NE(desc->getIn1Desc(), nullptr);
     ASSERT_NE(desc->getIn2Desc(), nullptr);
 
-    // Verify UIDs match
     ASSERT_EQ(desc->getIn0Desc()->getData().uid, K_PW_TENSOR_IN0_UID);
     ASSERT_EQ(desc->getOut0Desc()->getData().uid, K_PW_TENSOR_OUT0_UID);
     ASSERT_EQ(desc->getIn1Desc()->getData().uid, K_PW_TENSOR_IN1_UID);
     ASSERT_EQ(desc->getIn2Desc()->getData().uid, K_PW_TENSOR_IN2_UID);
 }
-
-// =============================================================================
-// ToString Test
-// =============================================================================
 
 TEST_F(TestPointwiseOperationDescriptor, ToStringContainsExpectedInfo)
 {
@@ -596,13 +552,8 @@ TEST_F(TestPointwiseOperationDescriptor, ToStringContainsExpectedInfo)
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
 
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
-
 TEST_F(TestPointwiseOperationDescriptor, GetTensorDescriptorsReturnsBinaryOpTensors)
 {
-    // Set up a binary op (IN_0, IN_1, OUT_0 only)
     const auto desc = getDescriptor();
     desc->setAttribute(
         HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_in0Desc);
@@ -667,7 +618,6 @@ TEST_F(TestPointwiseOperationDescriptor, GetTensorDescriptorsOrderIsIn0Out0In1In
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 4);
-    // Verify ordering: [IN_0, OUT_0, IN_1, IN_2]
     EXPECT_EQ(tensors[0], desc->getIn0Desc());
     EXPECT_EQ(tensors[1], desc->getOut0Desc());
     EXPECT_EQ(tensors[2], desc->getIn1Desc());
@@ -681,7 +631,6 @@ TEST_F(TestPointwiseOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
     const auto graphOp = _wrapper->tryAsGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the returned interface is the same underlying object
     auto tensors = graphOp->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 4);
     ASSERT_EQ(tensors[0]->getData().uid, K_PW_TENSOR_IN0_UID);
@@ -689,14 +638,9 @@ TEST_F(TestPointwiseOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
 
 TEST_F(TestPointwiseOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
 {
-    // TensorDescriptor does not implement IGraphOperation
     const auto graphOp = _in0Desc->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }
-
-// =============================================================================
-// Scalar Attribute Set/Get Tests (Parameterized)
-// =============================================================================
 
 struct OptionalFloatParam
 {
@@ -790,10 +734,6 @@ INSTANTIATE_TEST_SUITE_P(
         return std::string(info.param.name);
     });
 
-// =============================================================================
-// Optional Float Null elementCount Safety Tests (Issue 1)
-// =============================================================================
-
 TEST_F(TestPointwiseOperationDescriptor, GetOptionalFloatUnsetWithNullElementCount)
 {
     makeUnaryFinalized();
@@ -824,10 +764,6 @@ TEST_F(TestPointwiseOperationDescriptor, GetOptionalFloatSetWithNullElementCount
         HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP, HIPDNN_TYPE_FLOAT, 1, nullptr, &retrieved));
     ASSERT_FLOAT_EQ(retrieved, 0.5f);
 }
-
-// =============================================================================
-// Attribute Type Validation Tests (Issue 2)
-// =============================================================================
 
 TEST_F(TestPointwiseOperationDescriptor, SetOptionalFloatRejectsWrongAttributeType)
 {
@@ -868,10 +804,6 @@ TEST_F(TestPointwiseOperationDescriptor, SetOptionalFloatRejectsNullPointer)
         desc->setAttribute(HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP, HIPDNN_TYPE_FLOAT, 1, nullptr),
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
-
-// =============================================================================
-// Null Optional Tensor Descriptor Tests (Issue 3)
-// =============================================================================
 
 TEST_F(TestPointwiseOperationDescriptor, GetAttributeIn1ReturnsZeroCountForUnaryOp)
 {

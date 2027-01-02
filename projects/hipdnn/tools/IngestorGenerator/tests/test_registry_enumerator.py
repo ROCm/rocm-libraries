@@ -1873,11 +1873,6 @@ def test_a_mined_dense_shape_row_without_use_attn_bias_is_covered(registry):
     assert "  covered: 2 shapes, 2 cells" in lines
 
 
-# ---------------------------------------------------------------------------
-# enumerate.also: one pack drawn from more than one registry candidate
-# ---------------------------------------------------------------------------
-
-
 def _also(**overrides) -> dict:
     """A second section over the probe family's `persist`/`a` candidate, on a cell
     the primary section does not list."""
@@ -1947,12 +1942,6 @@ def test_an_also_section_may_not_repeat_a_kernel_name(probe):
 def test_an_also_section_must_cross_the_same_cell_fields(probe):
     manifest = _with_also(probe, cells=[{"fields": ["hdim"], "values": [[128]]}])
     assert _run_probe(probe, manifest) == 2
-
-
-# ---------------------------------------------------------------------------
-# enumerate.also spec_overrides: twins of the primary's kernels with one spec field
-# the registry never selects (e.g. an LSE output) set on
-# ---------------------------------------------------------------------------
 
 
 def _twin_section(**overrides) -> dict:

@@ -1,22 +1,6 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// GPU-only test for the autotune config WRITER's unsupported-op behavior.
-//
-// An op that is unsupported for config round-trip yields an empty match key. CUSTOM_OP is
-// canonical here: it is constructible and autotunable by the fake plugin, but the config
-// writer intentionally has no primary-node branch for plugin-defined custom matching semantics.
-//
-// When the writer encounters an empty match key on the config-file write path it must NOT
-// persist an entry for that op (a tensor-less or under-specified entry can never be matched
-// safely by the reader and would falsely imply the op round-trips). This test runs the real
-// autotune write path for a CUSTOM_OP graph with config-file write enabled and asserts that no
-// override entry is written: the file is either absent or has an empty/absent engine_overrides
-// array. A warning is also emitted via the frontend logger (not asserted here — the file
-// omission is the observable contract this test pins).
-//
-// Frontend API only; GPU-gated via the fixture's SKIP_IF_NO_DEVICES().
-
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
@@ -101,8 +85,6 @@ void buildUnsupportedGraphAndBundle(
     bundle.emplace(*graph);
 }
 
-// Autotuning an unsupported op (CUSTOM_OP, empty match key) with config write
-// enabled must NOT write an override entry for it.
 TEST_F(IntegrationAutotuneConfigRoundTripUnsupportedOp, UnsupportedOpWritesNoConfigEntry)
 {
     std::shared_ptr<Graph> graph;
@@ -135,8 +117,6 @@ TEST_F(IntegrationAutotuneConfigRoundTripUnsupportedOp, UnsupportedOpWritesNoCon
     // WRITE decision, not an autotune failure.
     assertAnySucceeded(results, "Autotune produced no successful result for the unsupported op");
 
-    // The writer must have omitted the entry. The file is either not created at
-    // all (nothing to write) or, if created, has no override entries.
     if(std::filesystem::exists(_configFile))
     {
         std::ifstream in(_configFile);

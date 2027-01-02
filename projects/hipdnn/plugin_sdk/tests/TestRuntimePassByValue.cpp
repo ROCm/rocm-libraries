@@ -16,9 +16,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 namespace
 {
 
-// Builds a scalar TensorAttributes flatbuffer and returns the owning builder plus the
-// finalized root pointer. Mirrors the compile-time-constant / runtime-with-default /
-// pure-runtime-user-supplied states.
 flatbuffers::FlatBufferBuilder buildScalarTensorAttributes(int64_t uid,
                                                            DataType dataType,
                                                            bool isRuntimePassByValue,
@@ -50,9 +47,6 @@ flatbuffers::FlatBufferBuilder buildScalarTensorAttributes(int64_t uid,
     return builder;
 }
 
-// Builds a scalar TensorAttributes flatbuffer with a fully-formed union value of
-// the given type, for exercising makeScalarOperand's per-dtype baked switch beyond
-// the FLOAT-only coverage buildScalarTensorAttributes provides.
 template <typename StructT>
 flatbuffers::FlatBufferBuilder buildScalarTensorAttributesWithValue(int64_t uid,
                                                                     DataType dataType,
@@ -79,8 +73,6 @@ flatbuffers::FlatBufferBuilder buildScalarTensorAttributesWithValue(int64_t uid,
     return builder;
 }
 
-// Builds a scalar TensorAttributes flatbuffer with UNSET data type or no union
-// value at all, for exercising makeScalarOperand's error paths.
 flatbuffers::FlatBufferBuilder buildScalarTensorAttributesNoValue(int64_t uid, DataType dataType)
 {
     flatbuffers::FlatBufferBuilder builder;
@@ -100,8 +92,6 @@ flatbuffers::FlatBufferBuilder buildScalarTensorAttributesNoValue(int64_t uid, D
     return builder;
 }
 
-// Asserts that invoking fn throws HipdnnPluginException carrying the expected
-// status code -- not merely that some HipdnnPluginException was thrown.
 template <typename Fn>
 void expectPluginThrowWithStatus(Fn&& fn, hipdnnPluginStatus_t expectedStatus)
 {
@@ -117,8 +107,6 @@ void expectPluginThrowWithStatus(Fn&& fn, hipdnnPluginStatus_t expectedStatus)
 }
 
 } // namespace
-
-// --- makeScalarOperand ---
 
 TEST(TestRuntimePassByValue, MakeScalarOperandCompileTimeConstantBakesValue)
 {
@@ -255,8 +243,6 @@ TEST(TestRuntimePassByValue, MakeScalarOperandThrowsOnUnsetDataType)
 
 TEST(TestRuntimePassByValue, MakeScalarOperandThrowsOnUnsupportedDataType)
 {
-    // A dtype with no case in the baked switch (e.g. FP8) must hit the default throw,
-    // regardless of union-value presence.
     const auto builder = buildScalarTensorAttributesNoValue(28, DataType::FP8_E4M3);
     auto* attr = flatbuffers::GetRoot<TensorAttributes>(builder.GetBufferPointer());
 
@@ -272,13 +258,10 @@ TEST(TestRuntimePassByValue, MakeScalarOperandThrowsWhenUidNotInTensorMap)
                                 HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
 
-// --- resolveScalarOperand ---
-
 TEST(TestRuntimePassByValue, ResolveScalarOperandReturnsBakedDefaultIgnoringDeviceBuffers)
 {
     const ScalarOperand op{1, DataType::FLOAT, false, 1e-5};
 
-    // Even if a (wrong) device buffer exists for this uid, the baked value must win.
     float wrongHostValue = 999.0f;
     std::vector<hipdnnPluginDeviceBuffer_t> buffers = {{1, &wrongHostValue}};
 
@@ -322,7 +305,7 @@ TEST(TestRuntimePassByValue, ResolveScalarOperandReadsHostInt32ForPureRuntimeUse
 TEST(TestRuntimePassByValue, ResolveScalarOperandThrowsIfPureRuntimeUserSuppliedBufferMissing)
 {
     const ScalarOperand op{10, DataType::FLOAT, true, 0.0};
-    std::vector<hipdnnPluginDeviceBuffer_t> buffers; // empty: uid 10 absent
+    std::vector<hipdnnPluginDeviceBuffer_t> buffers;
 
     expectPluginThrowWithStatus(
         [&] { resolveScalarOperand(op, buffers.data(), static_cast<uint32_t>(buffers.size())); },
@@ -416,7 +399,6 @@ TEST(TestRuntimePassByValue, ResolveScalarOperandReadsHostBooleanForPureRuntimeU
 
 TEST(TestRuntimePassByValue, ResolveScalarOperandThrowsOnUnsupportedDataType)
 {
-    // A dtype with no case in the resolve switch (e.g. FP8) must hit the default throw.
     const ScalarOperand op{16, DataType::FP8_E4M3, true, 0.0};
 
     uint8_t hostValue = 0;
@@ -426,8 +408,6 @@ TEST(TestRuntimePassByValue, ResolveScalarOperandThrowsOnUnsupportedDataType)
         [&] { resolveScalarOperand(op, buffers.data(), static_cast<uint32_t>(buffers.size())); },
         HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
-
-// --- toDouble ---
 
 TEST(TestRuntimePassByValue, ToDoubleWidensEachArm)
 {

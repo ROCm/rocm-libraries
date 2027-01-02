@@ -284,8 +284,6 @@ TEST(TestIncompatibleBackendWrapper, GetLastErrorStringIsNeverEmpty)
 TEST(TestIncompatibleBackendWrapper, LoggingCallbackExt)
 {
     IncompatibleBackendWrapper backendWrapper;
-    // loggingCallbackExt is a void function that does nothing
-    // Just verify it doesn't crash
     backendWrapper.loggingCallbackExt(hipdnnSeverity_t::HIPDNN_SEV_INFO, "test message");
 }
 

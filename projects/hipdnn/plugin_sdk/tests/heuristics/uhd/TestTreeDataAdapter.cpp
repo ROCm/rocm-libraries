@@ -81,8 +81,6 @@ protected:
     static constexpr const char* TEST_HASH = "sha256:test_features_hash_12345";
 };
 
-// ========== Loading Tests ==========
-
 TEST_F(TestTreeDataAdapter, LoadFromBufferReturnsCorrectFeatureCount)
 {
     auto buffer = GbdtModelBuilder()
@@ -126,8 +124,6 @@ TEST_F(TestTreeDataAdapter, LoadFromBufferStoresFeaturesHash)
     ASSERT_NE(adapter, nullptr);
     EXPECT_EQ(adapter->getFeaturesHash(), TEST_HASH);
 }
-
-// ========== Contract Enforcement Tests (RFC §7.3) ==========
 
 TEST_F(TestTreeDataAdapter, LoadFailsOnHashMismatch)
 {
@@ -183,7 +179,6 @@ TEST_F(TestTreeDataAdapter, LoadSucceedsWithEmptyExpectedHash)
                       .addTree(makeLeafTree(1.0))
                       .build();
 
-    // Empty expected hash means skip validation
     const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
 
     ASSERT_NE(adapter, nullptr);
@@ -217,7 +212,7 @@ TEST_F(TestTreeDataAdapter, LoadFailsOnNullBuffer)
 
 TEST_F(TestTreeDataAdapter, LoadFailsOnTooSmallBuffer)
 {
-    std::vector<uint8_t> tooSmall = {0x00, 0x00, 0x00, 0x04}; // Just a size prefix
+    std::vector<uint8_t> tooSmall = {0x00, 0x00, 0x00, 0x04};
 
     const auto adapter
         = TreeDataAdapter::loadFromBuffer(tooSmall.data(), tooSmall.size(), TEST_HASH);
@@ -375,8 +370,6 @@ TEST_F(TestTreeDataAdapter, AnArtifactFileThatCannotBeLoadedReportsWhy)
         << recorder.getRecordedLogsAsString();
 }
 
-// ========== Single Tree Scoring Tests ==========
-
 TEST_F(TestTreeDataAdapter, ScoreLeafOnlyTree)
 {
     const double leafValue = 2.5;
@@ -399,7 +392,6 @@ TEST_F(TestTreeDataAdapter, ScoreLeafOnlyTree)
 
 TEST_F(TestTreeDataAdapter, ScoreBinarySplitGoesLeft)
 {
-    // Tree: if feature[0] <= 5.0 then 10.0 else 20.0
     auto buffer = GbdtModelBuilder()
                       .setNumFeatures(1)
                       .setFeaturesHash(TEST_HASH)
@@ -417,7 +409,6 @@ TEST_F(TestTreeDataAdapter, ScoreBinarySplitGoesLeft)
 
 TEST_F(TestTreeDataAdapter, ScoreBinarySplitGoesRight)
 {
-    // Tree: if feature[0] <= 5.0 then 10.0 else 20.0
     auto buffer = GbdtModelBuilder()
                       .setNumFeatures(1)
                       .setFeaturesHash(TEST_HASH)
@@ -453,7 +444,6 @@ TEST_F(TestTreeDataAdapter, ScoreBinarySplitAtThreshold)
 
 TEST_F(TestTreeDataAdapter, ScoreDeepTreePath1)
 {
-    // Deep tree: feature[0] <= 5.0 -> leaf(1.0)
     auto buffer = GbdtModelBuilder()
                       .setNumFeatures(2)
                       .setFeaturesHash(TEST_HASH)
@@ -471,7 +461,6 @@ TEST_F(TestTreeDataAdapter, ScoreDeepTreePath1)
 
 TEST_F(TestTreeDataAdapter, ScoreDeepTreePath2)
 {
-    // Deep tree: feature[0] > 5.0 && feature[1] <= 10.0 -> leaf(2.0)
     auto buffer = GbdtModelBuilder()
                       .setNumFeatures(2)
                       .setFeaturesHash(TEST_HASH)
@@ -489,7 +478,6 @@ TEST_F(TestTreeDataAdapter, ScoreDeepTreePath2)
 
 TEST_F(TestTreeDataAdapter, ScoreDeepTreePath3)
 {
-    // Deep tree: feature[0] > 5.0 && feature[1] > 10.0 -> leaf(3.0)
     auto buffer = GbdtModelBuilder()
                       .setNumFeatures(2)
                       .setFeaturesHash(TEST_HASH)
@@ -504,8 +492,6 @@ TEST_F(TestTreeDataAdapter, ScoreDeepTreePath3)
 
     EXPECT_DOUBLE_EQ(score, 3.0);
 }
-
-// ========== Multi-Tree Ensemble Tests ==========
 
 TEST_F(TestTreeDataAdapter, ScoreMultipleTreesSumsLeaves)
 {
@@ -555,7 +541,7 @@ TEST_F(TestTreeDataAdapter, LearningRateIsMetadataOnly)
                       .setNumFeatures(1)
                       .setFeaturesHash(TEST_HASH)
                       .setBaseScore(0.0)
-                      .setLearningRate(0.1) // Metadata only
+                      .setLearningRate(0.1)
                       .addTree(makeLeafTree(10.0))
                       .addTree(makeLeafTree(20.0))
                       .build();
@@ -575,7 +561,7 @@ TEST_F(TestTreeDataAdapter, ScoreWithBaseScoreAndLearningRate)
                       .setNumFeatures(1)
                       .setFeaturesHash(TEST_HASH)
                       .setBaseScore(50.0)
-                      .setLearningRate(0.5) // Metadata only
+                      .setLearningRate(0.5)
                       .addTree(makeLeafTree(10.0))
                       .addTree(makeLeafTree(20.0))
                       .build();
@@ -588,8 +574,6 @@ TEST_F(TestTreeDataAdapter, ScoreWithBaseScoreAndLearningRate)
 
     EXPECT_DOUBLE_EQ(score, 80.0);
 }
-
-// ========== Missing Value Handling Tests ==========
 
 TEST_F(TestTreeDataAdapter, ScoreWithNaNUsesDefaultLeft)
 {
@@ -626,8 +610,6 @@ TEST_F(TestTreeDataAdapter, ScoreWithInfinity)
     const std::vector<double> featuresNeg = {-std::numeric_limits<double>::infinity()};
     EXPECT_DOUBLE_EQ(adapter->score(featuresNeg), 10.0);
 }
-
-// ========== Edge Cases ==========
 
 TEST_F(TestTreeDataAdapter, ScoreWithNoTrees)
 {
@@ -690,8 +672,6 @@ TEST_F(TestTreeDataAdapter, BatchScoring)
     EXPECT_DOUBLE_EQ(scores[3], 10.0);
 }
 
-// ========== Integration with the feature extractor ==========
-
 TEST_F(TestTreeDataAdapter, WorksWithFeatureExtractor)
 {
     // tile_m (feature 0) > 128 ? (priority (feature 1) <= 5 ? 3.0 : 2.0) : 1.0
@@ -716,8 +696,6 @@ TEST_F(TestTreeDataAdapter, WorksWithFeatureExtractor)
     EXPECT_DOUBLE_EQ(adapter->score({256.0, 10.0}), 2.0);
     EXPECT_DOUBLE_EQ(adapter->score({64.0, 1.0}), 1.0);
 }
-
-// ========== RFC 0019 §9.2: Training arches ==========
 
 TEST_F(TestTreeDataAdapter, IsTrainedForArchReturnsTrueWhenNoArches)
 {
@@ -766,7 +744,6 @@ TEST_F(TestTreeDataAdapter, IsTrainedForArchReturnsFalseWhenArchNotInList)
     EXPECT_FALSE(adapter->isTrainedForArch("gfx9420:sramecc+:xnack-"));
 }
 
-// ========== Realistic Multi-Tree Ensemble Test ==========
 // Features: 0=M, 1=N, 2=K, 3=tile_m, 4=cu_count; leaves are log1p(TFLOPS).
 
 /// M <= 512 ? 0.3 : (tile_m <= 128 ? 0.5 : (cu_count <= 60 ? 0.7 : 0.9))
@@ -830,14 +807,12 @@ TEST_F(TestTreeDataAdapter, RealisticGbdtEnsembleScoring)
     EXPECT_EQ(adapter->treeCount(), 3u);
     EXPECT_TRUE(adapter->isTrainedForArch("gfx942"));
 
-    // Small problem: leftmost leaf of every tree.
     {
         const std::vector<double> features = {256.0, 512.0, 128.0, 32.0, 40.0};
         const double score = adapter->score(features);
         EXPECT_DOUBLE_EQ(score, 3.5 + 0.3 + 0.1 + (-0.05));
     }
 
-    // Large problem: rightmost leaf of every tree.
     {
         const std::vector<double> features = {1024.0, 2048.0, 512.0, 256.0, 120.0};
         const double score = adapter->score(features);
@@ -869,10 +844,10 @@ TEST_F(TestTreeDataAdapter, RealisticBatchScoringMatchesSingle)
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<std::vector<double>> batch = {
-        {256.0, 512.0, 128.0, 32.0, 40.0}, // Small
-        {1024.0, 2048.0, 512.0, 256.0, 120.0}, // Large
-        {800.0, 512.0, 512.0, 64.0, 80.0}, // Medium
-        {512.0, 1024.0, 256.0, 128.0, 60.0}, // Edge case at thresholds
+        {256.0, 512.0, 128.0, 32.0, 40.0},
+        {1024.0, 2048.0, 512.0, 256.0, 120.0},
+        {800.0, 512.0, 512.0, 64.0, 80.0},
+        {512.0, 1024.0, 256.0, 128.0, 60.0},
     };
 
     const auto batchScores = hipdnn_test_sdk::utilities::scoreRows(*adapter, batch).raw;
@@ -929,8 +904,6 @@ TEST_F(TestTreeDataAdapter, RealisticRankingOrdersCorrectly)
     EXPECT_EQ(scored[2].second, "small_tile_low_cu");
 }
 
-// ========== Ownership Transfer Safety Tests ==========
-
 TEST_F(TestTreeDataAdapter, OwnershipTransferPreservesModel)
 {
     auto buffer = GbdtModelBuilder()
@@ -948,11 +921,9 @@ TEST_F(TestTreeDataAdapter, OwnershipTransferPreservesModel)
 
     const std::vector<double> features = {3.0};
     const double score = adapter->score(features);
-    EXPECT_DOUBLE_EQ(score, 11.0); // base_score(10.0) + leaf(1.0)
+    EXPECT_DOUBLE_EQ(score, 11.0);
 }
 
-// ========== Load-time structural validation (RFC 0019 §16) ==========
-//
 // FlatBuffers validates the buffer layout, not the tree topology. No malformed
 // branch may survive loading into the unchecked prepared-node traversal.
 
@@ -1002,7 +973,6 @@ TEST_F(TestTreeDataAdapter, DeepButAcyclicTreeStillEvaluates)
         chain.leafValues.push_back(0.0);
         chain.defaultLeft.push_back(1);
     }
-    // Terminal leaf.
     chain.featureIndices.push_back(0);
     chain.thresholds.push_back(0.0);
     chain.leftChildren.push_back(-1);
@@ -1016,8 +986,6 @@ TEST_F(TestTreeDataAdapter, DeepButAcyclicTreeStillEvaluates)
 
     EXPECT_DOUBLE_EQ(adapter->score({0.0}), 7.0);
 }
-
-// ========== Model Hash Field Tests ==========
 
 TEST_F(TestTreeDataAdapter, ModelHashFieldAccepted)
 {
@@ -1209,8 +1177,6 @@ TEST_F(TestTreeDataAdapter, RepeatedTreeOffsetsCannotClaimMoreNodesThanTheBuffer
     ASSERT_GT(3 * REPEATS, inflated.size() / sizeof(int32_t));
     EXPECT_EQ(TreeDataAdapter::loadFromBuffer(inflated.data(), inflated.size(), ""), nullptr);
 }
-
-// ---- Grouped models: solver first, then kernel, inside one artifact -------------------
 
 namespace
 {

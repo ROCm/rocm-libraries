@@ -34,8 +34,6 @@ const char* POLICY_NAME = "TestNoOptionalHeuristicPolicy";
 // NOLINTBEGIN(readability-identifier-naming)
 extern "C" {
 
-// ========== Module Metadata (Required Only) ==========
-
 hipdnnPluginStatus_t hipdnnPluginGetApiVersion(const char** version)
 {
     if(version == nullptr)
@@ -133,8 +131,6 @@ hipdnnPluginStatus_t hipdnnPluginSetLoggingCallback(hipdnnCallback_t callback)
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-// hipdnnPluginSetLogLevel - OPTIONAL, NOT IMPLEMENTED
-
 void hipdnnPluginGetLastErrorString(const char** error_str)
 {
     if(error_str != nullptr)
@@ -142,8 +138,6 @@ void hipdnnPluginGetLastErrorString(const char** error_str)
         *error_str = hipdnn_plugin_sdk::PluginLastErrorManager::getLastError();
     }
 }
-
-// ========== Handle Lifecycle ==========
 
 hipdnnPluginStatus_t hipdnnHeuristicHandleCreate(hipdnnHeuristicHandle_t* out_handle)
 {
@@ -188,8 +182,6 @@ hipdnnPluginStatus_t
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-// ========== Policy Descriptor Lifecycle ==========
-
 hipdnnPluginStatus_t
     hipdnnHeuristicPolicyDescriptorCreate(hipdnnHeuristicHandle_t handle,
                                           int64_t policy_id,
@@ -230,8 +222,6 @@ hipdnnPluginStatus_t
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-// ========== Policy Inputs ==========
-
 hipdnnPluginStatus_t hipdnnHeuristicPolicySetEngineIds(hipdnnHeuristicPolicyDescriptor_t descriptor,
                                                        const int64_t* engine_ids,
                                                        size_t engine_id_count)
@@ -270,8 +260,6 @@ hipdnnPluginStatus_t
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-// ========== Selection Execution ==========
-
 hipdnnPluginStatus_t hipdnnHeuristicPolicyFinalize(hipdnnHeuristicPolicyDescriptor_t descriptor,
                                                    int32_t* applied)
 {
@@ -287,7 +275,7 @@ hipdnnPluginStatus_t hipdnnHeuristicPolicyFinalize(hipdnnHeuristicPolicyDescript
                                                                 "applied pointer is null");
         return HIPDNN_PLUGIN_STATUS_INVALID_VALUE;
     }
-    *applied = 0; // Policy declined to apply
+    *applied = 0;
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 

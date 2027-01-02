@@ -25,10 +25,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using hipdnn_tests::toVec;
 using namespace hipdnn_tests::constants;
 
-// =============================================================================
-// PointwiseOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestPointwiseOperationFromNode : public ::testing::Test
 {
 protected:
@@ -100,12 +96,9 @@ TEST_F(TestPointwiseOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -114,7 +107,6 @@ TEST_F(TestPointwiseOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<PointwiseOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().in_0_tensor_uid, K_PW_TENSOR_IN0_UID);
     EXPECT_EQ(desc->getData().out_0_tensor_uid, K_PW_TENSOR_OUT0_UID);
     EXPECT_EQ(desc->getData().in_1_tensor_uid, K_PW_TENSOR_IN1_UID);
@@ -229,21 +221,18 @@ TEST_F(TestPointwiseOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = PointwiseOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_POINTWISE_MATH_PREC, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify operation
     hipdnnPointwiseMode_t operation = {};
     int64_t operationCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_POINTWISE_MODE, HIPDNN_TYPE_POINTWISE_MODE, 1, &operationCount, &operation);
     ASSERT_EQ(operation, HIPDNN_POINTWISE_ADD);
 
-    // Verify in_0 tensor
     hipdnn_backend::ScopedDescriptor in0Scoped;
     int64_t in0Count = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT,
@@ -259,7 +248,6 @@ TEST_F(TestPointwiseOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &in0UidCount, &in0Uid);
     EXPECT_EQ(in0Uid, K_PW_TENSOR_IN0_UID);
 
-    // Verify out_0 tensor
     hipdnn_backend::ScopedDescriptor out0Scoped;
     int64_t out0Count = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_POINTWISE_OUT_0_EXT,
@@ -275,7 +263,6 @@ TEST_F(TestPointwiseOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &out0UidCount, &out0Uid);
     EXPECT_EQ(out0Uid, K_PW_TENSOR_OUT0_UID);
 
-    // Verify in_1 tensor (optional, set in standard fixture)
     hipdnn_backend::ScopedDescriptor in1Scoped;
     int64_t in1Count = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_POINTWISE_IN_1_EXT,
@@ -291,7 +278,6 @@ TEST_F(TestPointwiseOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &in1UidCount, &in1Uid);
     EXPECT_EQ(in1Uid, K_PW_TENSOR_IN1_UID);
 
-    // Verify in_2 tensor (optional, set in standard fixture)
     hipdnn_backend::ScopedDescriptor in2Scoped;
     int64_t in2Count = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_POINTWISE_IN_2_EXT,
@@ -307,7 +293,6 @@ TEST_F(TestPointwiseOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &in2UidCount, &in2Uid);
     EXPECT_EQ(in2Uid, K_PW_TENSOR_IN2_UID);
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(
@@ -411,7 +396,6 @@ TEST_F(TestPointwiseOperationFromNode, FromNodePreservesReluScalars)
     const auto desc = PointwiseOperationDescriptor::fromNode(node, _tensorMap);
     ASSERT_NE(desc, nullptr);
 
-    // Verify via getData()
     EXPECT_TRUE(desc->getData().relu_lower_clip.has_value());
     EXPECT_FLOAT_EQ(desc->getData().relu_lower_clip.value(), -1.0F);
     EXPECT_TRUE(desc->getData().relu_upper_clip.has_value());
@@ -419,7 +403,6 @@ TEST_F(TestPointwiseOperationFromNode, FromNodePreservesReluScalars)
     EXPECT_TRUE(desc->getData().relu_lower_clip_slope.has_value());
     EXPECT_FLOAT_EQ(desc->getData().relu_lower_clip_slope.value(), 0.01F);
 
-    // Verify round-trip via buildNode()
     const auto rebuiltNode = desc->buildNode();
     const auto* rebuiltAttrs = rebuiltNode->attributes.AsPointwiseAttributes();
     ASSERT_NE(rebuiltAttrs, nullptr);

@@ -72,11 +72,9 @@ public:
      */
     ~SelectionHeuristic();
 
-    // Prevent copying
     SelectionHeuristic(const SelectionHeuristic&) = delete;
     SelectionHeuristic& operator=(const SelectionHeuristic&) = delete;
 
-    // Allow moving
     SelectionHeuristic(SelectionHeuristic&& other) noexcept;
     SelectionHeuristic& operator=(SelectionHeuristic&& other) noexcept;
 

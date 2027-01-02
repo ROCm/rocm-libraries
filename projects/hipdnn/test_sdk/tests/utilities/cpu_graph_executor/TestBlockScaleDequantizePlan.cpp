@@ -71,7 +71,6 @@ void expectPlanMatchesReference(const flatbuffers::FlatBufferBuilder& builder,
                                       nodeAttributes->is_negative_scale(),
                                       planComputeType);
 
-    // Direct execution for reference
     const auto directXTensor
         = createShallowTensor<XType>(params.xTensor, directBundle.getTensor(1).rawHostData());
     const auto directScaleTensor = createShallowTensor<ScaleType>(
@@ -87,7 +86,6 @@ void expectPlanMatchesReference(const flatbuffers::FlatBufferBuilder& builder,
             blockSize,
             nodeAttributes->is_negative_scale());
 
-    // Plan execution
     const auto variantPack = planBundle.toHostVariantPack();
     BlockScaleDequantizePlan plan(std::move(params));
     plan.execute(variantPack);
@@ -171,7 +169,6 @@ TEST(TestBlockScaleDequantizePlanBuilder, IsApplicable)
     const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
     EXPECT_TRUE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
-    // MX combinations: FP8 input with E8M0 scale
     const auto mxBuilder = createValidBlockScaleDequantizeMxGraph(
         DataType::FP8_E4M3, DataType::FP8_E8M0, DataType::FLOAT);
     const GraphWrapper mxGraphWrapper(mxBuilder.GetBufferPointer(), mxBuilder.GetSize());
@@ -215,10 +212,6 @@ TEST(TestBlockScaleDequantizePlanBuilder, IsApplicable)
     EXPECT_FALSE(
         planBuilder.isApplicable(quantizeWrapper.getNode(0), quantizeWrapper.getTensorMap()));
 }
-
-// ============================================================================
-// MX plan typed tests: all narrow types with fp8_e8m0 scale
-// ============================================================================
 
 template <DataType XDT, DataType ScaleDT, DataType OutputDT>
 struct MxPlanConfig
@@ -277,10 +270,6 @@ TYPED_TEST(BlockScaleDequantizeMxPlan, ExecutePlan)
 
     expectPlanMatchesReference<XType, ScaleType, OutputType>(builder, fill, 1e-2f);
 }
-
-// ============================================================================
-// Non-float input plan typed tests: half/bfloat16 input with float scale
-// ============================================================================
 
 using NonFloatInputPlanTypes
     = ::testing::Types<MxPlanConfig<DataType::HALF, DataType::FLOAT, DataType::FLOAT>,

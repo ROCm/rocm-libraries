@@ -50,7 +50,6 @@ protected:
         const ReluParams params{INPUT_UID, OUTPUT_UID, NUM_ELEMENTS, NEGATIVE_SLOPE};
         auto plan = std::make_unique<ReluPlan>(params);
 
-        // Set up mock expectations: compiler returns a compiled program
         auto compiledProgram = std::make_unique<MockCompiledProgram>();
         _rawCompiledProgram = compiledProgram.get();
 
@@ -70,7 +69,6 @@ protected:
 
 TEST_F(ReluPlanTest, GetWorkspaceSize_ReturnsZero)
 {
-    // Workspace size can be checked without compiling
     const ReluParams params{INPUT_UID, OUTPUT_UID, NUM_ELEMENTS, NEGATIVE_SLOPE};
     const ReluPlan plan{params};
     EXPECT_EQ(plan.getWorkspaceSize(_handle), 0u);
@@ -86,7 +84,6 @@ TEST_F(ReluPlanTest, Compile_CallsCompilerWithCorrectFilename)
 
     auto kernel = std::make_unique<MockRunnableKernel>();
 
-    // Verify the compiler receives the correct kernel filename with empty options.
     EXPECT_CALL(_mockCompiler, compile("ReluForward.cpp", std::vector<std::string>{}))
         .WillOnce(Return(testing::ByMove(std::move(compiledProgram))));
 
@@ -100,8 +97,6 @@ TEST_F(ReluPlanTest, Execute_SetsGridAndBlockSizeAndLaunches)
 {
     const auto plan = createAndCompilePlan();
 
-    // Expect setBlockSize and setGridSize to be called with correct values
-    // blockSize=256, numElements=6, gridSize=ceil(6/256)=1
     EXPECT_CALL(*_rawKernel, setBlockSize(256, 1, 1));
     EXPECT_CALL(*_rawKernel, setGridSize(1, 1, 1));
     EXPECT_CALL(*_rawKernel, launchImpl(nullptr, _));
@@ -124,7 +119,6 @@ TEST_F(ReluPlanTest, Execute_MissingBuffer_Throws)
 
     std::vector<float> inputData = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
 
-    // Only provide input buffer, not output
     std::array<hipdnnPluginDeviceBuffer_t, 1> buffers;
     buffers[0].uid = INPUT_UID;
     buffers[0].ptr = inputData.data();

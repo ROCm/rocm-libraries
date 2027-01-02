@@ -54,7 +54,6 @@ constexpr const char* S_BACKEND_SYNC_LOGGER_NAME = "hipdnn_backend_sync";
 // so the pattern includes timestamp, thread ID, and log level, but not a component name.
 constexpr const char* BACKEND_LOGGER_PATTERN = "[%Y-%m-%d %H:%M:%S.%e] [tid %t] [%l] %v";
 
-// Global backend log output callback state
 struct BackendLogState
 {
     // Shared mutex protects all logger state. Using shared_mutex allows concurrent reads
@@ -62,7 +61,6 @@ struct BackendLogState
     // for modifications (setting callbacks, shutdown).
     std::shared_mutex loggerStateMutex;
 
-    // Shared thread pool for async logger
     std::shared_ptr<spdlog::details::thread_pool> sharedThreadPool;
 
     // Shared async logger with two sinks:
@@ -73,18 +71,16 @@ struct BackendLogState
     std::shared_ptr<spdlog::sinks::dist_sink_mt> asyncSharedDistSink;
     std::shared_ptr<UserCallbackDispatchSink> asyncCallbackSinks;
 
-    std::shared_ptr<spdlog::sinks::sink> consoleSink; // May be null
-    std::shared_ptr<spdlog::sinks::sink> fileSink; // May be null
+    std::shared_ptr<spdlog::sinks::sink> consoleSink;
+    std::shared_ptr<spdlog::sinks::sink> fileSink;
 
     // Set once the console or file sink has been created (or its creation has failed and
     // was reported); cleared by loggerShutdown().
     std::atomic<bool> outputSinkCreated{false};
 
-    // Sync user callback logger
     std::shared_ptr<spdlog::logger> syncLogger;
     std::shared_ptr<UserCallbackDispatchSink> syncCallbackSinks;
-    std::atomic<int> syncSinkCount{0}; // Number of sinks in syncCallbackSinks
-    // Number of sinks in asyncSharedDistSink and asyncCallbackSinks
+    std::atomic<int> syncSinkCount{0};
     std::atomic<int> asyncSinkCount{0};
 
     struct UserCallbackInfo
@@ -96,7 +92,6 @@ struct BackendLogState
         hipdnnLogCallbackMode_t mode;
     };
 
-    // Track user callbacks by composite key (callback, userHandle)
     struct CallbackKey
     {
         hipdnnUserLogCallback_t callback;
@@ -104,7 +99,6 @@ struct BackendLogState
 
         bool operator<(const CallbackKey& other) const
         {
-            // Use reinterpret_cast to compare function pointers as integers
             if(callback != other.callback)
             {
                 return reinterpret_cast<uintptr_t>(callback)
@@ -143,7 +137,7 @@ BackendLogState& getBackendLogState()
     // one message before program exit handlers run. initialize() takes no reference on its
     // lock-free fast path, so only a message that reaches backendLoggingCallback() does.
     static const auto s_state = std::make_shared<BackendLogState>();
-    thread_local const auto s_tlRef = s_state; // Each thread holds a reference
+    thread_local const auto s_tlRef = s_state;
     return *s_state;
 }
 
@@ -251,7 +245,6 @@ void initialize()
 {
     if(sLoggingShutdown.load(std::memory_order_acquire))
     {
-        // Program is shutting down; do not initialize the logger.
         return;
     }
 
@@ -276,12 +269,11 @@ void initialize()
     try
     {
         const std::unique_lock<std::shared_mutex> lock(state.loggerStateMutex);
-        if(sLoggerInitialized.load(std::memory_order_relaxed)) // Check again - race protection
+        if(sLoggerInitialized.load(std::memory_order_relaxed))
         {
             return;
         }
 
-        // Register the backend logging callback with the backend's data SDK based logger.
         hipdnn_data_sdk::logging::registerLoggingCallback(backendLoggingCallback);
 
         if(!state.sharedThreadPool)
@@ -292,7 +284,6 @@ void initialize()
                 );
         }
 
-        // Create async shared dist_sink, async callback sinks and logger
         state.asyncSharedDistSink = std::make_shared<spdlog::sinks::dist_sink_mt>();
         state.asyncCallbackSinks = std::make_shared<UserCallbackDispatchSink>();
 
@@ -304,7 +295,6 @@ void initialize()
         state.asyncLogger->set_pattern(BACKEND_LOGGER_PATTERN);
         state.asyncLogger->set_level(spdlog::level::trace);
 
-        // Create sync callback sinks and logger
         state.syncCallbackSinks = std::make_shared<UserCallbackDispatchSink>();
 
         state.syncLogger
@@ -321,7 +311,6 @@ void initialize()
             lockedCreateOutputSink(state);
         }
 
-        // Set global log level in data_sdk
         hipdnn_data_sdk::logging::setLogLevel(logLevel);
 
         sLoggerInitialized.store(true, std::memory_order_release);
@@ -336,7 +325,6 @@ void initialize()
         disableLogging("unknown exception");
         return;
     }
-    // Backend logger is running. Log some system info details.
     HIPDNN_BACKEND_LOG_INFO("{}", platform_utilities::getSystemInfo());
     logHipDeviceInfo(nullptr);
 }
@@ -366,7 +354,6 @@ void loggerShutdown()
         const std::unique_lock<std::shared_mutex> lock(state.loggerStateMutex);
         sLoggerInitialized.store(false, std::memory_order_release);
 
-        // Clear all user callbacks first (atomically disable)
         removedSinks.reserve(state.userCallbacks.size());
         for(auto& [key, info] : state.userCallbacks)
         {
@@ -375,23 +362,19 @@ void loggerShutdown()
         }
         state.userCallbacks.clear();
 
-        // Destroy loggers
         state.syncLogger.reset();
         state.asyncLogger.reset();
 
-        // Destroy dist_sink and callback sinks
         state.syncCallbackSinks.reset();
         state.asyncCallbackSinks.reset();
         state.asyncSharedDistSink.reset();
         state.syncSinkCount.store(0, std::memory_order_release);
         state.asyncSinkCount.store(0, std::memory_order_release);
 
-        // Clear console/file sink references
         state.consoleSink.reset();
         state.fileSink.reset();
         state.outputSinkCreated.store(false, std::memory_order_release);
 
-        // Joined below, after the lock is released
         threadPool = std::move(state.sharedThreadPool);
 
         // Logging may be re-started after loggerShutdown() is called; Clear the cached log
@@ -412,13 +395,11 @@ void loggerShutdown()
         }
     }
 
-    // Destroy thread pool (drains the queue and joins workers)
     threadPool.reset();
 }
 
 namespace
 {
-// Helper to convert hipdnnSeverity_t to spdlog level
 spdlog::level::level_enum toSpdlogLevel(hipdnnSeverity_t severity)
 {
     switch(severity)
@@ -437,7 +418,6 @@ spdlog::level::level_enum toSpdlogLevel(hipdnnSeverity_t severity)
     }
 }
 
-// Helper: Add new user callback
 hipdnnStatus_t lockedAddUserCallback(BackendLogState& state,
                                      const BackendLogState::CallbackKey& key,
                                      hipdnnUserLogCallback_t callback,
@@ -445,17 +425,14 @@ hipdnnStatus_t lockedAddUserCallback(BackendLogState& state,
                                      hipdnnSeverity_t minLevel,
                                      hipdnnLogCallbackMode_t mode)
 {
-    // Create atomic callback holder
     const auto callbackHolder = std::make_shared<std::atomic<hipdnnUserLogCallback_t>>(callback);
 
-    // Create sink with user handle
     const auto sink = std::make_shared<UserCallbackSink>(callbackHolder, userHandle);
     sink->set_level(toSpdlogLevel(minLevel));
     sink->set_pattern(BACKEND_LOGGER_PATTERN);
 
     const bool isAsync = (mode == HIPDNN_LOG_CALLBACK_ASYNC);
 
-    // Add to appropriate callback sinks (loggers already created in initialize())
     if(isAsync)
     {
         state.asyncCallbackSinks->addSink(sink);
@@ -467,20 +444,16 @@ hipdnnStatus_t lockedAddUserCallback(BackendLogState& state,
         state.syncSinkCount.fetch_add(1, std::memory_order_release);
     }
 
-    // Track callback
     state.userCallbacks[key] = {callback, userHandle, callbackHolder, sink, mode};
 
     return HIPDNN_STATUS_SUCCESS;
 }
 
-// Helper: Update existing user callback
 hipdnnStatus_t lockedUpdateUserCallback(BackendLogState& state,
                                         BackendLogState::UserCallbackInfo& info,
                                         hipdnnSeverity_t newMinLevel,
                                         hipdnnLogCallbackMode_t newMode)
 {
-
-    // Check if mode changed (requires sink migration)
     const bool wasSyncNowAsync
         = (info.mode == HIPDNN_LOG_CALLBACK_SYNC && newMode == HIPDNN_LOG_CALLBACK_ASYNC);
     const bool wasAsyncNowSync
@@ -488,7 +461,6 @@ hipdnnStatus_t lockedUpdateUserCallback(BackendLogState& state,
 
     if(wasSyncNowAsync || wasAsyncNowSync)
     {
-        // Remove from old callback sinks
         if(info.mode == HIPDNN_LOG_CALLBACK_ASYNC)
         {
             state.asyncCallbackSinks->removeSink(info.sink);
@@ -500,7 +472,6 @@ hipdnnStatus_t lockedUpdateUserCallback(BackendLogState& state,
             state.syncSinkCount.fetch_sub(1, std::memory_order_release);
         }
 
-        // Add to new callback sinks (loggers already created in initialize())
         if(newMode == HIPDNN_LOG_CALLBACK_ASYNC)
         {
             state.asyncCallbackSinks->addSink(info.sink);
@@ -515,7 +486,6 @@ hipdnnStatus_t lockedUpdateUserCallback(BackendLogState& state,
         info.mode = newMode;
     }
 
-    // Update level
     info.sink->set_level(toSpdlogLevel(newMinLevel));
 
     return HIPDNN_STATUS_SUCCESS;
@@ -530,7 +500,7 @@ hipdnnStatus_t lockedRemoveUserCallback(BackendLogState& state,
     const auto it = state.userCallbacks.find(key);
     if(it == state.userCallbacks.end())
     {
-        return HIPDNN_STATUS_BAD_PARAM; // Not registered
+        return HIPDNN_STATUS_BAD_PARAM;
     }
 
     auto& info = it->second;
@@ -538,7 +508,6 @@ hipdnnStatus_t lockedRemoveUserCallback(BackendLogState& state,
     // Atomically disable callback FIRST
     info.callbackHolder->store(nullptr, std::memory_order_release);
 
-    // Remove from callback sinks
     const bool isAsync = (info.mode == HIPDNN_LOG_CALLBACK_ASYNC);
     if(isAsync)
     {
@@ -553,7 +522,6 @@ hipdnnStatus_t lockedRemoveUserCallback(BackendLogState& state,
 
     removedSink = std::move(info.sink);
 
-    // Remove from tracking
     state.userCallbacks.erase(it);
 
     return HIPDNN_STATUS_SUCCESS;
@@ -566,7 +534,6 @@ hipdnnStatus_t setUserLogCallback(hipdnnUserLogCallback_t callback,
                                   hipdnnLogCallbackMode_t mode,
                                   hipdnnUserLogCallbackHandle_t userHandle)
 {
-    // Validate parameters
     if(callback == nullptr || userHandle == nullptr)
     {
         return LastErrorManager::setLastError(
@@ -582,7 +549,6 @@ hipdnnStatus_t setUserLogCallback(hipdnnUserLogCallback_t callback,
                 + " is neither HIPDNN_LOG_CALLBACK_SYNC nor HIPDNN_LOG_CALLBACK_ASYNC");
     }
 
-    // Ensure logging initialized
     initialize();
 
     auto& state = getBackendLogState();
@@ -591,7 +557,6 @@ hipdnnStatus_t setUserLogCallback(hipdnnUserLogCallback_t callback,
     {
         const std::unique_lock<std::shared_mutex> lock(state.loggerStateMutex);
 
-        // Create composite key
         const BackendLogState::CallbackKey key{callback, userHandle};
 
         if(!sLoggerInitialized.load(std::memory_order_relaxed) || state.syncLogger == nullptr)
@@ -604,7 +569,6 @@ hipdnnStatus_t setUserLogCallback(hipdnnUserLogCallback_t callback,
         }
         else
         {
-            // Update an existing registration, or add a new one
             const auto it = state.userCallbacks.find(key);
             status = it != state.userCallbacks.end()
                          ? lockedUpdateUserCallback(state, it->second, minLevel, mode)
@@ -647,7 +611,6 @@ void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
         return;
     }
 
-    // Also check that this log's log level is enabled.
     if(!hipdnn_data_sdk::logging::isLogLevelEnabled(severity))
     {
         return;
@@ -660,17 +623,14 @@ void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
 
     if(s_recursionDepth > 0)
     {
-        // Recursion detected - print to stderr instead of recursing further
         std::cerr << "[hipDNN] WARNING: Recursive logging detected. Message dropped to prevent "
                      "stack overflow: "
                   << msg << '\n';
         return;
     }
 
-    // Increment recursion counter for this thread
     ++s_recursionDepth;
 
-    // RAII guard to ensure recursion depth is always decremented
     struct RecursionGuard
     {
         ~RecursionGuard()
@@ -679,7 +639,6 @@ void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
         }
     } const guard;
 
-    // Lazy-init; ensure backend logger is initialized.
     initialize();
 
     auto& state = getBackendLogState();
@@ -709,7 +668,7 @@ void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
         {
             syncLogger = state.syncLogger;
         }
-    } // Lock released here
+    }
 
     if(asyncLogger)
     {
@@ -724,7 +683,6 @@ void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
 
 hipdnnStatus_t setGlobalLogLevel(hipdnnSeverity_t level)
 {
-    // Set the global log level in data_sdk cache (backend's copy)
     hipdnn_data_sdk::logging::setLogLevel(level);
 
     // Logging initialized while the level was OFF has no console or file sink yet; create it
@@ -739,7 +697,6 @@ hipdnnStatus_t setGlobalLogLevel(hipdnnSeverity_t level)
         }
     }
 
-    // Notify all loaded plugins of the log level change
     plugin::EnginePluginResourceManager::setPluginLogLevel(level);
 
     return HIPDNN_STATUS_SUCCESS;
@@ -747,7 +704,6 @@ hipdnnStatus_t setGlobalLogLevel(hipdnnSeverity_t level)
 
 hipdnnStatus_t getGlobalLogLevel(hipdnnSeverity_t& level)
 {
-    // Get global log level from data_sdk cache (backend's copy)
     level = hipdnn_data_sdk::logging::getLogLevel();
 
     return HIPDNN_STATUS_SUCCESS;

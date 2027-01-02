@@ -48,13 +48,11 @@ TEST(TestConvolutionDgradNode, PreValidateNodeMissingDyTensor)
 {
     ConvDgradAttributes convAttributes;
 
-    // Set w tensor with proper dims and strides
     const auto wTensor = std::make_shared<TensorAttributes>();
     wTensor->set_dim({64, 3, 3, 3});
     wTensor->set_stride({27, 9, 3, 1});
     convAttributes.set_w(wTensor);
 
-    // Set dx tensor with proper dims and strides
     const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({1, 3, 32, 32});
     dxTensor->set_stride({3072, 1024, 32, 1});
@@ -77,13 +75,11 @@ TEST(TestConvolutionDgradNode, PreValidateNodeMissingWTensor)
 {
     ConvDgradAttributes convAttributes;
 
-    // Set dy tensor with proper dims and strides
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     convAttributes.set_dy(dyTensor);
 
-    // Set dx tensor with proper dims and strides
     const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({1, 3, 32, 32});
     dxTensor->set_stride({3072, 1024, 32, 1});
@@ -106,13 +102,11 @@ TEST(TestConvolutionDgradNode, PreValidateNodeMissingDxTensor)
 {
     ConvDgradAttributes convAttributes;
 
-    // Set dy tensor with proper dims and strides
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     convAttributes.set_dy(dyTensor);
 
-    // Set w tensor with proper dims and strides
     const auto wTensor = std::make_shared<TensorAttributes>();
     wTensor->set_dim({64, 3, 3, 3});
     wTensor->set_stride({27, 9, 3, 1});
@@ -169,7 +163,6 @@ TEST(TestConvolutionDgradNode, PreValidateNodeMissingConvolutionParameters)
 {
     ConvDgradAttributes convAttributes;
 
-    // Set all tensors with proper dims and strides
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -197,7 +190,6 @@ TEST(TestConvolutionDgradNode, PreValidateNodeAllValuesSet)
 {
     ConvDgradAttributes convAttributes;
 
-    // Set all tensors with proper dims and strides
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -424,7 +416,6 @@ TEST(TestConvolutionDgradNode, InferPropertiesNodeWithStride2x2)
     EXPECT_EQ(dxDims[2], 31); // Height
     EXPECT_EQ(dxDims[3], 31); // Width
 
-    // Check inferred strides
     auto inferredStrides = dxTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 2883); // N stride: 3 * 31 * 31 = 2883
@@ -617,7 +608,6 @@ TEST(TestConvolutionDgradNode, PreValidateTensorDimsTooFew)
 {
     ConvDgradAttributes convAttributes;
 
-    // Test with too few dimensions (less than 3)
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64}); // Only 2 dimensions
     dyTensor->set_stride({64, 1});
@@ -647,7 +637,6 @@ TEST(TestConvolutionDgradNode, PreValidateWeightDimsMismatch)
 {
     ConvDgradAttributes convAttributes;
 
-    // Test with mismatched weight dimensions
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -1208,7 +1197,6 @@ TEST(TestConvolutionDgradNode, InferGroupedConvStrideInferenceNchwLayout)
     convAttributes.set_w(wTensor);
 
     const auto dxTensor = std::make_shared<TensorAttributes>();
-    // Set dimensions to establish groups = 2
     dxTensor->set_dim({1, 64, 32, 32});
     // No stride set - should be inferred
     convAttributes.set_dx(dxTensor);
@@ -1246,7 +1234,6 @@ TEST(TestConvolutionDgradNode, InferGroupedConvStrideInferenceNhwcLayout)
     convAttributes.set_w(wTensor);
 
     const auto dxTensor = std::make_shared<TensorAttributes>();
-    // Set dimensions to establish groups = 2
     dxTensor->set_dim({1, 64, 32, 32}); // Dims in NCHW order
     // No stride set - should be inferred
     convAttributes.set_dx(dxTensor);

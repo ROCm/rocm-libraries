@@ -100,8 +100,7 @@ inline void get_last_error_string(char* message, size_t size)
     {
         std::string default_message
             = "Can't retrieve backend error messages for CUDNN version < 9.0";
-        // strncpy(message, default_message.c_str(), size - 1);
-        message[size - 1] = '\0'; // Ensure null terminator at the end of the string
+        message[size - 1] = '\0';
     }
 }
 

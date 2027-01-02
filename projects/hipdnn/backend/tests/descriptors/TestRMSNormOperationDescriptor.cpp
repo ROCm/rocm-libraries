@@ -122,10 +122,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestRMSNormOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -184,10 +180,6 @@ TEST_F(TestRMSNormOperationDescriptor, FinalizeFailsWithoutForwardPhase)
     setAllAttributesExcept({HIPDNN_ATTR_OPERATION_RMSNORM_FWD_PHASE_EXT});
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
 
 TEST_F(TestRMSNormOperationDescriptor, SetTensorDescriptorX)
 {
@@ -291,10 +283,6 @@ TEST_F(TestRMSNormOperationDescriptor, SetTensorFailsNullPointer)
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// SetAttribute Tests - Forward Phase
-// =============================================================================
-
 TEST_F(TestRMSNormOperationDescriptor, SetForwardPhase)
 {
     const auto desc = getDescriptor();
@@ -309,7 +297,6 @@ TEST_F(TestRMSNormOperationDescriptor, SetForwardPhase)
 TEST_F(TestRMSNormOperationDescriptor, SetForwardPhaseWrongElementCount)
 {
     const auto desc = getDescriptor();
-    // Value is irrelevant — this test exercises the elementCount != 1 error path.
     auto forwardPhase = HIPDNN_NORM_FWD_TRAINING;
 
     ASSERT_THROW_HIPDNN_STATUS(desc->setAttribute(HIPDNN_ATTR_OPERATION_RMSNORM_FWD_PHASE_EXT,
@@ -318,10 +305,6 @@ TEST_F(TestRMSNormOperationDescriptor, SetForwardPhaseWrongElementCount)
                                                   &forwardPhase),
                                HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Tests - Compute Data Type
-// =============================================================================
 
 TEST_F(TestRMSNormOperationDescriptor, SetComputeDataType)
 {
@@ -345,10 +328,6 @@ TEST_F(TestRMSNormOperationDescriptor, SetComputeDataTypeWrongElementCount)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestRMSNormOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
@@ -370,10 +349,6 @@ TEST_F(TestRMSNormOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -392,10 +367,6 @@ TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorDescriptor)
     ASSERT_NE(retrievedX, nullptr);
 }
 
-// =============================================================================
-// GetAttribute Tests - Forward Phase
-// =============================================================================
-
 TEST_F(TestRMSNormOperationDescriptor, GetAttributeForwardPhase)
 {
     makeFinalized();
@@ -411,10 +382,6 @@ TEST_F(TestRMSNormOperationDescriptor, GetAttributeForwardPhase)
     ASSERT_EQ(forwardPhaseCount, 1);
     EXPECT_EQ(forwardPhase, HIPDNN_NORM_FWD_TRAINING);
 }
-
-// =============================================================================
-// GetAttribute Tests - Compute Data Type
-// =============================================================================
 
 TEST_F(TestRMSNormOperationDescriptor, GetAttributeComputeType)
 {
@@ -432,10 +399,6 @@ TEST_F(TestRMSNormOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestRMSNormOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -474,10 +437,6 @@ TEST_F(TestRMSNormOperationDescriptor, GetAttributeUnsupported)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 
 TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorXQueryReturnsOne)
 {
@@ -537,7 +496,6 @@ TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorYQueryReturnsOne)
 
 TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorBiasQueryReturnsOne)
 {
-    // makeFinalized() sets all optional tensors including bias — query returns 1.
     makeFinalized();
     const auto desc = getDescriptor();
 
@@ -552,7 +510,6 @@ TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorBiasQueryReturnsOne)
 
 TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorBiasQueryReturnsZeroWhenAbsent)
 {
-    // Finalize without bias — query should report 0 elements available.
     setAllAttributesExcept({HIPDNN_ATTR_OPERATION_RMSNORM_BIAS_EXT});
     getDescriptor()->finalize();
     const auto desc = getDescriptor();
@@ -568,7 +525,6 @@ TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorBiasQueryReturnsZeroWhe
 
 TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorInvRmsQueryReturnsOne)
 {
-    // makeFinalized() sets all optional tensors including inv_rms — query returns 1.
     makeFinalized();
     const auto desc = getDescriptor();
 
@@ -583,7 +539,6 @@ TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorInvRmsQueryReturnsOne)
 
 TEST_F(TestRMSNormOperationDescriptor, GetAttributeTensorInvRmsQueryReturnsZeroWhenAbsent)
 {
-    // Finalize without inv_rms — query should report 0 elements available.
     setAllAttributesExcept({HIPDNN_ATTR_OPERATION_RMSNORM_INV_RMS_EXT});
     getDescriptor()->finalize();
     const auto desc = getDescriptor();
@@ -648,10 +603,6 @@ TEST_F(TestRMSNormOperationDescriptor, GetAttributeForwardPhaseQueryFailsNullEle
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestRMSNormOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
@@ -672,10 +623,6 @@ TEST_F(TestRMSNormOperationDescriptor, FinalizePreservesTensorReferences)
     ASSERT_EQ(desc->getInvRmsDesc()->getData().uid, K_RMSNORM_TENSOR_INV_RMS_UID);
 }
 
-// =============================================================================
-// ToString Test
-// =============================================================================
-
 TEST_F(TestRMSNormOperationDescriptor, ToStringContainsExpectedInfo)
 {
     setAllAttributesExcept();
@@ -694,10 +641,6 @@ TEST_F(TestRMSNormOperationDescriptor, ToStringContainsExpectedInfo)
               std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
-
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
 
 TEST_F(TestRMSNormOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {

@@ -188,9 +188,6 @@ def test_an_empty_corpus_is_refused_rather_than_reported():
         analyse_knobs(df)
 
 
-# ---- ranking ----
-
-
 def _ranked(**kw):
     return rank_knobs(analyse_knobs(_corpus(**kw)))
 
@@ -241,9 +238,6 @@ def test_author_report_names_the_edit_to_make():
     assert "# Knob value report -- eng" in text
     assert "## What to change" in text
     assert "block_n" in text.split("## What to change")[1]
-
-
-# ---- matched fields and orphaned problems: where a zero pin cost misleads ----
 
 
 def _corpus_with_geometry(problems: int = 40, seed: int = 7) -> pd.DataFrame:

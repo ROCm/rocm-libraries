@@ -57,7 +57,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwdInferenceBasic)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwdInferenceWithStride)
 {
-    // Test with stride = 2
     Tensor<float> inputTensor({1, 1, 5, 5});
     Tensor<float> weightTensor({1, 1, 3, 3});
     Tensor<float> outputTensor({1, 1, 2, 2});
@@ -91,7 +90,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwdInferenceWithStride)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwdInferenceWithPadding)
 {
-    // Test with padding = 1
     Tensor<float> inputTensor({1, 1, 3, 3});
     Tensor<float> weightTensor({1, 1, 3, 3});
     Tensor<float> outputTensor({1, 1, 3, 3});
@@ -122,7 +120,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwdInferenceWithPadding)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwdInferenceMultiChannel)
 {
-    // Test with multiple input channels
     Tensor<float> inputTensor({1, 2, 3, 3}); // 2 input channels
     Tensor<float> weightTensor({1, 2, 2, 2}); // 1 output channel, 2 input channels
     Tensor<float> outputTensor({1, 1, 2, 2});
@@ -177,7 +174,6 @@ TEST(TestCpuFpReferenceConvolutionBfp16, ConvolutionFwdInferenceBasic)
     CpuFpReferenceConvolution::fprop<bfloat16, bfloat16, bfloat16, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Test that computation produces reasonable results
     EXPECT_GT(static_cast<float>(outputTensor.getHostValue(0, 0, 0, 0)), 0.0f);
     EXPECT_GT(static_cast<float>(outputTensor.getHostValue(0, 0, 1, 1)), 0.0f);
 }
@@ -206,7 +202,6 @@ TEST(TestCpuFpReferenceConvolutionFp16, ConvolutionFwdInferenceBasic)
     CpuFpReferenceConvolution::fprop<half, half, half, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Test that computation produces reasonable results
     EXPECT_GT(static_cast<float>(outputTensor.getHostValue(0, 0, 0, 0)), 0.0f);
     EXPECT_GT(static_cast<float>(outputTensor.getHostValue(0, 0, 1, 1)), 0.0f);
 }
@@ -277,7 +272,6 @@ TEST(TestCpuFpReferenceConvolutionInt8, ConvolutionFwdInferenceBasic)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwdInferenceWithDilation)
 {
-    // Test with dilation = 2
     Tensor<float> inputTensor({1, 1, 5, 5});
     Tensor<float> weightTensor({1, 1, 3, 3});
     Tensor<float> outputTensor({1, 1, 1, 1});
@@ -339,7 +333,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwdInferenceSanityValidation)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd1D)
 {
-    // Test 1D convolution: NCW format
     // Input: 1x1x8 (1 batch, 1 channel, 8 spatial)
     // Weight: 1x1x3 (1 output channel, 1 input channel, 3 kernel)
     // Output: 1x1x6 (1 batch, 1 channel, 6 spatial)
@@ -382,7 +375,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd1D)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd1DStride)
 {
-    // Test 1D convolution with stride
     // Input: 1x1x10 (1 batch, 1 channel, 10 spatial)
     // Weight: 1x1x3 (1 output channel, 1 input channel, 3 kernel)
     // Output: 1x1x4 (1 batch, 1 channel, 4 spatial) with stride=2
@@ -422,7 +414,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd1DStride)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DGrouped)
 {
-    // Test 3D grouped convolution with 2 groups
     // Input: 1x4x2x2x2 (1 batch, 4 channels, 2x2x2 spatial)
     // Weight: 2x2x2x2x2 (2 output channels, 2 input channels per group, 2x2x2 kernel)
     // Output: 1x2x1x1x1 (1 batch, 2 output channels, 1x1x1 spatial)
@@ -461,7 +452,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DGrouped)
     CpuFpReferenceConvolution::fprop<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify grouped convolution produces different outputs for each group
     const float output0 = outputTensor.getHostValue(0, 0, 0, 0, 0);
     const float output1 = outputTensor.getHostValue(0, 1, 0, 0, 0);
 
@@ -474,7 +464,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DGrouped)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3D)
 {
-    // Test 3D convolution with all weights = 1
     Tensor<float> inputTensor({1, 1, 3, 3, 3});
     Tensor<float> weightTensor({1, 1, 2, 2, 2});
     Tensor<float> outputTensor({1, 1, 2, 2, 2});
@@ -527,7 +516,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3D)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DNdhwc)
 {
-    // Test 3D convolution with all weights = 1
     Tensor<float> inputTensor({1, 1, 3, 3, 3}, TensorLayout::NDHWC);
     Tensor<float> weightTensor({1, 1, 2, 2, 2}, TensorLayout::NDHWC);
     Tensor<float> outputTensor({1, 1, 2, 2, 2}, TensorLayout::NDHWC);
@@ -580,7 +568,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DNdhwc)
 
 TEST(TestCpuFpReferenceConvolutionFp64, ConvolutionFwd1D)
 {
-    // Test 1D convolution with fp64
     Tensor<double> inputTensor({1, 1, 5});
     Tensor<double> weightTensor({1, 1, 2});
     Tensor<double> outputTensor({1, 1, 4});
@@ -611,7 +598,6 @@ TEST(TestCpuFpReferenceConvolutionFp64, ConvolutionFwd1D)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2D)
 {
-    // Test 2D convolution with all weights = 1, varying input values
     // This makes it easy to verify: output = sum of covered input values
     Tensor<float> inputTensor({1, 1, 4, 4});
     Tensor<float> weightTensor({1, 1, 2, 2});
@@ -645,7 +631,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2D)
     CpuFpReferenceConvolution::fprop<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify ALL output values
     // Output[0,0] = 1+2+5+6 = 14
     // Output[0,1] = 2+3+6+7 = 18
     // Output[0,2] = 3+4+7+8 = 22
@@ -669,7 +654,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2D)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DNhwc)
 {
-    // Test 2D convolution with all weights = 1, varying input values
     // This makes it easy to verify: output = sum of covered input values
     Tensor<float> inputTensor({1, 1, 4, 4}, TensorLayout::NHWC);
     Tensor<float> weightTensor({1, 1, 2, 2}, TensorLayout::NHWC);
@@ -703,7 +687,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DNhwc)
     CpuFpReferenceConvolution::fprop<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify ALL output values
     // Output[0,0] = 1+2+5+6 = 14
     // Output[0,1] = 2+3+6+7 = 18
     // Output[0,2] = 3+4+7+8 = 22
@@ -727,7 +710,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DNhwc)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DSymmetricPadding)
 {
-    // Test 2D convolution with symmetric padding
     Tensor<float> inputTensor({1, 1, 3, 3});
     Tensor<float> weightTensor({1, 1, 3, 3});
     Tensor<float> outputTensor({1, 1, 3, 3});
@@ -759,7 +741,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DSymmetricPadding)
     CpuFpReferenceConvolution::fprop<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify ALL output values with padding
     // With padding=1, we have implicit 0s around the input
     // Output[0,0] = 0+0+0 + 0+1+2 + 0+4+5 = 12
     // Output[0,1] = 0+0+0 + 1+2+3 + 4+5+6 = 21
@@ -784,7 +765,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DSymmetricPadding)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DSymmetricPadding)
 {
-    // Test 3D convolution with symmetric padding
     Tensor<float> inputTensor({1, 1, 2, 2, 2});
     Tensor<float> weightTensor({1, 1, 2, 2, 2});
     Tensor<float> outputTensor({1, 1, 3, 3, 3}); // Larger due to padding
@@ -864,7 +844,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DSymmetricPadding)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DAsymmetricPadding)
 {
-    // Test 2D convolution with asymmetric padding
     Tensor<float> inputTensor({1, 1, 3, 3});
     Tensor<float> weightTensor({1, 1, 2, 2});
     Tensor<float> outputTensor({1, 1, 4, 5}); // Different output size due to asymmetric padding
@@ -893,7 +872,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DAsymmetricPadding)
     CpuFpReferenceConvolution::fprop<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, prePadding, postPadding);
 
-    // Verify all output values (4x5 output)
     // Row 0: includes top padding
     EXPECT_FLOAT_EQ(outputTensor.getHostValue(0, 0, 0, 0), 4.0f);
     EXPECT_FLOAT_EQ(outputTensor.getHostValue(0, 0, 0, 1), 11.0f); // 1*3 + 2*4
@@ -901,7 +879,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DAsymmetricPadding)
     EXPECT_FLOAT_EQ(outputTensor.getHostValue(0, 0, 0, 3), 9.0f); // 3*3 + 0*4
     EXPECT_FLOAT_EQ(outputTensor.getHostValue(0, 0, 0, 4), 0.0f);
 
-    // Verify we have all 20 output values (4x5)
     int count = 0;
     for(int h = 0; h < 4; ++h)
     {
@@ -917,7 +894,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DAsymmetricPadding)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DAsymmetricPadding)
 {
-    // Test 3D convolution with asymmetric padding
     Tensor<float> inputTensor({1, 1, 2, 2, 2});
     Tensor<float> weightTensor({1, 1, 2, 2, 2});
     Tensor<float> outputTensor({1, 1, 3, 1, 4}); // Different dimensions due to asymmetric padding
@@ -949,7 +925,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DAsymmetricPadding)
     CpuFpReferenceConvolution::fprop<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, prePadding, postPadding);
 
-    // Verify all values are computed
     for(int d = 0; d < 3; ++d)
     {
         for(int h = 0; h < 1; ++h)
@@ -1216,7 +1191,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataSimple3x3DifferentOutp
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataChannels)
 {
-    // Test backward data convolution with multiple input and output channels
     // Input: 1x4x3x3 (1 batch, 4 input channels, 3x3 spatial)
     // Weight: 2x4x2x2 (2 output channels, 4 input channels, 2x2 kernel)
     // Output: 1x2x2x2 (1 batch, 2 output channels, 2x2 spatial)
@@ -1302,7 +1276,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataChannels)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedChannels)
 {
-    // Test grouped convolution backward data with 2 groups
     // Input: 1x4x2x2 (1 batch, 4 input channels, 2x2 spatial)
     // Weight: 2x2x1x1 (2 total output channels, 2 input channels per group, 1x1 kernel)
     // Output: 1x2x2x2 (1 batch, 2 output channels, 2x2 spatial)
@@ -1311,7 +1284,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedChannels)
     Tensor<float> weightTensor({2, 2, 1, 1});
     Tensor<float> outputTensor({1, 2, 2, 2});
 
-    // Set gradient output values: different values for each output channel
     // Output channel 0 (group 0): [1, 2; 3, 4]
     outputTensor.setHostValue(1.0f, 0, 0, 0, 0);
     outputTensor.setHostValue(2.0f, 0, 0, 0, 1);
@@ -1324,7 +1296,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedChannels)
     outputTensor.setHostValue(7.0f, 0, 1, 1, 0);
     outputTensor.setHostValue(8.0f, 0, 1, 1, 1);
 
-    // Set weight values: simple 1x1 kernels
     // Group 0, output channel 0: input channels 0,1 -> weights [0.5, 1.0]
     weightTensor.setHostValue(0.5f, 0, 0, 0, 0); // weight for input channel 0
     weightTensor.setHostValue(1.0f, 0, 1, 0, 0); // weight for input channel 1
@@ -1340,7 +1311,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedChannels)
     CpuFpReferenceConvolution::dgrad<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify grouped convolution: each group should only affect its corresponding input channels
     // Group 0 (input channels 0,1) should be affected by output channel 0
     // Input channel 0: gradOutput[0] * weight[0,0] = [1,2,3,4] * 0.5 = [0.5,1.0,1.5,2.0]
     EXPECT_FLOAT_EQ(inputTensor.getHostValue(0, 0, 0, 0), 0.5f);
@@ -1370,7 +1340,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedChannels)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedBatches)
 {
-    // Test grouped convolution backward data with multiple batches (2 batches)
     // Using smallest possible tensor size: 2x2x1x1 input, 2x1x1x1 weight, 2x2x1x1 output
     // Input: 2x2x1x1 (2 batches, 2 input channels, 1x1 spatial)
     // Weight: 2x1x1x1 (2 total output channels, 1 input channel per group, 1x1 kernel)
@@ -1380,7 +1349,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedBatches)
     Tensor<float> weightTensor({2, 1, 1, 1});
     Tensor<float> outputTensor({2, 2, 1, 1});
 
-    // Set gradient output values for both batches
     // Batch 0: output channels [1.0, 2.0]
     outputTensor.setHostValue(1.0f, 0, 0, 0, 0); // batch 0, channel 0
     outputTensor.setHostValue(2.0f, 0, 1, 0, 0); // batch 0, channel 1
@@ -1389,7 +1357,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedBatches)
     outputTensor.setHostValue(3.0f, 1, 0, 0, 0); // batch 1, channel 0
     outputTensor.setHostValue(4.0f, 1, 1, 0, 0); // batch 1, channel 1
 
-    // Set weight values for grouped convolution
     // Group 0: weight = 0.5 (for input channel 0 -> output channel 0)
     weightTensor.setHostValue(0.5f, 0, 0, 0, 0);
     // Group 1: weight = 1.5 (for input channel 1 -> output channel 1)
@@ -1402,7 +1369,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedBatches)
     CpuFpReferenceConvolution::dgrad<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify grouped convolution results for both batches
     // Batch 0: input channel 0 = gradOutput[0,0] * weight[0] = 1.0 * 0.5 = 0.5
     EXPECT_FLOAT_EQ(inputTensor.getHostValue(0, 0, 0, 0), 0.5f);
     // Batch 0: input channel 1 = gradOutput[0,1] * weight[1] = 2.0 * 1.5 = 3.0
@@ -1416,7 +1382,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedBatches)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedAsymmetricInput)
 {
-    // Test grouped convolution backward data with asymmetric input (smallest possible size)
     // Input: 1x2x1x2 (1 batch, 2 input channels, 1x2 spatial - asymmetric)
     // Weight: 2x1x1x1 (2 total output channels, 1 input channel per group, 1x1 kernel)
     // Output: 1x2x1x2 (1 batch, 2 output channels, 1x2 spatial - asymmetric)
@@ -1425,7 +1390,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedAsymmetricInput
     Tensor<float> weightTensor({2, 1, 1, 1});
     Tensor<float> outputTensor({1, 2, 1, 2});
 
-    // Set gradient output values for asymmetric spatial dimensions
     // Output channel 0: [1.0, 2.0] (1x2 spatial)
     outputTensor.setHostValue(1.0f, 0, 0, 0, 0);
     outputTensor.setHostValue(2.0f, 0, 0, 0, 1);
@@ -1434,7 +1398,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedAsymmetricInput
     outputTensor.setHostValue(3.0f, 0, 1, 0, 0);
     outputTensor.setHostValue(4.0f, 0, 1, 0, 1);
 
-    // Set weight values for grouped convolution
     // Group 0: weight = 0.5 (for input channel 0 -> output channel 0)
     weightTensor.setHostValue(0.5f, 0, 0, 0, 0);
     // Group 1: weight = 1.5 (for input channel 1 -> output channel 1)
@@ -1447,7 +1410,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedAsymmetricInput
     CpuFpReferenceConvolution::dgrad<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify grouped convolution results for asymmetric input
     // Input channel 0: gradOutput[0] * weight[0] = [1.0, 2.0] * 0.5 = [0.5, 1.0]
     EXPECT_FLOAT_EQ(inputTensor.getHostValue(0, 0, 0, 0), 0.5f);
     EXPECT_FLOAT_EQ(inputTensor.getHostValue(0, 0, 0, 1), 1.0f);
@@ -1459,7 +1421,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedAsymmetricInput
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedAsymmetricKernel)
 {
-    // Test grouped convolution backward data with asymmetric kernel (smallest possible size)
     // Input: 1x2x2x3 (1 batch, 2 input channels, 2x3 spatial)
     // Weight: 2x1x1x2 (2 total output channels, 1 input channel per group, 1x2 asymmetric kernel)
     // Output: 1x2x2x2 (1 batch, 2 output channels, 2x2 spatial)
@@ -1468,7 +1429,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedAsymmetricKerne
     Tensor<float> weightTensor({2, 1, 1, 2}); // Asymmetric kernel: 1x2
     Tensor<float> outputTensor({1, 2, 2, 2});
 
-    // Set gradient output values for both output channels
     // Output channel 0: [1.0, 2.0; 3.0, 4.0]
     outputTensor.setHostValue(1.0f, 0, 0, 0, 0);
     outputTensor.setHostValue(2.0f, 0, 0, 0, 1);
@@ -1481,7 +1441,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedAsymmetricKerne
     outputTensor.setHostValue(7.0f, 0, 1, 1, 0);
     outputTensor.setHostValue(8.0f, 0, 1, 1, 1);
 
-    // Set asymmetric weight values for grouped convolution
     // Group 0: weight = [0.5, 1.0] (1x2 kernel for input channel 0 -> output channel 0)
     weightTensor.setHostValue(0.5f, 0, 0, 0, 0);
     weightTensor.setHostValue(1.0f, 0, 0, 0, 1);
@@ -1497,7 +1456,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataGroupedAsymmetricKerne
     CpuFpReferenceConvolution::dgrad<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify grouped convolution results with asymmetric kernel
     // Group 0 (input channel 0): gradOutput[0] convolved with weight[0]
     // Position (0,0): gradOutput[0,0,0,0] * weight[0,0,0,0] = 1.0 * 0.5 = 0.5
     EXPECT_FLOAT_EQ(inputTensor.getHostValue(0, 0, 0, 0), 0.5f);
@@ -1564,14 +1522,12 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataStrides)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataDilation)
 {
-    // Test backward data convolution with dilation = 2
     // Input: 1x1x5x5, Weight: 1x1x3x3, Output: 1x1x1x1
     // With dilation=2, the effective kernel size becomes 5x5 (3x3 kernel with gaps)
     Tensor<float> inputTensor({1, 1, 5, 5});
     Tensor<float> weightTensor({1, 1, 3, 3});
     Tensor<float> outputTensor({1, 1, 1, 1});
 
-    // Set gradient output value
     outputTensor.setHostValue(1.0f, 0, 0, 0, 0);
 
     std::array<float, 9> weightData = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f};
@@ -1611,13 +1567,11 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataDilation)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataPadding)
 {
-    // Test backward data convolution with padding = 1
     // Input: 1x1x4x4, Weight: 1x1x3x3, Output: 1x1x4x4 (same size due to padding)
     Tensor<float> inputTensor({1, 1, 4, 4});
     Tensor<float> weightTensor({1, 1, 3, 3});
     Tensor<float> outputTensor({1, 1, 4, 4});
 
-    // Set gradient output values in a simple pattern
     for(int h = 0; h < 4; ++h)
     {
         for(int w = 0; w < 4; ++w)
@@ -1626,7 +1580,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataPadding)
         }
     }
 
-    // Set weight values: simple 3x3 kernel
     std::array<float, 9> weightData = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f};
     for(size_t i = 0; i < weightData.size(); ++i)
     {
@@ -1644,26 +1597,22 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataPadding)
     // Corner elements should have fewer contributions due to padding
     // Center elements should have more contributions
 
-    // Test corner elements (should have fewer contributions)
     EXPECT_GT(inputTensor.getHostValue(0, 0, 0, 0), 0.0f);
     EXPECT_GT(inputTensor.getHostValue(0, 0, 0, 3), 0.0f);
     EXPECT_GT(inputTensor.getHostValue(0, 0, 3, 0), 0.0f);
     EXPECT_GT(inputTensor.getHostValue(0, 0, 3, 3), 0.0f);
 
-    // Test center elements (should have more contributions)
     EXPECT_GT(inputTensor.getHostValue(0, 0, 1, 1), inputTensor.getHostValue(0, 0, 0, 0));
     EXPECT_GT(inputTensor.getHostValue(0, 0, 2, 2), inputTensor.getHostValue(0, 0, 0, 0));
 }
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataPaddingAsymmetric)
 {
-    // Test backward data convolution with asymmetric padding
     // Input: 1x1x3x4, Weight: 1x1x2x2, Output: 1x1x4x5 (with uniform padding [1,1])
     Tensor<float> inputTensor({1, 1, 3, 4});
     Tensor<float> weightTensor({1, 1, 2, 2});
     Tensor<float> outputTensor({1, 1, 4, 5});
 
-    // Set gradient output values
     for(int h = 0; h < 4; ++h)
     {
         for(int w = 0; w < 5; ++w)
@@ -1672,7 +1621,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataPaddingAsymmetric)
         }
     }
 
-    // Set weight values: simple 2x2 kernel
     std::array<float, 4> weightData = {1.0f, 2.0f, 3.0f, 4.0f};
     for(size_t i = 0; i < weightData.size(); ++i)
     {
@@ -1698,19 +1646,16 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataPaddingAsymmetric)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdDataPaddingZero)
 {
-    // Test backward data convolution with zero padding (no padding)
     // Input: 1x1x3x3, Weight: 1x1x2x2, Output: 1x1x2x2
     Tensor<float> inputTensor({1, 1, 3, 3});
     Tensor<float> weightTensor({1, 1, 2, 2});
     Tensor<float> outputTensor({1, 1, 2, 2});
 
-    // Set gradient output values
     outputTensor.setHostValue(1.0f, 0, 0, 0, 0);
     outputTensor.setHostValue(2.0f, 0, 0, 0, 1);
     outputTensor.setHostValue(3.0f, 0, 0, 1, 0);
     outputTensor.setHostValue(4.0f, 0, 0, 1, 1);
 
-    // Set weight values: simple 2x2 kernel
     std::array<float, 4> weightData = {1.0f, 1.0f, 1.0f, 1.0f};
     for(size_t i = 0; i < weightData.size(); ++i)
     {
@@ -1755,13 +1700,11 @@ TYPED_TEST(CpuFpReferenceConvolutionWrwBasic, TypesConvolutionWrwBasic)
     Tensor<TypeParam> gradWeightTensor({1, 1, 1, 1});
     Tensor<TypeParam> gradOutputTensor({1, 1, 2, 2});
 
-    // Set input values: [1, 2; 3, 4]
     inputTensor.setHostValue(safeTestTypeCast<TypeParam>(1.0), 0, 0, 0, 0);
     inputTensor.setHostValue(safeTestTypeCast<TypeParam>(2.0), 0, 0, 0, 1);
     inputTensor.setHostValue(safeTestTypeCast<TypeParam>(3.0), 0, 0, 1, 0);
     inputTensor.setHostValue(safeTestTypeCast<TypeParam>(4.0), 0, 0, 1, 1);
 
-    // Set gradient output values: [1; 1; 1; 1]
     gradOutputTensor.setHostValue(safeTestTypeCast<TypeParam>(1.0), 0, 0, 0, 0);
     gradOutputTensor.setHostValue(safeTestTypeCast<TypeParam>(1.0), 0, 0, 0, 1);
     gradOutputTensor.setHostValue(safeTestTypeCast<TypeParam>(1.0), 0, 0, 1, 0);
@@ -1798,7 +1741,6 @@ TYPED_TEST(CpuFpReferenceConvolutionWrwBasic, TypesConvolutionWrwBasic)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightMultiBatch)
 {
-    // Test wgrad with multiple batches (minimal size: 2 batches)
     // Input: 2x1x2x2 (2 batches, 1 input channel, 2x2 spatial)
     // Weight: 1x1x1x1 (1 output channel, 1 input channel, 1x1 kernel)
     // GradOutput: 2x1x2x2 (2 batches, 1 output channel, 2x2 spatial)
@@ -1836,7 +1778,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightMultiBatch)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightMultiChannel)
 {
-    // Test wgrad with multiple input/output channels (minimal size)
     // Input: 1x2x2x2 (1 batch, 2 input channels, 2x2 spatial)
     // Weight: 2x2x1x1 (2 output channels, 2 input channels, 1x1 kernel)
     // GradOutput: 1x2x2x2 (1 batch, 2 output channels, 2x2 spatial)
@@ -1890,7 +1831,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightMultiChannel)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightGrouped)
 {
-    // Test wgrad with groups (minimal size)
     // Input: 1x2x2x2 (1 batch, 2 input channels, 2x2 spatial)
     // Weight: 2x1x1x1 (2 output channels, 1 input channel per group, 1x1 kernel)
     // GradOutput: 1x2x2x2 (1 batch, 2 output channels, 2x2 spatial)
@@ -1938,7 +1878,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightGrouped)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightAsymmetricPadding)
 {
-    // Test wgrad with asymmetric padding (minimal tensor sizes)
     // Input: 1x1x2x2 (1 batch, 1 input channel, 2x2 spatial)
     // Weight: 1x1x1x1 (1 output channel, 1 input channel, 1x1 kernel)
     // GradOutput: 1x1x3x4 (1 batch, 1 output channel, 3x4 spatial with asymmetric padding)
@@ -1946,13 +1885,11 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightAsymmetricPadding)
     Tensor<float> gradWeightTensor({1, 1, 1, 1});
     Tensor<float> gradOutputTensor({1, 1, 4, 5});
 
-    // Set input values: [1, 2; 3, 4]
     inputTensor.setHostValue(1.0f, 0, 0, 0, 0);
     inputTensor.setHostValue(2.0f, 0, 0, 0, 1);
     inputTensor.setHostValue(3.0f, 0, 0, 1, 0);
     inputTensor.setHostValue(4.0f, 0, 0, 1, 1);
 
-    // Set uniform gradient output values: all 0.1
     gradOutputTensor.fillWithValue(0.1f);
 
     // Initialize weight gradient to zero
@@ -1977,7 +1914,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightAsymmetricPadding)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightStrides)
 {
-    // Test wgrad with strides (minimal size)
     // Input: 1x1x3x3 (1 batch, 1 input channel, 3x3 spatial)
     // Weight: 1x1x2x2 (1 output channel, 1 input channel, 2x2 kernel)
     // GradOutput: 1x1x1x1 (1 batch, 1 output channel, 1x1 spatial with stride=2)
@@ -2021,7 +1957,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightStrides)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightDilations)
 {
-    // Test wgrad with dilations (minimal size)
     // Input: 1x1x3x3 (1 batch, 1 input channel, 3x3 spatial)
     // Weight: 1x1x2x2 (1 output channel, 1 input channel, 2x2 kernel)
     // GradOutput: 1x1x1x1 (1 batch, 1 output channel, 1x1 spatial with dilation=2)
@@ -2063,7 +1998,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightDilations)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightPadding)
 {
-    // Test wgrad with padding (minimal size)
     // Input: 1x1x2x2 (1 batch, 1 input channel, 2x2 spatial)
     // Weight: 1x1x2x2 (1 output channel, 1 input channel, 2x2 kernel)
     // GradOutput: 1x1x3x3 (1 batch, 1 output channel, 3x3 spatial with padding=1)
@@ -2100,7 +2034,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightPadding)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightAsymmetricInput)
 {
-    // Test wgrad with asymmetric input dimensions (minimal size)
     // Input: 1x1x2x3 (1 batch, 1 input channel, 2x3 spatial - asymmetric)
     // Weight: 1x1x1x2 (1 output channel, 1 input channel, 1x2 kernel - asymmetric)
     // GradOutput: 1x1x2x2 (1 batch, 1 output channel, 2x2 spatial)
@@ -2144,7 +2077,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightAsymmetricInput)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightAsymmetricKernel)
 {
-    // Test wgrad with asymmetric kernel dimensions (minimal size)
     // Input: 1x1x3x2 (1 batch, 1 input channel, 3x2 spatial)
     // Weight: 1x1x2x1 (1 output channel, 1 input channel, 2x1 kernel - asymmetric)
     // GradOutput: 1x1x2x2 (1 batch, 1 output channel, 2x2 spatial)
@@ -2188,18 +2120,15 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvBwdWeightAsymmetricKernel)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight1D)
 {
-    // Test 1D backward weight convolution
     Tensor<float> inputTensor({1, 1, 6});
     Tensor<float> weightTensor({1, 1, 3});
     Tensor<float> outputTensor({1, 1, 4});
 
-    // Set input values
     for(int i = 0; i < 6; ++i)
     {
         inputTensor.setHostValue(static_cast<float>(i + 1), 0, 0, i);
     }
 
-    // Set gradient output values
     for(int i = 0; i < 4; ++i)
     {
         outputTensor.setHostValue(static_cast<float>(i + 1), 0, 0, i);
@@ -2212,7 +2141,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight1D)
     CpuFpReferenceConvolution::wgrad<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify weight gradient computation
     // Weight[0] = sum(input[0:3] * output) = 1*1 + 2*2 + 3*3 + 4*4 = 30
     // Weight[1] = sum(input[1:4] * output) = 2*1 + 3*2 + 4*3 + 5*4 = 40
     // Weight[2] = sum(input[2:5] * output) = 3*1 + 4*2 + 5*3 + 6*4 = 50
@@ -2223,7 +2151,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight1D)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight3D)
 {
-    // Test 3D backward weight convolution with minimal tensor sizes
     // Input: 1x1x2x2x2 (1 batch, 1 input channel, 2x2x2 spatial)
     // Weight: 1x1x2x2x2 (1 output channel, 1 input channel, 2x2x2 kernel)
     // GradOutput: 1x1x1x1x1 (1 batch, 1 output channel, 1x1x1 spatial)
@@ -2231,7 +2158,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight3D)
     Tensor<float> gradWeightTensor({1, 1, 2, 2, 2});
     Tensor<float> gradOutputTensor({1, 1, 1, 1, 1});
 
-    // Set input values sequentially: [1, 2, 3, 4, 5, 6, 7, 8]
     // This creates a simple pattern for verification
     float inputValue = 1.0f;
     for(int d = 0; d < 2; ++d)
@@ -2246,7 +2172,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight3D)
         }
     }
 
-    // Set uniform gradient output: 1.0
     // This simplifies the calculation: weight gradient = input value * 1.0 = input value
     gradOutputTensor.setHostValue(1.0f, 0, 0, 0, 0, 0);
 
@@ -2260,7 +2185,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight3D)
     CpuFpReferenceConvolution::wgrad<float, float, float, float>(
         inputTensor, gradWeightTensor, gradOutputTensor, strides, dilations, padding);
 
-    // Verify weight gradients: each should equal the corresponding input value
     // Since gradOutput = 1.0, weight_grad[d,h,w] = input[d,h,w] * gradOutput = input[d,h,w]
     EXPECT_FLOAT_EQ(gradWeightTensor.getHostValue(0, 0, 0, 0, 0), 1.0f); // input[0,0,0]
     EXPECT_FLOAT_EQ(gradWeightTensor.getHostValue(0, 0, 0, 0, 1), 2.0f); // input[0,0,1]
@@ -2274,18 +2198,15 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight3D)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdData1D)
 {
-    // Test 1D backward data convolution
     Tensor<float> inputTensor({1, 1, 6});
     Tensor<float> weightTensor({1, 1, 3});
     Tensor<float> outputTensor({1, 1, 4});
 
-    // Set gradient output values
     for(int i = 0; i < 4; ++i)
     {
         outputTensor.setHostValue(static_cast<float>(i + 1), 0, 0, i);
     }
 
-    // Set weight values
     weightTensor.setHostValue(1.0f, 0, 0, 0);
     weightTensor.setHostValue(2.0f, 0, 0, 1);
     weightTensor.setHostValue(3.0f, 0, 0, 2);
@@ -2297,7 +2218,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdData1D)
     CpuFpReferenceConvolution::dgrad<float, float, float, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify gradient computation
     // Position 0: 1*1 = 1
     // Position 1: 1*2 + 2*1 = 4
     // Position 2: 1*3 + 2*2 + 3*1 = 10
@@ -2313,18 +2233,15 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdData1D)
 }
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdData1DPadding)
 {
-    // Test 1D backward data convolution with padding
     Tensor<float> inputTensor({1, 1, 5});
     Tensor<float> weightTensor({1, 1, 3});
     Tensor<float> outputTensor({1, 1, 5}); // Same size due to padding
 
-    // Set gradient output values
     for(int i = 0; i < 5; ++i)
     {
         outputTensor.setHostValue(1.0f, 0, 0, i);
     }
 
-    // Set weight values
     weightTensor.setHostValue(1.0f, 0, 0, 0);
     weightTensor.setHostValue(2.0f, 0, 0, 1);
     weightTensor.setHostValue(1.0f, 0, 0, 2);
@@ -2348,18 +2265,15 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdData1DPadding)
 
 TEST(TestCpuFpReferenceConvolutionBfp16, ConvolutionBwdData3D)
 {
-    // Test 3D backward data convolution with bfp16
     Tensor<bfloat16> inputTensor({1, 1, 2, 2, 2});
     Tensor<bfloat16> weightTensor({1, 1, 1, 1, 1});
     Tensor<bfloat16> outputTensor({1, 1, 2, 2, 2});
 
-    // Set gradient output values
     for(int i = 0; i < 8; ++i)
     {
         outputTensor.memory().hostData()[i] = bfloat16(1.0f);
     }
 
-    // Set weight value
     weightTensor.setHostValue(2.0_bf, 0, 0, 0, 0, 0);
 
     const std::vector<int64_t> strides = {1, 1, 1};
@@ -2369,7 +2283,6 @@ TEST(TestCpuFpReferenceConvolutionBfp16, ConvolutionBwdData3D)
     CpuFpReferenceConvolution::dgrad<bfloat16, bfloat16, bfloat16, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify all values are 2.0 (gradOutput * weight)
     for(int i = 0; i < 8; ++i)
     {
         EXPECT_FLOAT_EQ(static_cast<float>(inputTensor.memory().hostData()[i]), 2.0f);
@@ -2378,18 +2291,15 @@ TEST(TestCpuFpReferenceConvolutionBfp16, ConvolutionBwdData3D)
 
 TEST(TestCpuFpReferenceConvolutionBfp16, ConvolutionBwdData3DNdhwc)
 {
-    // Test 3D backward data convolution with bfp16
     Tensor<bfloat16> inputTensor({1, 1, 2, 2, 2}, TensorLayout::NDHWC);
     Tensor<bfloat16> weightTensor({1, 1, 1, 1, 1}, TensorLayout::NDHWC);
     Tensor<bfloat16> outputTensor({1, 1, 2, 2, 2}, TensorLayout::NDHWC);
 
-    // Set gradient output values
     for(int i = 0; i < 8; ++i)
     {
         outputTensor.memory().hostData()[i] = bfloat16(1.0f);
     }
 
-    // Set weight value
     weightTensor.setHostValue(2.0_bf, 0, 0, 0, 0, 0);
 
     const std::vector<int64_t> strides = {1, 1, 1};
@@ -2399,7 +2309,6 @@ TEST(TestCpuFpReferenceConvolutionBfp16, ConvolutionBwdData3DNdhwc)
     CpuFpReferenceConvolution::dgrad<bfloat16, bfloat16, bfloat16, float>(
         inputTensor, weightTensor, outputTensor, strides, dilations, padding);
 
-    // Verify all values are 2.0 (gradOutput * weight)
     for(int i = 0; i < 8; ++i)
     {
         EXPECT_FLOAT_EQ(static_cast<float>(inputTensor.memory().hostData()[i]), 2.0f);
@@ -2408,17 +2317,14 @@ TEST(TestCpuFpReferenceConvolutionBfp16, ConvolutionBwdData3DNdhwc)
 
 TEST(TestCpuFpReferenceConvolutionFp64, ConvolutionBwdData1D)
 {
-    // Test 1D backward data convolution with fp64
     Tensor<double> inputTensor({1, 1, 4});
     Tensor<double> weightTensor({1, 1, 2});
     Tensor<double> outputTensor({1, 1, 3});
 
-    // Set gradient output values
     outputTensor.setHostValue(1.0, 0, 0, 0);
     outputTensor.setHostValue(2.0, 0, 0, 1);
     outputTensor.setHostValue(3.0, 0, 0, 2);
 
-    // Set weight values
     weightTensor.setHostValue(0.5, 0, 0, 0);
     weightTensor.setHostValue(1.5, 0, 0, 1);
 
@@ -2438,7 +2344,6 @@ TEST(TestCpuFpReferenceConvolutionFp64, ConvolutionBwdData1D)
 
 TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdData2DAsymmetricPadding)
 {
-    // Test backward data convolution with asymmetric padding
     Tensor<float> inputTensor({1, 1, 3, 3});
     Tensor<float> weightTensor({1, 1, 2, 2});
     Tensor<float> outputTensor({1, 1, 4, 5}); // Gradient output with asymmetric size
@@ -2489,7 +2394,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdData3DAsymmetricPadding)
     const std::vector<int64_t> prePadding = {1, 0, 1};
     const std::vector<int64_t> postPadding = {1, 0, 2};
 
-    // Test 3D backward data convolution with asymmetric padding
     // 1, 1, 4, 2, 5 with paddings
     Tensor<float> inputTensor({1, 1, 2, 2, 2});
     Tensor<float> weightTensor({1, 1, 2, 2, 2});
@@ -2552,7 +2456,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DInvalidOutputDim)
     const std::vector<int64_t> prePadding = {1, 0, 1};
     const std::vector<int64_t> postPadding = {1, 0, 2};
 
-    // Test 3D forward convolution with asymmetric padding
     // The output tensor's height (2) is invalid for the given input (height 2) and kernel (height 2).
     // The expected output height is 1. This test verifies that an exception is thrown.
     Tensor<float> inputTensor({1, 1, 2, 2, 2});
@@ -2579,7 +2482,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdData3DInvalidOutputDim)
     const std::vector<int64_t> prePadding = {1, 0, 1};
     const std::vector<int64_t> postPadding = {1, 0, 2};
 
-    // Test 3D backward data convolution with asymmetric padding
     // The output tensor's height (2) is invalid for the given input (height 2) and kernel (height 2).
     // The expected output height is 1. This test verifies that an exception is thrown.
     Tensor<float> inputTensor({1, 1, 2, 2, 2});
@@ -2600,7 +2502,6 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight3DInvalidOutputDim)
     const std::vector<int64_t> prePadding = {1, 0, 1};
     const std::vector<int64_t> postPadding = {1, 0, 2};
 
-    // Test 3D backward weight convolution with asymmetric padding
     // The output tensor's height (2) is invalid for the given input (height 2) and kernel (height 2).
     // The expected output height is 1. This test verifies that an exception is thrown.
     const Tensor<float> inputTensor({1, 1, 2, 2, 2});

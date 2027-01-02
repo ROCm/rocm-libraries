@@ -26,11 +26,9 @@ inline Error createKnobSettingDescriptor(const hipdnn_frontend::KnobSetting& set
                 "Failed to create knob setting descriptor for " + setting.knobId()};
     }
 
-    // Set knob ID
     HIPDNN_CHECK_ERROR(setDescriptorAttrString(
         desc.get(), HIPDNN_ATTR_KNOB_CHOICE_KNOB_TYPE, setting.knobId(), "knob ID"));
 
-    // Set knob value, dispatching on the variant type
     HIPDNN_CHECK_ERROR(std::visit(
         [&](auto&& val) -> Error {
             using T = std::decay_t<decltype(val)>;

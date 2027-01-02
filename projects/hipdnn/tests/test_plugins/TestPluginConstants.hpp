@@ -11,7 +11,6 @@
 
 namespace hipdnn_tests::plugin_constants
 {
-// Test plugin directory constants relative to backend library location
 inline const std::string& getTestPluginDefaultDir()
 {
     static const std::string s_defaultDir
@@ -26,7 +25,6 @@ inline const std::string& getTestPluginCustomDir()
     return s_customDir;
 }
 
-// Compose full plugin path with existence checking
 inline std::string getTestCustomFilepathForPlugin(const char* pluginName)
 {
     namespace fs = std::filesystem;
@@ -158,7 +156,6 @@ inline const std::string& testIncompatibleVersionPluginPath()
     return s_testIncompatibleVersionPluginPath;
 }
 
-// Override-execute fake-plugin paths.
 inline const std::string& testOverrideImplementingPluginPath()
 {
     static const std::string s_path
@@ -166,7 +163,6 @@ inline const std::string& testOverrideImplementingPluginPath()
     return s_path;
 }
 
-// Runtime pass-by-value fake reports K_PASS_BY_VALUE_MIN_API_VERSION ("1.2.0").
 inline const std::string& testPassByValuePluginPath()
 {
     static const std::string s_path
@@ -174,8 +170,6 @@ inline const std::string& testPassByValuePluginPath()
     return s_path;
 }
 
-// Runtime pass-by-value RECORDER fake reports "1.2.0" and records the host scalar
-// it resolves from device_buffers at execute, for delivery verification.
 #ifdef TEST_PASS_BY_VALUE_RECORDER_PLUGIN_NAME
 inline const std::string& testPassByValueRecorderPluginPath()
 {

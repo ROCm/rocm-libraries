@@ -33,11 +33,10 @@ bool SampleRunner::operator()(const TensorLayout& layout)
               << (config.cpuValidation ? " (with CPU validation)" : "")
               << (config.useRuntimePassByValue ? " [runtime-pass-by-value]" : "") << "...\n";
 
-    // Input dimensions
-    const int64_t n = !config.dims.empty() ? config.dims[0] : 16; // BATCH SIZE
-    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16; // CHANNELS (FEATURES)
-    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16; // HEIGHT (SPATIAL DIMENSION)
-    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16; // WIDTH (SPATIAL DIMENSION)
+    const int64_t n = !config.dims.empty() ? config.dims[0] : 16;
+    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16;
+    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16;
+    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16;
 
     const auto graph = std::make_shared<graph::Graph>();
     graph->set_io_data_type(inputType)
@@ -63,8 +62,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     epsilon->set_dim({1}).set_stride({1}).set_data_type(getDataTypeEnumFromType<double>());
     if(config.useRuntimePassByValue)
     {
-        // No baked value; the value is supplied as a host pointer in the variant pack at
-        // execute() instead.
         epsilon->set_as_runtime_parameter();
     }
     else
@@ -72,14 +69,12 @@ bool SampleRunner::operator()(const TensorLayout& layout)
         epsilon->set_compile_time_constant(EPSILON);
     }
 
-    // Step 1: Batchnorm Inference with Variance
     auto bnAttributes = graph::BatchnormInferenceAttributesVarianceExt();
     bnAttributes.set_name("bn_inference_variance_ext_node");
 
     const auto y = graph->batchnorm_inference_variance_ext(
         x, mean, variance, scale, bias, epsilon, bnAttributes);
 
-    // Step 2: Pointwise ReLU Activation
     auto pwAttributes = graph::PointwiseAttributes();
     pwAttributes.set_name("activation_node");
     pwAttributes.set_mode(PointwiseMode::RELU_FWD);
@@ -91,7 +86,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     HIPDNN_FE_CHECK_SKIPPABLE(graph->build(handle));
     std::cout << "Graph build successful.\n";
 
-    // Allocate tensors
     utilities::Tensor<InputType> xTensor(x->get_dim(), layout);
     utilities::Tensor<ComputeType> scaleTensor(scale->get_dim());
     utilities::Tensor<ComputeType> biasTensor(bias->get_dim());
@@ -99,7 +93,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     utilities::Tensor<ComputeType> varianceTensor(variance->get_dim());
     utilities::Tensor<OutputType> activatedYTensor(activatedY->get_dim(), layout);
 
-    // Initialize tensors
     xTensor.fillWithRandomValues(static_cast<InputType>(0.0f), static_cast<InputType>(1.0f));
     scaleTensor.fillWithRandomValues(static_cast<ComputeType>(0.0f),
                                      static_cast<ComputeType>(1.0f));
@@ -108,7 +101,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     varianceTensor.fillWithRandomValues(static_cast<ComputeType>(0.1f),
                                         static_cast<ComputeType>(1.0f));
 
-    // Build variant pack
     std::unordered_map<int64_t, void*> variantPack;
     variantPack[x->get_uid()] = xTensor.memory().deviceData();
     variantPack[scale->get_uid()] = scaleTensor.memory().deviceData();
@@ -141,10 +133,8 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     const auto runCpuValidation = [&]() -> bool {
         std::cout << "Running CPU reference validation using CpuReferenceGraphExecutor...\n";
 
-        // Create reference tensor
         utilities::Tensor<OutputType> activatedYRefTensor(activatedY->get_dim(), layout);
 
-        // Build variant pack for CPU execution (using host pointers)
         std::unordered_map<int64_t, void*> cpuVariantPack{
             {x->get_uid(), xTensor.memory().hostData()},
             {scale->get_uid(), scaleTensor.memory().hostData()},
@@ -158,7 +148,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
             cpuVariantPack[epsilon->get_uid()] = &epsilonVal;
         }
 
-        // Execute on CPU using graph executor
         auto [serializedGraph, serErr] = graph->to_binary();
         if(serErr.is_bad())
         {

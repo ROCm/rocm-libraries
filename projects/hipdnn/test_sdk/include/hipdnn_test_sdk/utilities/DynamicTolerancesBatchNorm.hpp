@@ -195,7 +195,6 @@ float calculateBatchnormMeanTolerance(double xMin, double xMax, int64_t nElement
         tolerance += inputCastError / static_cast<double>(nhw);
     }
 
-    // Output casting.
     tolerance += computeOutputCastingError<OutputType, ComputeType>(maxAbsX);
 
     validateToleranceRange<OutputType>(tolerance);
@@ -514,7 +513,6 @@ float calculateBatchnormBackwardDbiasTolerance(double dyMin,
     const double signalBound = static_cast<double>(nhw) * maxAbsDy;
     double tolerance = gammaNHW * maxAbsDy;
 
-    // Input casting error (single tensor, factor 1).
     tolerance += computeInputCastingError<InputType, ComputeType>(signalBound, 1);
 
     // Output casting error: max output magnitude ~ NHW * max|dy|.
@@ -591,10 +589,8 @@ float calculateBatchnormBackwardDscaleTolerance(double dyMin,
     const double signalBound = static_cast<double>(nhw) * maxAbsXHat * maxAbsDy;
     double tolerance = (gammaNHW + epsilon) * maxAbsXHat * maxAbsDy;
 
-    // Input casting error (two operands xHat and dy, factor 2).
     tolerance += computeInputCastingError<InputType, ComputeType>(signalBound, 2);
 
-    // Output casting error.
     tolerance += computeOutputCastingError<OutputType, ComputeType>(signalBound);
 
     validateToleranceRange<OutputType>(tolerance);
@@ -664,15 +660,12 @@ float calculateBatchnormBackwardDxTolerance(double dyMin,
         return 0.0f;
     }
 
-    // Estimate xHat magnitude
     const double varEstimate = std::max(maxAbsX * maxAbsX, epsilonBn);
     const double invVarEstimate = 1.0 / std::sqrt(varEstimate + epsilonBn);
     const double maxAbsXHat = maxAbsX * invVarEstimate;
 
-    // scalarCoef = |scale| * invVar
     const double scalarCoef = maxAbsScale * invVarEstimate;
 
-    // Accumulation errors for the two reductions
     const double deltaMeanDy = (gammaNHW + epsilon) * maxAbsDy;
     const double deltaMeanDyXhat = (gammaNHW + 2.0 * epsilon) * maxAbsXHat * maxAbsDy;
 
@@ -694,13 +687,10 @@ float calculateBatchnormBackwardDxTolerance(double dyMin,
         = scalarCoef * (deltaMeanDy + maxAbsXHat * deltaMeanDyXhat + ELEM_OPS * epsilon * maxAbsE)
           + SCALE_OPS * epsilon * scalarCoef * maxAbsE;
 
-    // maxAbsDx for casting bounds
     const double maxAbsDx = scalarCoef * maxAbsE;
 
-    // Input casting error (two inputs: dy and x, factor 2).
     tolerance += computeInputCastingError<InputType, ComputeType>(maxAbsDx, 2);
 
-    // Output casting error.
     tolerance += computeOutputCastingError<OutputType, ComputeType>(maxAbsDx);
 
     validateToleranceRange<OutputType>(tolerance);

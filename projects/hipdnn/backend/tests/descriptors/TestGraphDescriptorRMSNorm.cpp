@@ -296,8 +296,6 @@ TEST_F(TestGraphDescriptorRMSNorm, ComputeDataTypePreserved)
     EXPECT_EQ(rmsnormAttrs->y_tensor_uid, K_RMSNORM_TENSOR_Y_UID);
 }
 
-// Verifies that an INFERENCE-mode operation (no bias, no inv_rms) serializes
-// correctly with only 4 tensors and no optional uid fields set.
 TEST_F(TestGraphDescriptorRMSNorm, BuildFromOperationWithoutOptionalTensors)
 {
     const auto xDesc = createFinalizedTensor(
@@ -311,7 +309,6 @@ TEST_F(TestGraphDescriptorRMSNorm, BuildFromOperationWithoutOptionalTensors)
     const auto yDesc = createFinalizedTensor(
         K_RMSNORM_TENSOR_Y_UID, toVec(K_RMSNORM_TENSOR_Y_DIMS), toVec(K_RMSNORM_TENSOR_Y_STRIDES));
 
-    // Pass nullptr for optional bias and inv_rms (INFERENCE mode)
     const auto rmsnormOp = createFinalizedRMSNormOp(xDesc.get(),
                                                     scaleDesc.get(),
                                                     epsilonDesc.get(),
@@ -338,7 +335,7 @@ TEST_F(TestGraphDescriptorRMSNorm, BuildFromOperationWithoutOptionalTensors)
     const auto graphT = UnPackGraph(serialized.ptr);
 
     ASSERT_EQ(graphT->nodes.size(), 1);
-    ASSERT_EQ(graphT->tensors.size(), 4); // x, scale, epsilon, y only
+    ASSERT_EQ(graphT->tensors.size(), 4);
 
     auto* rmsnormAttrs = graphT->nodes[0]->attributes.AsRMSNormAttributes();
     ASSERT_NE(rmsnormAttrs, nullptr);
@@ -352,8 +349,6 @@ TEST_F(TestGraphDescriptorRMSNorm, BuildFromOperationWithoutOptionalTensors)
     EXPECT_EQ(rmsnormAttrs->forward_phase, NormFwdPhase::INFERENCE);
 }
 
-// Verifies that the operation name set via HIPDNN_ATTR_OPERATION_NAME_EXT is
-// preserved in the serialized FlatBuffer graph node.
 TEST_F(TestGraphDescriptorRMSNorm, NamePreservedInFlatBuffer)
 {
     const auto xDesc = createFinalizedTensor(

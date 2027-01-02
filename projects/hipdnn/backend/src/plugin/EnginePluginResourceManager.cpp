@@ -45,7 +45,6 @@ namespace plugin
 namespace
 {
 
-// Static storage for engine plugin configuration
 std::mutex gEngineMutex;
 PluginLoadingConfig gEngineConfig;
 std::weak_ptr<EnginePluginManager> gEngineWeakPtr;
@@ -99,7 +98,6 @@ bool everyKnobValueIsPresent(const hipdnn_flatbuffers_sdk::data_objects::EngineC
 
 } // namespace
 
-// Static accessor implementations for CRTP base class
 std::mutex& EnginePluginResourceManager::getMutex()
 {
     return gEngineMutex;
@@ -338,7 +336,6 @@ EnginePluginResourceManager::EnginePluginResourceManager(std::shared_ptr<EngineP
         return;
     }
 
-    // Helper to safely destroy a handle during error cleanup, logging any failures
     const auto safeDestroyHandle = [](const EnginePlugin* plugin,
                                       hipdnnEnginePluginHandle_t handle) {
         try
@@ -359,7 +356,6 @@ EnginePluginResourceManager::EnginePluginResourceManager(std::shared_ptr<EngineP
         }
     };
 
-    // Create plugin handles
     const auto& plugins = _pm->getPlugins();
     for(const auto& plugin : plugins)
     {
@@ -407,7 +403,6 @@ EnginePluginResourceManager::EnginePluginResourceManager(std::shared_ptr<EngineP
 
 EnginePluginResourceManager::~EnginePluginResourceManager()
 {
-    // Lambda to safely destroy a handle, catching all errors
     const auto safeDestroyHandle = [](const EnginePlugin* plugin,
                                       hipdnnEnginePluginHandle_t handle) {
         try
@@ -428,7 +423,6 @@ EnginePluginResourceManager::~EnginePluginResourceManager()
         }
     };
 
-    // Destroy plugin handles
     for(const auto& [handle, plugin] : _handleToPlugin)
     {
         safeDestroyHandle(plugin, handle);
@@ -442,7 +436,6 @@ EnginePluginResourceManager::EnginePluginResourceManager(
     , _cachedEngineInfos(std::move(other._cachedEngineInfos))
     , _cachedEngineIdsByName(std::move(other._cachedEngineIdsByName))
 {
-    // Move base class member explicitly
     _pm = std::move(other._pm);
 }
 

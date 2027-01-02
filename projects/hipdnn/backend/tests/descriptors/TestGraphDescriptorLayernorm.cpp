@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized LayernormOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedLayernormOp(HipdnnBackendDescriptor* xDesc,
                                HipdnnBackendDescriptor* scaleDesc,
@@ -173,7 +172,6 @@ TEST_F(TestGraphDescriptorLayernorm, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -186,17 +184,14 @@ TEST_F(TestGraphDescriptorLayernorm, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 7);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::LayernormAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsLayernormAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify compute_data_type and forward_phase on the node
     const auto& node = *graphT->nodes[0];
     EXPECT_EQ(node.compute_data_type, DataType::FLOAT);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->x_tensor_uid, K_LAYERNORM_TENSOR_X_UID);
     EXPECT_EQ(attrs->scale_tensor_uid, K_LAYERNORM_TENSOR_SCALE_UID);
     EXPECT_EQ(attrs->bias_tensor_uid, K_LAYERNORM_TENSOR_BIAS_UID);
@@ -289,7 +284,6 @@ TEST_F(TestGraphDescriptorLayernorm, BuildFromOperationWithoutOptionalTensors)
     const auto yDesc = createFinalizedTensor(K_LAYERNORM_TENSOR_Y_UID,
                                              toVec(K_LAYERNORM_TENSOR_Y_DIMS),
                                              toVec(K_LAYERNORM_TENSOR_Y_STRIDES));
-    // Pass nullptr for optional mean and inv_variance
     const auto opDesc = createFinalizedLayernormOp(xDesc.get(),
                                                    scaleDesc.get(),
                                                    biasDesc.get(),

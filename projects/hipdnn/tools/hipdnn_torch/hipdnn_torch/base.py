@@ -141,7 +141,6 @@ class OpOverride:
         self._fallbacks = {}  # reason -> count (the "gaps" tally)
         self.state = None  # bootstrap.State, set on install()
 
-    # -- convenience --------------------------------------------------------
     @property
     def installed(self) -> bool:
         return self._installed
@@ -154,7 +153,6 @@ class OpOverride:
         name = getattr(dtype, "__name__", None) or str(dtype)
         if name.startswith("torch."):
             name = name[len("torch.") :]
-        # float32->f32, float16->f16, bfloat16->bf16, float8_e4m3fn->f8_e4m3fn
         name = name.replace("bfloat", "bf").replace("float", "f")
         return name
 
@@ -184,7 +182,6 @@ class OpOverride:
         Takes no lock."""
         return key in self._graph_cache
 
-    # -- graph build / execute (shared across every op) ---------------------
     def _cached_graph(self, key, build, describe, device):
         """Return a cached ``{"graph", "ws", "engine"}`` for ``key``; on a miss,
         call ``build()`` (subclass returns a wired-but-unbuilt ``Graph``), run the
@@ -337,7 +334,6 @@ class OpOverride:
         if err.is_bad():
             raise NotApplicable(f"execute: {err.get_message()}")
 
-    # -- census + fallback logging ------------------------------------------
     def _row(self, key) -> dict:
         return self._census.setdefault(key, {"aot": 0, "native": 0})
 
@@ -383,7 +379,6 @@ class OpOverride:
         self._locked(_update)
         log.log(level, "%s -> native fallback [%s]: %s", self.op_name, key, reason)
 
-    # -- install / uninstall ------------------------------------------------
     def install(self) -> None:
         if self._installed:
             return

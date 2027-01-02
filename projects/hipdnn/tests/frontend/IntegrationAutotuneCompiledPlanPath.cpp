@@ -1,10 +1,6 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Integration tests for the compiled-plan autotune path:
-// create_execution_plans() -> build_plans(ALL) -> autotune() -> execute().
-// Also tests the manual benchmark loop using plan-indexed access APIs.
-
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <memory>
@@ -25,7 +21,6 @@ namespace
 
 using IntegrationAutotuneCompiledPlanPath = hipdnn_tests::AutotuneIntegrationFixture;
 
-// Test: compiled-plan path autotune end-to-end workflow
 TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneEndToEnd)
 {
     ConvGraphBundle bundle;
@@ -58,7 +53,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneEndToEnd)
     buildWorkspaceAndExecute(bundle);
 }
 
-// Test: EXHAUSTIVE mode is rejected on the compiled-plan path
 TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneExhaustiveBlocked)
 {
     ConvGraphBundle bundle;
@@ -87,7 +81,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneExhaustiveBlocke
         << result.err_msg;
 }
 
-// Test: manual benchmark loop using plan-indexed access APIs
 TEST_F(IntegrationAutotuneCompiledPlanPath, ManualLoopEndToEnd)
 {
     ConvGraphBundle bundle;
@@ -125,7 +118,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, ManualLoopEndToEnd)
     buildWorkspaceAndExecute(bundle);
 }
 
-// Test: multi-engine plugin provides multiple plans and autotune benchmarks them
 TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneMultipleEngines)
 {
     ConvGraphBundle bundle;
@@ -134,7 +126,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneMultipleEngines)
     auto result = bundle.graph->create_execution_plans({HeuristicMode::FALLBACK});
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // With multi-engine plugin, should have multiple plans
     const int64_t planCount = bundle.graph->get_execution_plan_count();
     ASSERT_GE(planCount, 2) << "Multi-engine plugin should provide >= 2 plans";
 
@@ -155,7 +146,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneMultipleEngines)
         _handle, bundle.variantPack, workspace.get(), config, {}, &results);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Multiple engines should produce multiple results
     ASSERT_GE(results.size(), 2u) << "Autotune should benchmark >= 2 engines";
 
     assertAnySucceeded(results, "At least one engine should succeed");
@@ -163,7 +153,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneMultipleEngines)
     buildWorkspaceAndExecute(bundle);
 }
 
-// Test: build_plans(ALL) compiles multiple engines and they are executable
 TEST_F(IntegrationAutotuneCompiledPlanPath, BuildPlansAllCompilesMultipleEngines)
 {
     ConvGraphBundle bundle;
@@ -181,7 +170,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, BuildPlansAllCompilesMultipleEngines
     const int64_t maxWs = bundle.graph->get_autotune_workspace_size();
     const Workspace workspace(static_cast<size_t>(maxWs));
 
-    // Verify multiple plans are actually executable
     int successCount = 0;
     for(int64_t i = 0; i < planCount; ++i)
     {
@@ -195,10 +183,8 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, BuildPlansAllCompilesMultipleEngines
     ASSERT_GE(successCount, 2) << "build_plans(ALL) should compile multiple executable plans";
 }
 
-// Test: build_plans(ALL) compiles more plans than HEURISTICS_CHOICE
 TEST_F(IntegrationAutotuneCompiledPlanPath, BuildPlansAllVsHeuristicsChoice)
 {
-    // Graph A: build_plans(HEURISTICS_CHOICE) — only compiles the active plan
     ConvGraphBundle bundleA;
     createBuiltConvGraph("compiled_plan_path_test_conv", bundleA);
     auto result = bundleA.graph->create_execution_plans({HeuristicMode::FALLBACK});
@@ -223,7 +209,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, BuildPlansAllVsHeuristicsChoice)
         }
     }
 
-    // Graph B: build_plans(ALL) — compiles all plans
     ConvGraphBundle bundleB;
     createBuiltConvGraph("compiled_plan_path_test_conv", bundleB);
     result = bundleB.graph->create_execution_plans({HeuristicMode::FALLBACK});
@@ -246,12 +231,10 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, BuildPlansAllVsHeuristicsChoice)
         }
     }
 
-    // ALL should compile more plans than HEURISTICS_CHOICE
     ASSERT_GT(successCountB, successCountA)
         << "build_plans(ALL) should compile more plans than HEURISTICS_CHOICE";
 }
 
-// Test: manual benchmark loop iterates over multiple engines
 TEST_F(IntegrationAutotuneCompiledPlanPath, ManualLoopMultipleEngines)
 {
     ConvGraphBundle bundle;
@@ -269,7 +252,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, ManualLoopMultipleEngines)
     const int64_t maxWs = bundle.graph->get_autotune_workspace_size();
     const Workspace workspace(static_cast<size_t>(maxWs));
 
-    // Iterate all plans, track all successes
     std::vector<int64_t> successIndices;
     for(int64_t i = 0; i < planCount; ++i)
     {
@@ -283,7 +265,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, ManualLoopMultipleEngines)
 
     ASSERT_GE(successIndices.size(), 2u) << "At least 2 plans should succeed during manual loop";
 
-    // Select a non-zero index if possible
     const int64_t selectedIndex = successIndices.back();
 
     result = bundle.graph->build_plan_at_index(selectedIndex);
@@ -292,7 +273,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, ManualLoopMultipleEngines)
     buildWorkspaceAndExecute(bundle);
 }
 
-// Test: compiled-plan path autotune with engine ID filter selects specific engine
 TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneWithEngineIdFilter)
 {
     ConvGraphBundle bundle;
@@ -304,13 +284,11 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneWithEngineIdFilt
     result = bundle.graph->build_plans(BuildPlanPolicy::ALL);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify we have multiple plans before filtering
     ASSERT_GE(bundle.graph->get_execution_plan_count(), 2);
 
     const int64_t maxWs = bundle.graph->get_autotune_workspace_size();
     const Workspace workspace(static_cast<size_t>(maxWs));
 
-    // Filter to only engine B
     const int64_t engineBId = hipdnn_tests::plugin_constants::engineId<AutotunePluginEngineB>();
     // Engine A exposes the global.benchmarking knob; engine B does not. The
     // compiled-plan path computes supportsExhaustive per plan from the engine's
@@ -374,13 +352,11 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, CompiledPlanAutotuneWithEngineIdFilt
     buildWorkspaceAndExecute(bundle);
 }
 
-// Test: plan-spec path autotune with engine ID filter selects specific engine
 TEST_F(IntegrationAutotuneCompiledPlanPath, PlanSpecAutotuneWithEngineIdFilter)
 {
     ConvGraphBundle bundle;
     createBuiltConvGraph("compiled_plan_path_test_conv", bundle);
 
-    // Use plan-spec path (add_all_engines) instead of compiled-plan path
     auto result = bundle.graph->add_all_engines();
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
@@ -389,7 +365,6 @@ TEST_F(IntegrationAutotuneCompiledPlanPath, PlanSpecAutotuneWithEngineIdFilter)
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     const Workspace workspace(static_cast<size_t>(maxWs));
 
-    // Filter to only engine A (the original autotune engine)
     const int64_t engineAId = hipdnn_tests::plugin_constants::engineId<AutotunePlugin>();
 
     AutotuneConfig config;

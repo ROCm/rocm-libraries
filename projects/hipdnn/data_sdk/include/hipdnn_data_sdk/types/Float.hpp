@@ -21,14 +21,6 @@
 namespace hipdnn_data_sdk::types
 {
 
-// ============================================================================
-// Forwarding functions for float
-// ============================================================================
-// These allow unqualified calls (via ADL or using-directives) to work
-// uniformly for float and custom types.
-// ============================================================================
-
-// Basic math functions
 inline float abs(float x)
 {
     return std::abs(x);
@@ -58,7 +50,6 @@ inline float copysign(float x, float y)
     return std::copysign(x, y);
 }
 
-// Min/max functions
 inline float max(float a, float b)
 {
     return std::max(a, b);
@@ -76,7 +67,6 @@ inline float fmin(float a, float b)
     return std::fmin(a, b);
 }
 
-// Rounding functions
 inline float floor(float x)
 {
     return std::floor(x);
@@ -94,7 +84,6 @@ inline float trunc(float x)
     return std::trunc(x);
 }
 
-// Exponential and logarithmic functions
 inline float exp(float x)
 {
     return std::exp(x);
@@ -116,7 +105,6 @@ inline float log10(float x)
     return std::log10(x);
 }
 
-// Power functions
 inline float sqrt(float x)
 {
     return std::sqrt(x);
@@ -130,7 +118,6 @@ inline float pow(float x, float y)
     return std::pow(x, y);
 }
 
-// Trigonometric functions
 inline float sin(float x)
 {
     return std::sin(x);
@@ -156,7 +143,6 @@ inline float atan(float x)
     return std::atan(x);
 }
 
-// Hyperbolic functions
 inline float sinh(float x)
 {
     return std::sinh(x);
@@ -170,19 +156,16 @@ inline float tanh(float x)
     return std::tanh(x);
 }
 
-// Error function
 inline float erf(float x)
 {
     return std::erf(x);
 }
 
-// Floating-point manipulation
 inline float fmod(float x, float y)
 {
     return std::fmod(x, y);
 }
 
-// Fused multiply-add
 inline float fma(float x, float y, float z)
 {
     return std::fma(x, y, z);

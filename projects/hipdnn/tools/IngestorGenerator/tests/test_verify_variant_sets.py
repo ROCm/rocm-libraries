@@ -816,8 +816,6 @@ class TestMetadataMustAgreeWithTheSpecItIsBuiltFrom:
         assert "persist_decode" in result.stdout
 
 
-# --- full mode --------------------------------------------------------------
-
 _PAYLOAD = b"\x7fELF fake code object bytes"
 _PAYLOAD_SHA = hashlib.sha256(_PAYLOAD).hexdigest()
 _ARCH = "gfx942"

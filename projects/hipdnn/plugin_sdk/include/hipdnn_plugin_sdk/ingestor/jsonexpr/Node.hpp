@@ -20,8 +20,6 @@
 
 namespace hipdnn_plugin_sdk::ingestor::jsonexpr::detail
 {
-// ---- compiled node tree ---------------------------------------------------
-
 struct Node
 {
     virtual ~Node() = default;

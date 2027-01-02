@@ -22,7 +22,6 @@ using namespace ::testing;
 
 // NOLINTBEGIN(misc-const-correctness)
 
-// --- Helper: create fully configured attributes for a valid node ---
 namespace
 {
 
@@ -95,16 +94,12 @@ protected:
 
 } // namespace
 
-// --- GetNodeType ---
-
 TEST(TestMoeGroupedMatmulBwdNode, GetNodeTypeReturnsMoeGroupedMatmulBwd)
 {
     const GraphAttributes graphAttrs;
     const MoeGroupedMatmulBwdNode node(MoeGroupedMatmulBwdAttributes{}, graphAttrs);
     EXPECT_EQ(node.getNodeType(), NodeType::MOE_GROUPED_MATMUL_BWD);
 }
-
-// --- PreValidateNode (success case) ---
 
 TEST(TestMoeGroupedMatmulBwdNode, PreValidateNode)
 {
@@ -117,13 +112,10 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNode)
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
-// --- PreValidateNode: missing required tensors ---
-
 TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeMissingDoutputTensor)
 {
     MoeGroupedMatmulBwdAttributes attrs;
 
-    // Set all required tensors except doutput
     auto tokenTensor = std::make_shared<TensorAttributes>();
     tokenTensor->set_dim({1, 8, 16});
     tokenTensor->set_stride({128, 16, 1});
@@ -140,7 +132,6 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeMissingDoutputTensor)
     dweightTensor->set_data_type(DataType::FLOAT);
     attrs.set_dweight(dweightTensor);
 
-    // doutput tensor is missing
     const GraphAttributes graphAttributes;
     const MoeGroupedMatmulBwdNode node(std::move(attrs), graphAttributes);
 
@@ -152,7 +143,6 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeMissingTokenTensor)
 {
     MoeGroupedMatmulBwdAttributes attrs;
 
-    // Set all required tensors except token
     auto doutputTensor = std::make_shared<TensorAttributes>();
     doutputTensor->set_dim({1, 8, 32});
     doutputTensor->set_stride({256, 32, 1});
@@ -169,7 +159,6 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeMissingTokenTensor)
     dweightTensor->set_data_type(DataType::FLOAT);
     attrs.set_dweight(dweightTensor);
 
-    // token tensor is missing
     const GraphAttributes graphAttributes;
     const MoeGroupedMatmulBwdNode node(std::move(attrs), graphAttributes);
 
@@ -181,7 +170,6 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeMissingFirstTokenOffsetTensor)
 {
     MoeGroupedMatmulBwdAttributes attrs;
 
-    // Set all required tensors except first_token_offset
     auto doutputTensor = std::make_shared<TensorAttributes>();
     doutputTensor->set_dim({1, 8, 32});
     doutputTensor->set_stride({256, 32, 1});
@@ -198,7 +186,6 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeMissingFirstTokenOffsetTensor)
     dweightTensor->set_data_type(DataType::FLOAT);
     attrs.set_dweight(dweightTensor);
 
-    // first_token_offset tensor is missing
     const GraphAttributes graphAttributes;
     const MoeGroupedMatmulBwdNode node(std::move(attrs), graphAttributes);
 
@@ -210,7 +197,6 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeMissingDweightTensor)
 {
     MoeGroupedMatmulBwdAttributes attrs;
 
-    // Set all required tensors except dweight
     auto doutputTensor = std::make_shared<TensorAttributes>();
     doutputTensor->set_dim({1, 8, 32});
     doutputTensor->set_stride({256, 32, 1});
@@ -227,15 +213,12 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeMissingDweightTensor)
     firstTokenOffsetTensor->set_data_type(DataType::INT32);
     attrs.set_first_token_offset(firstTokenOffsetTensor);
 
-    // dweight tensor is missing
     const GraphAttributes graphAttributes;
     const MoeGroupedMatmulBwdNode node(std::move(attrs), graphAttributes);
 
     auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::ATTRIBUTE_NOT_SET);
 }
-
-// --- PreValidateNode: empty tensor dimensions ---
 
 TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeRejectsEmptyDoutputDims)
 {
@@ -291,7 +274,6 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeAllowsEmptyDweightDims)
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
-// --- PreValidateNode: token/doutput/first_token_offset consistency checks ---
 // dweight shape consistency is checked in infer_properties_node(), not here.
 
 TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeRejectsTokenCountMismatch)
@@ -424,8 +406,6 @@ TEST(TestMoeGroupedMatmulBwdNode, PreValidateNodeRejectsFirstTokenOffsetTrailing
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
-// --- InferPropertiesNode ---
-
 TEST(TestMoeGroupedMatmulBwdNode, InferPropertiesNode)
 {
     auto attrs = createValidAttributes();
@@ -525,8 +505,6 @@ TEST(TestMoeGroupedMatmulBwdNode, InferPropertiesNodeRejectsDweightRankMismatch)
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
-// --- GatherHipdnnTensors ---
-
 TEST(TestMoeGroupedMatmulBwdNode, GatherHipdnnTensor)
 {
     MoeGroupedMatmulBwdAttributes attrs;
@@ -557,8 +535,6 @@ TEST(TestMoeGroupedMatmulBwdNode, GatherHipdnnTensor)
     EXPECT_TRUE(allTensors.find(dweightTensor) != allTensors.end());
     EXPECT_EQ(allTensors.size(), 4u);
 }
-
-// --- CreateOperation ---
 
 TEST_F(TestMoeGroupedMatmulBwdNodeCreateOperation, PropagatesBackendError)
 {

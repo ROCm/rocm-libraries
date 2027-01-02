@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized BatchnormBackwardOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedBatchnormBackwardOp(HipdnnBackendDescriptor* dyDesc,
                                        HipdnnBackendDescriptor* xDesc,
@@ -177,7 +176,6 @@ TEST_F(TestGraphDescriptorBatchnormBackward, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -190,13 +188,11 @@ TEST_F(TestGraphDescriptorBatchnormBackward, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 8);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::BatchnormBackwardAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsBatchnormBackwardAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->dy_tensor_uid, K_BN_BWD_TENSOR_DY_UID);
     EXPECT_EQ(attrs->x_tensor_uid, K_BN_BWD_TENSOR_X_UID);
     EXPECT_EQ(attrs->scale_tensor_uid, K_BN_BWD_TENSOR_SCALE_UID);
@@ -206,7 +202,6 @@ TEST_F(TestGraphDescriptorBatchnormBackward, BuildFromSingleOperation)
     EXPECT_EQ(attrs->mean_tensor_uid, K_BN_BWD_TENSOR_MEAN_UID);
     EXPECT_EQ(attrs->inv_variance_tensor_uid, K_BN_BWD_TENSOR_INV_VARIANCE_UID);
 
-    // Verify peer_stats tensor array is empty (not set in basic test)
     EXPECT_EQ(attrs->peer_stats_tensor_uid.size(), 0u);
 }
 
@@ -309,7 +304,6 @@ TEST_F(TestGraphDescriptorBatchnormBackward, BuildWithPeerStatsTensorArray)
     auto* attrs = graphT->nodes[0]->attributes.AsBatchnormBackwardAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify peer_stats tensor array UIDs
     ASSERT_EQ(attrs->peer_stats_tensor_uid.size(), 2u);
     EXPECT_EQ(attrs->peer_stats_tensor_uid[0], K_BN_BWD_TENSOR_PEER_STAT_0_UID);
     EXPECT_EQ(attrs->peer_stats_tensor_uid[1], K_BN_BWD_TENSOR_PEER_STAT_1_UID);
@@ -404,12 +398,10 @@ TEST_F(TestGraphDescriptorBatchnormBackward, OperationNameRoundTripThroughLiftin
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -421,14 +413,12 @@ TEST_F(TestGraphDescriptorBatchnormBackward, OperationNameRoundTripThroughLiftin
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 
     ASSERT_EQ(graphT->nodes.size(), 1u);
     EXPECT_EQ(graphT->nodes[0]->name, "bn_bwd_train");
 
-    // Verify all tensor UIDs survived
     auto* attrs = graphT->nodes[0]->attributes.AsBatchnormBackwardAttributes();
     ASSERT_NE(attrs, nullptr);
     EXPECT_EQ(attrs->dy_tensor_uid, K_BN_BWD_TENSOR_DY_UID);
@@ -438,7 +428,6 @@ TEST_F(TestGraphDescriptorBatchnormBackward, OperationNameRoundTripThroughLiftin
     EXPECT_EQ(attrs->dscale_tensor_uid, K_BN_BWD_TENSOR_DSCALE_UID);
     EXPECT_EQ(attrs->dbias_tensor_uid, K_BN_BWD_TENSOR_DBIAS_UID);
 
-    // Verify optional tensor UIDs survived
     ASSERT_TRUE(attrs->mean_tensor_uid.has_value());
     EXPECT_EQ(attrs->mean_tensor_uid.value(), K_BN_BWD_TENSOR_MEAN_UID);
     ASSERT_TRUE(attrs->inv_variance_tensor_uid.has_value());

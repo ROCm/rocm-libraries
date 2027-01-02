@@ -28,10 +28,6 @@ using namespace hipdnn_tests::constants;
 using hipdnn_backend::test_utilities::verifyTensorDescriptor;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// MoeGroupedMatmulBwdOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestMoeGroupedMatmulBwdOperationFromNode : public ::testing::Test
 {
 protected:
@@ -110,12 +106,9 @@ TEST_F(TestMoeGroupedMatmulBwdOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -124,7 +117,6 @@ TEST_F(TestMoeGroupedMatmulBwdOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<MoeGroupedMatmulBwdOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().doutput_tensor_uid, K_MOE_GROUPED_MATMUL_BWD_TENSOR_DOUTPUT_UID);
     EXPECT_EQ(desc->getData().token_tensor_uid, K_MOE_GROUPED_MATMUL_BWD_TENSOR_TOKEN_UID);
     EXPECT_EQ(desc->getData().first_token_offset_tensor_uid,
@@ -209,7 +201,6 @@ TEST_F(TestMoeGroupedMatmulBwdOperationFromNode, SetsTensorReferencesWithFullVal
 namespace
 {
 
-// Identifies the tensor to drop from the tensor map before calling fromNode().
 struct MissingTensorCase
 {
     int64_t uid;
@@ -280,7 +271,6 @@ TEST_F(TestMoeGroupedMatmulBwdOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = MoeGroupedMatmulBwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_BWD_MATH_PREC,
@@ -290,7 +280,6 @@ TEST_F(TestMoeGroupedMatmulBwdOperationFromNode, GetAttributeWorksAfterFromNode)
                        &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify doutput tensor
     hipdnn_backend::ScopedDescriptor doutputScoped;
     int64_t doutputCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_BWD_DOUTPUT_DESC,
@@ -306,7 +295,6 @@ TEST_F(TestMoeGroupedMatmulBwdOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 8, 32},
                            {256, 32, 1});
 
-    // Verify token tensor
     hipdnn_backend::ScopedDescriptor tokenScoped;
     int64_t tokenCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_BWD_TOKEN_DESC,
@@ -322,7 +310,6 @@ TEST_F(TestMoeGroupedMatmulBwdOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 8, 16},
                            {128, 16, 1});
 
-    // Verify first_token_offset tensor
     hipdnn_backend::ScopedDescriptor firstTokenOffsetScoped;
     int64_t firstTokenOffsetCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_BWD_FIRST_TOKEN_OFFSET_DESC,
@@ -338,7 +325,6 @@ TEST_F(TestMoeGroupedMatmulBwdOperationFromNode, GetAttributeWorksAfterFromNode)
                            {2, 1, 1},
                            {1, 1, 1});
 
-    // Verify dweight tensor
     hipdnn_backend::ScopedDescriptor dweightScoped;
     int64_t dweightCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_BWD_DWEIGHT_DESC,
@@ -355,7 +341,6 @@ TEST_F(TestMoeGroupedMatmulBwdOperationFromNode, GetAttributeWorksAfterFromNode)
                            {2, 16, 32},
                            {512, 1, 16});
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

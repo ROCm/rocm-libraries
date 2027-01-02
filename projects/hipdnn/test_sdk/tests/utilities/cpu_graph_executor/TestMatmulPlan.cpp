@@ -206,16 +206,13 @@ TEST(TestMatmulPlanBuilder, IsApplicable)
 
     const GraphWrapper graphWrap(serializedGraph.data(), serializedGraph.size());
 
-    // Correct case
     const MatmulPlanBuilder patient;
     EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Missed tensor in tensorMap
     auto tensorMapCopy = graphWrap.getTensorMap();
     tensorMapCopy.erase(2);
     EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
 
-    // Uncompatible node type
     const std::vector<int64_t> dims = {1, 3, 4, 4};
     auto graphPointwiseTuple = buildPointwiseUnaryGraph(dims,
                                                         dims,
@@ -268,7 +265,6 @@ TEST(TestMatmulPlanBuilder, BuildNodePlan)
 {
     const MatmulPlanBuilder patient;
 
-    // Correct case
     {
         const std::vector<int64_t> aDims = {2, 2, 3};
         const std::vector<int64_t> bDims = {2, 3, 4};
@@ -287,7 +283,6 @@ TEST(TestMatmulPlanBuilder, BuildNodePlan)
         EXPECT_NO_THROW(patient.buildNodePlan(graphWrap, graphWrap.getNode(0)));
     }
 
-    // Uncompatible node type
     {
         const std::vector<int64_t> dims = {1, 3, 4, 4};
         auto graphTuple = buildPointwiseUnaryGraph(dims,

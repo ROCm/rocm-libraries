@@ -15,11 +15,9 @@
 namespace hipdnn_frontend::autotune::detail
 {
 
-// Validates an engine sweep spec's axes and fixed settings against the engine's available knobs.
 inline Error validateSweepSpec(const EngineSweepSpec& sweepSpec,
                                const std::unordered_map<KnobType_t, Knob>& knobLookup)
 {
-    // Validate axis knob IDs exist and each value is within range
     for(const auto& axis : sweepSpec.axes)
     {
         if(axis.knobId == autotune::detail::BENCHMARKING_KNOB_NAME)
@@ -58,7 +56,6 @@ inline Error validateSweepSpec(const EngineSweepSpec& sweepSpec,
         }
     }
 
-    // Validate fixed settings
     for(const auto& [knobId, value] : sweepSpec.fixedSettings)
     {
         if(knobId == autotune::detail::BENCHMARKING_KNOB_NAME)

@@ -19,10 +19,6 @@ struct TypeTriple
     using ComputeType = Comp;
 };
 
-// =================================================================================================
-// TestCalculateMatmulTolerance
-// =================================================================================================
-
 using namespace hipdnn_test_sdk::utilities::matmul;
 
 struct MatmulToleranceTestCase
@@ -333,10 +329,8 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalculateMatmulToleranceBfp16,
     ::testing::ValuesIn(getMatmulToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// Test dimension validation
 TEST(TestCalculateMatmulTolerance, ThrowsOnInvalidDimensions)
 {
-    // Mismatched dimensions: A is 2x3, B is 4x5 (3 != 4)
     auto a = createTensorFromRowValues<float>({2, 3}, {1.0, 2.0});
     auto b = createTensorFromRowValues<float>({4, 5}, {1.0, 2.0, 3.0, 4.0});
 
@@ -345,7 +339,6 @@ TEST(TestCalculateMatmulTolerance, ThrowsOnInvalidDimensions)
 
 TEST(TestCalculateMatmulTolerance, ThrowsOn1dTensorA)
 {
-    // A is 1D (vector), B is 2D — must reject A
     hipdnn_data_sdk::utilities::Tensor<float> a({4});
     auto b = createTensorFromRowValues<float>({4, 2}, {1.0, 1.0, 1.0, 1.0});
 
@@ -354,7 +347,6 @@ TEST(TestCalculateMatmulTolerance, ThrowsOn1dTensorA)
 
 TEST(TestCalculateMatmulTolerance, ThrowsOn1dTensorB)
 {
-    // A is 2D, B is 1D (vector) — must reject B
     auto a = createTensorFromRowValues<float>({2, 4}, {1.0, 2.0});
     hipdnn_data_sdk::utilities::Tensor<float> b({4});
 
@@ -365,7 +357,6 @@ TEST(TestCalculateMatmulTolerance, ThrowsOn1dTensorB)
 // dimension <= 0 before calculateMatmulTolerance is reached, so K=0 cannot be tested
 // through the public API with real tensors.
 
-// Test that large K with low-precision type causes gamma >= 0.5 overflow
 TEST(TestCalculateMatmulTolerance, ThrowsOnSingularity)
 {
     // For bfloat16, epsilon = 2^-7 ≈ 7.81e-3
@@ -379,10 +370,8 @@ TEST(TestCalculateMatmulTolerance, ThrowsOnSingularity)
                  std::overflow_error);
 }
 
-// Test that extreme values cause output overflow
 TEST(TestCalculateMatmulTolerance, ThrowsOnOutputOverflow)
 {
-    // Create matrices with very large values that will cause tolerance > half::max
     // A = 2x10, rows={1e5, 1e5}. ||A||_inf = 10 * 1e5 = 1e6
     // B = 10x2, all rows 1e5. ||B||_inf = 2 * 1e5 = 2e5
     // Product will exceed half max (65504)

@@ -27,8 +27,6 @@ using hipdnn_data_sdk::types::bfloat16;
 using hipdnn_data_sdk::types::half;
 // NOLINTEND(google-global-names-in-headers)
 
-// ERROR MACROS
-
 #define HIP_CHECK(status)                                                                      \
     do                                                                                         \
     {                                                                                          \
@@ -103,8 +101,6 @@ using hipdnn_data_sdk::types::half;
         }                                                                     \
     } while(0)
 
-// SAMPLE TYPES
-
 enum class SampleType
 {
     GENERIC,
@@ -120,8 +116,6 @@ inline bool supportsRuntimePassByValue(SampleType sampleType)
     return sampleType == SampleType::BN_TRAINING || sampleType == SampleType::BN_WITH_PASS_BY_VALUE
            || sampleType == SampleType::SDPA;
 }
-
-// HELP MESSAGE
 
 inline void printSampleHelp(const std::string& sampleName,
                             SampleType sampleType = SampleType::GENERIC)
@@ -168,8 +162,6 @@ inline void printSampleHelp(const std::string& sampleName,
     std::cout << "  --help, -h                  Show this help message\n\n";
 }
 
-// CONFIG
-
 struct Config
 {
     bool cpuValidation = false;
@@ -187,8 +179,6 @@ struct Config
     std::vector<int64_t> padding;
     std::vector<int64_t> dilation;
 };
-
-// PARSING UTILS
 
 // Parses a single integer using std::from_chars, exiting with a clear error message
 // instead of throwing on malformed input (unlike std::stoi/std::stoll).
@@ -298,8 +288,6 @@ inline void printConfig(const Config& config)
 
     std::cout << '\n';
 }
-
-// CLI PARSER
 
 inline Config
     parseCommandLineArgs(int argc, char** argv, SampleType sampleType = SampleType::GENERIC)
@@ -446,7 +434,6 @@ inline Config
         }
     }
 
-    // Prevent conflicting options
     if(config.engineId != -1 && !config.engineName.empty())
     {
         std::cerr << "Specify either --engine-id or --engine-name, not both\n";
@@ -498,7 +485,6 @@ bool run(F&& f)
 
     for(const auto& dt : dtypes)
     {
-        // Skip data types not requested via --dtype (empty config.dtype means "run all").
         if(!f.config.dtype.empty() && f.config.dtype != dt)
         {
             continue;
@@ -506,7 +492,6 @@ bool run(F&& f)
 
         for(const auto& [layoutName, layout] : layouts)
         {
-            // Skip layouts not requested via --layout (empty config.layout means "run all").
             if(!f.config.layout.empty() && f.config.layout != layoutName)
             {
                 continue;
@@ -530,8 +515,6 @@ bool run(F&& f)
     return allPassed;
 }
 
-// ENGINE SELECTION
-
 // Applies the engine preference from `config` (--engine-id or --engine-name) to `graph`.
 // The name is handed to the graph as a string rather than resolved here, so the graph
 // applies the same name-or-ID resolution every other name-addressed surface uses. The
@@ -551,7 +534,6 @@ inline void setPreferredEngine(hipdnn_frontend::graph::Graph& graph, const Confi
     }
 }
 
-// Overload for the common case where the graph is held via shared_ptr.
 inline void setPreferredEngine(const std::shared_ptr<hipdnn_frontend::graph::Graph>& graph,
                                const Config& config)
 {
@@ -581,8 +563,6 @@ inline std::string getEngineName(hipdnnHandle_t handle, int64_t engineId)
     return hipdnn_frontend::detail::resolveEngineName(engineId);
 }
 
-// TENSOR HELPERS
-
 inline std::shared_ptr<hipdnn_frontend::graph::TensorAttributes>
     createTensor(const std::vector<int64_t>& dims,
                  hipdnn_frontend::DataType_t dataType,
@@ -605,8 +585,6 @@ inline int64_t
 
     return count;
 }
-
-// SAMPLE RUNNER
 
 struct SampleRunner
 {

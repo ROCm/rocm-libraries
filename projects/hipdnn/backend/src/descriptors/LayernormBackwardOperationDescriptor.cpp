@@ -43,10 +43,6 @@ void LayernormBackwardOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<LayernormBackwardOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void LayernormBackwardOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                         hipdnnBackendAttributeType_t attributeType,
                                                         int64_t elementCount,
@@ -160,10 +156,6 @@ void LayernormBackwardOperationDescriptor::setAttribute(hipdnnBackendAttributeNa
             "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void LayernormBackwardOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                         hipdnnBackendAttributeType_t attributeType,
@@ -289,10 +281,6 @@ void LayernormBackwardOperationDescriptor::getAttribute(hipdnnBackendAttributeNa
             "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     LayernormBackwardOperationDescriptor::getTensorDescriptors() const

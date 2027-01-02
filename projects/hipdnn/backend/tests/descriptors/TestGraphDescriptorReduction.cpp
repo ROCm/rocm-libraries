@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized ReductionOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedReductionOp(HipdnnBackendDescriptor* xDesc,
                                HipdnnBackendDescriptor* yDesc,
@@ -177,7 +176,6 @@ TEST_F(TestGraphDescriptorReduction, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -190,7 +188,6 @@ TEST_F(TestGraphDescriptorReduction, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 2);
 
-    // Verify tensor attributes
     verifyTensor(findTensorByUid(*graphT, K_REDUCTION_TENSOR_X_UID),
                  K_REDUCTION_TENSOR_X_UID,
                  toVec(K_REDUCTION_TENSOR_X_DIMS),
@@ -202,14 +199,12 @@ TEST_F(TestGraphDescriptorReduction, BuildFromSingleOperation)
                  toVec(K_REDUCTION_TENSOR_Y_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node attributes
     verifyReductionNode(*graphT->nodes[0],
                         DataType::FLOAT,
                         K_REDUCTION_TENSOR_X_UID,
                         K_REDUCTION_TENSOR_Y_UID,
                         ReductionMode::ADD);
 
-    // Verify default node name is empty
     EXPECT_TRUE(graphT->nodes[0]->name.empty());
 }
 
@@ -249,7 +244,6 @@ TEST_F(TestGraphDescriptorReduction, ReductionAttributesPreserved)
                                              toVec(K_REDUCTION_TENSOR_Y_DIMS),
                                              toVec(K_REDUCTION_TENSOR_Y_STRIDES));
 
-    // Create op with non-default parameters to test graph roundtrip
     const auto wrapper = createDescriptor<ReductionOperationDescriptor>();
     const auto opDesc = wrapper->asDescriptor<ReductionOperationDescriptor>();
 
@@ -271,7 +265,6 @@ TEST_F(TestGraphDescriptorReduction, ReductionAttributesPreserved)
     auto computeType = HIPDNN_DATA_FLOAT;
     opDesc->setAttribute(HIPDNN_ATTR_REDUCTION_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
 
-    // Set operation name
     const std::string opName = "test_reduction";
     opDesc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
                          HIPDNN_TYPE_CHAR,
@@ -295,7 +288,6 @@ TEST_F(TestGraphDescriptorReduction, ReductionAttributesPreserved)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 2);
 
-    // Verify tensors
     verifyTensor(findTensorByUid(*graphT, K_REDUCTION_TENSOR_X_UID),
                  K_REDUCTION_TENSOR_X_UID,
                  toVec(K_REDUCTION_TENSOR_X_DIMS),
@@ -307,14 +299,12 @@ TEST_F(TestGraphDescriptorReduction, ReductionAttributesPreserved)
                  toVec(K_REDUCTION_TENSOR_Y_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node with non-default attribute values
     verifyReductionNode(*graphT->nodes[0],
                         DataType::FLOAT,
                         K_REDUCTION_TENSOR_X_UID,
                         K_REDUCTION_TENSOR_Y_UID,
                         ReductionMode::ADD);
 
-    // Verify operation name
     EXPECT_EQ(graphT->nodes[0]->name, "test_reduction");
 }
 
@@ -367,12 +357,10 @@ TEST_F(TestGraphDescriptorReduction, OperationNameRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -384,7 +372,6 @@ TEST_F(TestGraphDescriptorReduction, OperationNameRoundTripThroughLifting)
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 
@@ -413,12 +400,10 @@ TEST_F(TestGraphDescriptorReduction, IsDeterministicPreservedInSerialization)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());

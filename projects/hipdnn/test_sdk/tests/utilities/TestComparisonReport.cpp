@@ -16,10 +16,6 @@ using namespace hipdnn_data_sdk::utilities;
 using DT = hipdnn_flatbuffers_sdk::data_objects::DataType;
 using hipdnn_data_sdk::helpers::createRaggedSdpaTensor;
 
-// =================================================================================================
-// formatComparisonHeader
-// =================================================================================================
-
 TEST(TestFormatComparisonHeader, ContainsAllFields)
 {
     const ComparisonContext ctx{"Bundle: /path/to/bundle",
@@ -51,9 +47,6 @@ TEST(TestFormatComparisonHeader, IncludesShape)
     EXPECT_NE(header.find("8, 16"), std::string::npos);
 }
 
-// A check that atol/rtol do not describe says so, instead of printing two numbers that
-// had nothing to do with the verdict. The header owns the wording: callers hand over the
-// threshold, never a rendered sentence.
 TEST(TestFormatComparisonHeader, RmsThresholdReplacesAtolRtol)
 {
     const ComparisonContext ctx{"Test: MyTest.Case", "dscale", "FLOAT", 1e-5f, 1e-4f, 1e-4f};
@@ -64,13 +57,10 @@ TEST(TestFormatComparisonHeader, RmsThresholdReplacesAtolRtol)
     EXPECT_NE(header.find("relative RMS <= 0.0001"), std::string::npos);
     EXPECT_EQ(header.find("atol="), std::string::npos);
     EXPECT_EQ(header.find("rtol="), std::string::npos);
-    // The element counts printed below an aggregate verdict are elements that differ at
-    // all, not elements that failed. Saying so is the header's job, not the caller's.
     EXPECT_NE(header.find("aggregate check"), std::string::npos);
     EXPECT_NE(header.find("not elements that failed"), std::string::npos);
 }
 
-// The threshold is optional, and absent means an ordinary per-element verdict.
 TEST(TestFormatComparisonHeader, NoRmsThresholdPrintsAtolRtol)
 {
     const ComparisonContext ctx{"Test: MyTest.Case", "dx", "FLOAT", 1e-5f, 1e-4f, std::nullopt};
@@ -82,10 +72,6 @@ TEST(TestFormatComparisonHeader, NoRmsThresholdPrintsAtolRtol)
     EXPECT_NE(header.find("rtol=0.0001"), std::string::npos);
     EXPECT_EQ(header.find("relative RMS"), std::string::npos);
 }
-
-// =================================================================================================
-// appendComparisonDiffByDataType — typed dispatch
-// =================================================================================================
 
 namespace
 {
@@ -176,10 +162,6 @@ TYPED_TEST(ComparisonDiffByDataTypeDispatch, MatchingTensorsShowZeroMismatches)
     EXPECT_EQ(output.find("Worst mismatches:"), std::string::npos);
 }
 
-// =================================================================================================
-// appendComparisonDiffByDataType — unsupported type
-// =================================================================================================
-
 TEST(TestComparisonDiffByDataTypeDispatch, UnsupportedTypeShowsMessage)
 {
     Tensor<float> ref({2});
@@ -191,10 +173,6 @@ TEST(TestComparisonDiffByDataTypeDispatch, UnsupportedTypeShowsMessage)
     EXPECT_NE(oss.str().find("no element-wise diff available for data type: INT8"),
               std::string::npos);
 }
-
-// =================================================================================================
-// appendComparisonDiff (direct template call)
-// =================================================================================================
 
 TEST(TestAppendComparisonDiff, ProducesDiffOutput)
 {

@@ -31,9 +31,6 @@ class IntegrationPointwiseDescriptorLifting : public IntegrationTestFixture
 {
 };
 
-// Builds a binary pointwise (ADD) graph, lowers via build_operation_graph(handle),
-// lifts back with fromBackendDescriptor(), and verifies operation mode, tensors,
-// and graph-level data types.
 TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseBinaryAddRoundTripViaCApi)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -60,12 +57,10 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseBinaryAddRoundTripViaCApi
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID (in0, in1, out0)
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u);
 
@@ -84,7 +79,6 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseBinaryAddRoundTripViaCApi
     EXPECT_EQ(tensorMap[K_PW_TENSOR_OUT0_UID]->get_stride(), toVec(K_PW_TENSOR_STRIDES));
     EXPECT_EQ(tensorMap[K_PW_TENSOR_OUT0_UID]->get_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 pointwise sub-node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -99,8 +93,6 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseBinaryAddRoundTripViaCApi
     EXPECT_EQ(pwNode->attributes.get_output_0()->get_uid(), K_PW_TENSOR_OUT0_UID);
 }
 
-// Builds a unary pointwise (RELU_FWD) graph with scalar attributes,
-// lowers, lifts, and verifies mode + activation parameters.
 TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseUnaryReluScalarsPreserved)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -148,15 +140,12 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseUnaryReluScalarsPreserved
     ASSERT_TRUE(pwNode->attributes.get_relu_lower_clip_slope().has_value());
     EXPECT_FLOAT_EQ(pwNode->attributes.get_relu_lower_clip_slope().value(), K_LOWER_CLIP_SLOPE);
 
-    // Verify tensor UIDs
     const auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 2u);
     EXPECT_NE(tensorMap.count(K_PW_TENSOR_IN0_UID), 0u);
     EXPECT_NE(tensorMap.count(K_PW_TENSOR_OUT0_UID), 0u);
 }
 
-// Builds a ternary pointwise (BINARY_SELECT) graph, lowers, lifts,
-// and verifies all three inputs and the output are correctly reconstructed.
 TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseTernarySelectRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -224,9 +213,6 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseTernarySelectRoundTrip)
     EXPECT_EQ(pwNode->attributes.get_output_0()->get_uid(), K_PW_TENSOR_OUT0_UID);
 }
 
-// Builds a pointwise graph, serializes to binary, creates a backend descriptor
-// from bytes (no handle), calls fromBackendDescriptor(), and verifies the
-// pointwise operation survives the FlatBuffer-direct deserialization path.
 TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseLiftWithoutFinalization)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -268,8 +254,6 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseLiftWithoutFinalization)
     EXPECT_EQ(pwNode->attributes.get_output_0()->get_uid(), K_PW_TENSOR_OUT0_UID);
 }
 
-// Verifies that tensor objects are shared between the tensor map and the
-// pointwise node attributes after lifting.
 TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseTensorSharingPreserved)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -299,13 +283,10 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseTensorSharingPreserved)
     auto* pwNode = dynamic_cast<PointwiseNode*>(subNodes[0].get());
     ASSERT_NE(pwNode, nullptr);
 
-    // Verify tensor objects are shared (same pointer) between map and node
     EXPECT_EQ(tensorMap[K_PW_TENSOR_IN0_UID].get(), pwNode->attributes.get_input_0().get());
     EXPECT_EQ(tensorMap[K_PW_TENSOR_OUT0_UID].get(), pwNode->attributes.get_output_0().get());
 }
 
-// Builds a unary pointwise (SWISH_FWD) graph with swish_beta scalar,
-// lowers, lifts, and verifies the scalar survives the round trip.
 TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseSwishBetaPreserved)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -341,8 +322,6 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseSwishBetaPreserved)
     EXPECT_FLOAT_EQ(pwNode->attributes.get_swish_beta().value(), 0.5F);
 }
 
-// Builds a unary pointwise (ELU_FWD) graph with elu_alpha scalar,
-// lowers, lifts, and verifies the scalar survives the round trip.
 TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseEluAlphaPreserved)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -378,8 +357,6 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseEluAlphaPreserved)
     EXPECT_FLOAT_EQ(pwNode->attributes.get_elu_alpha().value(), 1.0F);
 }
 
-// Builds a unary pointwise (SOFTPLUS_FWD) graph with softplus_beta scalar,
-// lowers, lifts, and verifies the scalar survives the round trip.
 TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseSoftplusBetaPreserved)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -415,8 +392,6 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseSoftplusBetaPreserved)
     EXPECT_FLOAT_EQ(pwNode->attributes.get_softplus_beta().value(), 2.0F);
 }
 
-// Builds a unary pointwise (GEN_INDEX) graph with axis scalar,
-// lowers, lifts, and verifies the scalar survives the round trip.
 TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseGenIndexAxisPreserved)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -452,8 +427,6 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseGenIndexAxisPreserved)
     EXPECT_EQ(pwNode->attributes.get_axis().value(), 2);
 }
 
-// Builds a conv_fprop + pointwise RELU fusion graph, lowers via the C-API,
-// lifts back, and verifies both operation nodes and the shared virtual tensor.
 TEST_F(IntegrationPointwiseDescriptorLifting, ConvFpropReluFusionRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -462,7 +435,6 @@ TEST_F(IntegrationPointwiseDescriptorLifting, ConvFpropReluFusionRoundTrip)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    // Conv fprop inputs
     const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(K_FPROP_TENSOR_X_UID).set_name("X").set_data_type(DataType::FLOAT);
     x->set_dim(toVec(K_FPROP_TENSOR_X_DIMS)).set_stride(toVec(K_FPROP_TENSOR_X_STRIDES));
@@ -479,10 +451,8 @@ TEST_F(IntegrationPointwiseDescriptorLifting, ConvFpropReluFusionRoundTrip)
     convAttrs.set_dilation(toVec(K_FPROP_CONV_DILATION));
     convAttrs.set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
 
-    // Conv output y is a virtual intermediate — no UID, not an output
     const auto y = graph->conv_fprop(x, w, convAttrs);
 
-    // Pointwise RELU on the conv output
     PointwiseAttributes reluAttrs;
     reluAttrs.set_name("relu_activation");
     reluAttrs.set_mode(PointwiseMode::RELU_FWD);
@@ -493,12 +463,10 @@ TEST_F(IntegrationPointwiseDescriptorLifting, ConvFpropReluFusionRoundTrip)
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify 2 operation nodes
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 2u)
         << "Expected 2 operation nodes (conv + relu)"; // NOLINT(readability-implicit-bool-conversion)
 
-    // First node: ConvolutionFpropNode
     auto* convNode = dynamic_cast<ConvolutionFpropNode*>(subNodes[0].get());
     ASSERT_NE(convNode, nullptr) << "Expected first node to be ConvolutionFpropNode";
     EXPECT_EQ(convNode->attributes.get_pre_padding(), toVec(K_FPROP_CONV_PADDING));
@@ -508,21 +476,18 @@ TEST_F(IntegrationPointwiseDescriptorLifting, ConvFpropReluFusionRoundTrip)
     EXPECT_EQ(convNode->attributes.get_convolution_mode(), ConvolutionMode::CROSS_CORRELATION);
     EXPECT_EQ(convNode->attributes.get_name(), "conv_fprop_op");
 
-    // Second node: PointwiseNode with RELU_FWD
     auto* pwNode = dynamic_cast<PointwiseNode*>(subNodes[1].get());
     ASSERT_NE(pwNode, nullptr)
         << "Expected second node to be PointwiseNode"; // NOLINT(readability-implicit-bool-conversion)
     EXPECT_EQ(pwNode->attributes.get_mode(), PointwiseMode::RELU_FWD);
     EXPECT_EQ(pwNode->attributes.get_name(), "relu_activation");
 
-    // Verify tensor sharing: conv output and relu input share the same TensorAttributes
     const auto convY = convNode->attributes.get_y();
     const auto reluIn0 = pwNode->attributes.get_input_0();
     EXPECT_EQ(convY.get(), reluIn0.get())
         << "Conv output and relu input should share the same "
            "TensorAttributes object"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify tensor map contains external tensors (X, W, relu_out) plus the virtual intermediate
     const auto tensorMap = liftedGraph->getTensorsByUid();
     EXPECT_NE(tensorMap.count(K_FPROP_TENSOR_X_UID), 0u) << "X tensor not found";
     EXPECT_NE(tensorMap.count(K_FPROP_TENSOR_W_UID), 0u) << "W tensor not found";

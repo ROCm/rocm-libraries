@@ -85,7 +85,6 @@ SelectionHeuristic& SelectionHeuristic::operator=(SelectionHeuristic&& other) no
 {
     if(this != &other)
     {
-        // Clean up current descriptor
         if(_descriptor != nullptr && _resourceManager != nullptr)
         {
             try
@@ -115,7 +114,6 @@ SelectionHeuristic& SelectionHeuristic::operator=(SelectionHeuristic&& other) no
             }
         }
 
-        // Move from other
         _resourceManager = std::move(other._resourceManager);
         _policyId = other._policyId;
         _descriptor = other._descriptor;
@@ -170,9 +168,6 @@ bool SelectionHeuristic::finalize()
                    "Heuristic plugin no longer registered for policy ID "
                        + std::to_string(_policyId));
 
-    // Call the plugin's finalize method
-    // Returns true if policy succeeded (won the outer loop)
-    // Returns false if not applicable or declined
     return plugin->finalize(_descriptor);
 }
 
@@ -268,8 +263,6 @@ std::vector<int64_t> SelectionHeuristic::getSortedEngineIds()
                    "Heuristic plugin no longer registered for policy ID "
                        + std::to_string(_policyId));
 
-    // Call the plugin's getSortedEngineIds method
-    // This is valid only after finalize() returned true
     auto sortedIds = plugin->getSortedEngineIds(_descriptor);
 
     // Validate that the plugin returned a permutation or subset of the IDs

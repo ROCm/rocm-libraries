@@ -41,10 +41,9 @@ class TestDeviceBuffer:
 
     def test_buffer_zeros(self):
         """DeviceBuffer.zeros() fills the buffer with zeros."""
-        size = 64 * 4  # 64 float32 values
+        size = 64 * 4
         buf = hipdnn.DeviceBuffer(size)
 
-        # Fill with non-zero first to confirm zeros() works
         data = np.ones(64, dtype=np.float32)
         buf.copy_from_host(data.tobytes())
 

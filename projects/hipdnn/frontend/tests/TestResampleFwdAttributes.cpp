@@ -241,65 +241,54 @@ TEST(TestResampleFwdAttributes, LogicalAndStrictEquality)
     index2->set_uid(3).set_name("Index").set_data_type(hipdnn_frontend::DataType::INT32);
     attr2.set_index(index2);
 
-    // Initial check: everything matches exactly
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural tensor mismatch: different UID/name/type entirely
     const auto structuralMismatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchX->set_uid(99).set_name("MismatchedX");
     attr2.set_x(structuralMismatchX);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/type gap implies logical inequality
-    attr2.set_x(x2); // Revert
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_x(x2);
 
-    // pre_padding mismatch: semantic, must fail both checks
     attr2.set_pre_padding({0, 0});
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_pre_padding({1, 1}); // Revert
+    attr2.set_pre_padding({1, 1});
 
-    // post_padding mismatch: semantic, must fail both checks
     attr2.set_post_padding({0, 0});
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_post_padding({1, 1}); // Revert
+    attr2.set_post_padding({1, 1});
 
-    // stride mismatch: semantic, must fail both checks
     attr2.set_stride({1, 1});
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_stride({2, 2}); // Revert
+    attr2.set_stride({2, 2});
 
-    // window mismatch: semantic, must fail both checks
     attr2.set_window({2, 2});
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_window({3, 3}); // Revert
+    attr2.set_window({3, 3});
 
-    // resample_mode mismatch: semantic, must fail both checks
     attr2.set_resample_mode(hipdnn_frontend::ResampleMode::AVGPOOL_EXCLUDE_PADDING);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_resample_mode(hipdnn_frontend::ResampleMode::MAXPOOL); // Revert
+    attr2.set_resample_mode(hipdnn_frontend::ResampleMode::MAXPOOL);
 
-    // padding_mode mismatch: semantic, must fail both checks
     attr2.set_padding_mode(hipdnn_frontend::PaddingMode::EDGE_VAL_PAD);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_padding_mode(hipdnn_frontend::PaddingMode::ZERO_PAD); // Revert
+    attr2.set_padding_mode(hipdnn_frontend::PaddingMode::ZERO_PAD);
 
-    // generate_index mismatch: semantic, must fail both checks
     attr2.set_generate_index(false);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_generate_index(true); // Revert
+    attr2.set_generate_index(true);
 
-    // Unset-vs-unset generate_index: two attrs that never called
-    // set_generate_index should still compare equal
     hipdnn_frontend::graph::ResampleFwdAttributes sparse1;
     sparse1.set_resample_mode(hipdnn_frontend::ResampleMode::MAXPOOL);
     hipdnn_frontend::graph::ResampleFwdAttributes sparse2;
@@ -307,20 +296,16 @@ TEST(TestResampleFwdAttributes, LogicalAndStrictEquality)
     EXPECT_TRUE(sparse1 == sparse2);
     EXPECT_TRUE(sparse1.logicallyEquals(sparse2));
 
-    // Set-vs-unset generate_index should differ
     sparse2.set_generate_index(true);
     EXPECT_FALSE(sparse1 == sparse2);
     EXPECT_FALSE(sparse1.logicallyEquals(sparse2));
 
-    // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
     const auto logicalMatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchX
-        ->set_uid(555) // Diverges from attr1's x1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's x1 ("X")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Layout matches
+    logicalMatchX->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_x(logicalMatchX);
 
-    // Expecting: strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }

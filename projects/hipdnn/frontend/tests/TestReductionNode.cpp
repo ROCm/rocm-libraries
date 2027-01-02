@@ -79,7 +79,6 @@ TEST(TestReductionNode, MissingModeError)
     ReductionAttributes attrs;
     attrs.set_x(std::make_shared<TensorAttributes>());
     attrs.set_y(std::make_shared<TensorAttributes>());
-    // mode intentionally not set
 
     const GraphAttributes graphAttributes;
     const ReductionNode node(std::move(attrs), graphAttributes);
@@ -164,7 +163,6 @@ TEST(TestReductionNode, InferPropertiesInfersNhwcOrderStridesForRank3Output)
 
     const auto error = node.infer_properties_node();
     ASSERT_EQ(error.code, ErrorCode::OK) << error.get_message();
-    // NWC order: C innermost, then W, then N
     EXPECT_EQ(y->get_stride(), (std::vector<int64_t>{24, 1, 4}));
 }
 
@@ -190,7 +188,6 @@ TEST(TestReductionNode, InferPropertiesInfersNhwcOrderStridesForRank5Output)
 
     const auto error = node.infer_properties_node();
     ASSERT_EQ(error.code, ErrorCode::OK) << error.get_message();
-    // NDHWC order: C innermost, then W, H, D, and N outermost
     EXPECT_EQ(y->get_stride(), (std::vector<int64_t>{90, 1, 90, 18, 3}));
 }
 
@@ -314,7 +311,6 @@ TEST(TestReductionNode, OutputDimExceedsInputError)
     const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1).set_data_type(DataType::FLOAT).set_dim({4, 8}).set_stride({8, 1});
 
-    // Y dim[1] = 16 > X dim[1] = 8
     const auto y = std::make_shared<TensorAttributes>();
     y->set_uid(2).set_data_type(DataType::FLOAT).set_dim({1, 16}).set_stride({16, 1});
 
@@ -336,7 +332,6 @@ TEST(TestReductionNode, NoReductionDimError)
     const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1).set_data_type(DataType::FLOAT).set_dim({4, 8}).set_stride({8, 1});
 
-    // Y dims identical to X — not a reduction
     const auto y = std::make_shared<TensorAttributes>();
     y->set_uid(2).set_data_type(DataType::FLOAT).set_dim({4, 8}).set_stride({8, 1});
 
@@ -361,7 +356,6 @@ TEST(TestReductionNode, PartialReductionValid)
         .set_dim({2, 8, 16, 64})
         .set_stride({8192, 1024, 64, 1});
 
-    // Reduce last two dims to 1
     const auto y = std::make_shared<TensorAttributes>();
     y->set_uid(2).set_data_type(DataType::FLOAT).set_dim({2, 8, 1, 1}).set_stride({8, 1, 1, 1});
 
@@ -383,7 +377,6 @@ TEST(TestReductionNode, ReducedDimNotOneError)
     const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1).set_data_type(DataType::FLOAT).set_dim({4, 8}).set_stride({8, 1});
 
-    // Y dim[0] = 2 < X dim[0] = 4, but not 1
     const auto y = std::make_shared<TensorAttributes>();
     y->set_uid(2).set_data_type(DataType::FLOAT).set_dim({2, 8}).set_stride({8, 1});
 
@@ -399,7 +392,6 @@ TEST(TestReductionNode, ReducedDimNotOneError)
 
 TEST(TestReductionNode, NoDimsSkipsDimValidation)
 {
-    // When dims are not set on tensors, dim validation should be skipped
     ReductionAttributes attrs;
     attrs.set_mode(ReductionMode::ADD);
 

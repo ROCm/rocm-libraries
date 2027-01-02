@@ -49,11 +49,9 @@ public:
     }
     virtual ~INode() = default;
 
-    // Disable copy operations
     INode(const INode&) = delete;
     INode& operator=(const INode&) = delete;
 
-    // Enable move operations
     INode(INode&&) = default;
     INode& operator=(INode&&) = default;
 
@@ -123,10 +121,8 @@ public:
 
     void visit(const std::function<void(INode&)>& visitor)
     {
-        // Visit current node first (pre-order traversal)
         visitor(*this);
 
-        // Then visit all children
         for(const auto& child : _sub_nodes)
         {
             if(child)
@@ -138,15 +134,12 @@ public:
 
     void visit(const std::function<void(const INode&)>& visitor) const
     {
-        // Visit current node first (pre-order traversal)
         visitor(*this);
 
-        // Then visit all children
         for(const auto& child : _sub_nodes)
         {
             if(child)
             {
-                // Explicitly call const version by getting const reference
                 const INode& constChild = *child;
                 constChild.visit(visitor);
             }
@@ -186,7 +179,6 @@ protected:
         return {};
     }
 
-    // Collects the tensors of this node, then of each sub-node in _sub_nodes order.
     void gatherHipdnnTensorsSubtree(detail::OrderedTensorSet& allTensors) const
     {
         gather_hipdnn_tensors(allTensors);
@@ -297,12 +289,10 @@ public:
      */
     bool logicallyEquals(const INode& other) const override
     {
-        // Must be the exact same node type
         if(this->getNodeType() != other.getNodeType())
         {
             return false;
         }
-        // Cast safe to DerivedT because the NodeTypes match
         const auto& otherDerived = static_cast<const BaseNode<DerivedT, Type>&>(other).self();
 
         return self().attributes.logicallyEquals(otherDerived.attributes);

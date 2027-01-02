@@ -71,7 +71,6 @@ protected:
 
         hipdnn_backend::logging::loggerShutdown();
 
-        // Create a unique temp directory for each test
         _tempDir
             = std::filesystem::temp_directory_path()
               / ("hipdnn_graph_test_"
@@ -160,7 +159,6 @@ TEST_F(TestGraphLogger, GraphLoggedWhenEnabled)
     auto jsonFiles = getJsonFilesInDir(_tempDir);
     ASSERT_EQ(jsonFiles.size(), 1u);
 
-    // Verify the file contains valid JSON with expected graph fields
     std::ifstream file(jsonFiles[0]);
     ASSERT_TRUE(file.is_open());
     auto j = nlohmann::json::parse(file);
@@ -345,10 +343,8 @@ TEST_F(TestGraphLogger, DifferentGraphsLoggedSeparately)
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", _tempDirStr.c_str());
     hipdnn_backend::logging::loggerShutdown();
 
-    // Create first graph with FLOAT compute type
     const auto descriptor1 = createAndFinalizeGraph(HIPDNN_DATA_FLOAT);
 
-    // Create a second graph with HALF compute type (produces different serialized content)
     const auto descriptor2 = createAndFinalizeGraph(HIPDNN_DATA_HALF);
 
     const auto jsonFiles = getJsonFilesInDir(_tempDir);
@@ -357,7 +353,6 @@ TEST_F(TestGraphLogger, DifferentGraphsLoggedSeparately)
 
 TEST_F(TestGraphLogger, OutputDirectoryUsesEnvVar)
 {
-    // Create a subdirectory and point HIPDNN_LOG_GRAPH_DIR there
     const auto subDir = _tempDir / "graphs";
     const std::string subDirStr = subDir.string();
     std::filesystem::create_directories(subDir);
@@ -366,11 +361,9 @@ TEST_F(TestGraphLogger, OutputDirectoryUsesEnvVar)
 
     const auto descriptor = createAndFinalizeGraph();
 
-    // JSON should be in the specified directory
     const auto jsonFiles = getJsonFilesInDir(subDir);
     EXPECT_EQ(jsonFiles.size(), 1u);
 
-    // And NOT in the temp dir root
     const auto rootJsonFiles = getJsonFilesInDir(_tempDir);
     EXPECT_TRUE(rootJsonFiles.empty());
 }
@@ -394,12 +387,10 @@ TEST_F(TestGraphLogger, OutputDirectoryCreatedIfMissing)
 
 TEST_F(TestGraphLogger, RelativePathResolvedFromCurrentDirectory)
 {
-    // Use a relative path under the temp dir to avoid polluting the working directory
     const auto relativeSubdir
         = std::string("hipdnn_rel_test_")
           + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 
-    // Change the working directory to _tempDir so the relative path resolves inside it
     const auto originalCwd = std::filesystem::current_path();
     std::filesystem::current_path(_tempDir);
 
@@ -408,7 +399,6 @@ TEST_F(TestGraphLogger, RelativePathResolvedFromCurrentDirectory)
 
     const auto descriptor = createAndFinalizeGraph();
 
-    // Restore the original working directory before assertions
     std::filesystem::current_path(originalCwd);
 
     const auto expectedDir = _tempDir / relativeSubdir;
@@ -419,18 +409,14 @@ TEST_F(TestGraphLogger, RelativePathResolvedFromCurrentDirectory)
 
 TEST_F(TestGraphLogger, CacheResetOnShutdown)
 {
-    // Enable graph logging
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", _tempDirStr.c_str());
     hipdnn_backend::logging::loggerShutdown();
 
     EXPECT_TRUE(logging::GraphLogger::isEnabled());
 
-    // Shutdown resets the cache
     hipdnn_backend::logging::loggerShutdown();
 
-    // Now unset the env var
     hipdnn_data_sdk::utilities::unsetEnv("HIPDNN_LOG_GRAPH_DIR");
 
-    // After shutdown + env var change, isEnabled should return false
     EXPECT_FALSE(logging::GraphLogger::isEnabled());
 }

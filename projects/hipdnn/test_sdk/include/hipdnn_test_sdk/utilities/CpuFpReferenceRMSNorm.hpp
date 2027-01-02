@@ -126,7 +126,6 @@ public:
         hipdnn_test_sdk::detail::validateNoRaggedTensor(invRms, PREFIX, "invRms");
         hipdnn_test_sdk::detail::validateNoRaggedTensor(bias, PREFIX, "bias");
 
-        // Compute leading and reduction dims based on input and scale shapes
         std::vector<int64_t> leadingDims;
         std::vector<int64_t> reductionDims;
         computeLeadingAndReductionDims(xDims, scaleDims, leadingDims, reductionDims);
@@ -292,7 +291,6 @@ public:
         hipdnn_test_sdk::detail::validateNoRaggedTensor(dscale, PREFIX, "dscale");
         hipdnn_test_sdk::detail::validateNoRaggedTensor(dbias, PREFIX, "dbias");
 
-        // Compute leading and reduction dims based on input and scale shapes
         std::vector<int64_t> leadingDims;
         std::vector<int64_t> reductionDims;
         computeLeadingAndReductionDims(xDims, scaleDims, leadingDims, reductionDims);
@@ -355,7 +353,6 @@ public:
             const int64_t xRedOffset = hipdnn_test_sdk::detail::flatOffset(
                 redIdx.data(), xStrides.data() + reductionStart, reductionDims.size());
 
-            // Compute the reduction-sum components of dscale and dbias for this reduction position.
             for(size_t i = 0; i < leadCount; ++i)
             {
                 const auto pdy
@@ -367,7 +364,6 @@ public:
                 sumDBias += pdy;
             }
 
-            // Write dscale and dbias for this reduction position.
             const int64_t dscaleOffset = hipdnn_test_sdk::detail::flatOffset(
                 redIdx.data(), dscaleStrides.data() + reductionStart, reductionDims.size());
             dscaleBase[dscaleOffset] = static_cast<ScaleDataType>(sumDScale);
@@ -422,13 +418,11 @@ public:
 
             meanDyXW /= reductionCountCompute;
 
-            // Get invRms for this leading position
             const int64_t invRmsOffset = hipdnn_test_sdk::detail::flatOffset(
                 leadingIdx.data(), invRmsStrides.data(), reductionStart);
             const auto prstd = static_cast<ComputeDataType>(invRmsBase[invRmsOffset]);
             const auto invRmsCube = prstd * prstd * prstd;
 
-            // Compute dx = (dy * scale - meanDyXW * x) * invRms
             const int64_t dxLeadOffset = hipdnn_test_sdk::detail::flatOffset(
                 leadingIdx.data(), dxStrides.data(), reductionStart);
             for(size_t i = 0; i < redCount; ++i)

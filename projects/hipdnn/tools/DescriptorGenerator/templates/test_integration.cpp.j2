@@ -41,8 +41,6 @@ namespace
 {% set first_tensor = op.tensor_fields[0] %}
 {% set first_tc = op.test_data.tensor_configs.get(first_tensor.name) %}
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowering : public IntegrationTestFixture
 {
 protected:
@@ -124,8 +122,6 @@ protected:
 {% set non_sentinel = mf.enum_def.non_sentinel_values %}
 {% endif %}
 {% endif %}
-// Lowering round-trip: builds a graph, lowers via descriptors, and verifies
-// the deserialized FlatBuffer attributes match.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowering, {{ op.name }}LoweringRoundTrip)
 {
     {{ op.frontend.attributes_class }} attrs;
@@ -148,10 +144,8 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowe
 
     auto graphT = buildAndDeserialize(attrs);
 
-    // Verify tensors
     ASSERT_EQ(graphT.tensors.size(), {{ op.required_tensor_fields | length }}u);
 
-    // Verify tensor attributes
     auto tensorMap = buildTensorMap(graphT);
 {% for tf in op.required_tensor_fields %}
 {% set tf_upper = tf.name | upper %}
@@ -166,7 +160,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowe
     EXPECT_EQ(tensorMap[{{ op.tensor_const_prefix }}TENSOR_{{ tf_upper }}_UID]->name, "{{ ft.name if ft else tf.name }}");
 {% endfor %}
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -177,24 +170,20 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowe
     auto* opNode = node->attributes.As{{ op.fbs_table }}();
     ASSERT_NE(opNode, nullptr);
 
-    // Verify required tensor UIDs
 {% for tf in op.required_tensor_fields %}
     EXPECT_EQ(opNode->{{ tf.fbs_field }}, {{ op.tensor_const_prefix }}TENSOR_{{ tf.name | upper }}_UID);
 {% endfor %}
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "test_op");
 
 {% if op.mode_fields %}
 {% set mf = op.mode_fields[0] %}
-    // Verify mode
     EXPECT_EQ(opNode->{{ mf.fbs_field }}, {{ mf.enum_short_type }}Sdk::{{ baseline_mode_name(op, mf) }});
 {% endif %}
 
 {% for df in op.data_fields if df.is_vector and df.required %}
 {% if df.name in op.test_data.field_values %}
 {% set const_name = vector_const_name(df, op) %}
-    // Verify {{ df.name }}
     EXPECT_EQ(opNode->{{ df.fbs_field }}, toVec({{ const_name }}));
 {% endif %}
 {% endfor %}
@@ -205,7 +194,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowe
 }
 
 {% if op.has_compute_data_type %}
-// Verifies an operation-level compute type overrides the graph default during lowering.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowering, OperationComputeDataTypeOverride)
 {
     {{ op.frontend.attributes_class }} attrs;
@@ -285,7 +273,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowe
 {% endfor %}
 
 {% if op.frontend.graph_return_type == 'single' %}
-// Verifies that lowering assigns unique UIDs when callers omit them.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     {{ op.frontend.attributes_class }} attrs;
@@ -340,7 +327,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowe
 {% else %}
 {% set test_val = '1' %}
 {% endif %}
-// Verifies that the optional {{ df.name }} attribute survives lowering round-trip.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLowering, {{ df.pascal_name }}PreservedInRoundTrip)
 {
     {{ op.frontend.attributes_class }} attrs;

@@ -47,10 +47,6 @@ void BatchnormBackwardOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<BatchnormBackwardOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void BatchnormBackwardOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                         hipdnnBackendAttributeType_t attributeType,
                                                         int64_t elementCount,
@@ -164,10 +160,6 @@ void BatchnormBackwardOperationDescriptor::setAttribute(hipdnnBackendAttributeNa
             "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void BatchnormBackwardOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                         hipdnnBackendAttributeType_t attributeType,
@@ -284,10 +276,6 @@ void BatchnormBackwardOperationDescriptor::getAttribute(hipdnnBackendAttributeNa
             "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     BatchnormBackwardOperationDescriptor::getTensorDescriptors() const

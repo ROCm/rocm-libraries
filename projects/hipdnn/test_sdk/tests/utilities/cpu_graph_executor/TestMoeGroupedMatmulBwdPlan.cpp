@@ -249,16 +249,13 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, IsApplicable)
 
     const GraphWrapper graphWrap(serializedGraph.data(), serializedGraph.size());
 
-    // Correct case
     const MoeGroupedMatmulBwdPlanBuilder patient;
     EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Missing tensor in tensorMap
     auto tensorMapCopy = graphWrap.getTensorMap();
     tensorMapCopy.erase(2);
     EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
 
-    // Incompatible node type
     auto [serializedMatmulGraph, matmulSerErr] = std::get<0>(buildIncompatibleGraph())->to_binary();
     ASSERT_TRUE(matmulSerErr.is_good()) << matmulSerErr.get_message();
     const GraphWrapper matmulGraphWrap(serializedMatmulGraph.data(), serializedMatmulGraph.size());
@@ -320,7 +317,6 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, BuildNodePlan)
 {
     const MoeGroupedMatmulBwdPlanBuilder patient;
 
-    // Correct case
     {
         MoeGroupedMatmulBwdTensorBundle<float> tensorBundle(2, 3, 4, 8, getGlobalTestSeed());
         auto graphTuple
@@ -332,7 +328,6 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, BuildNodePlan)
         EXPECT_NO_THROW(patient.buildNodePlan(graphWrap, graphWrap.getNode(0)));
     }
 
-    // Incompatible node type
     {
         auto [serializedGraph, serErr] = std::get<0>(buildIncompatibleGraph())->to_binary();
         ASSERT_TRUE(serErr.is_good()) << serErr.get_message();

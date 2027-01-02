@@ -11,13 +11,11 @@ from pathlib import Path
 from codegen.config_loader import ConfigError, load_config, validate_for_mode
 from codegen.generator import BACKEND_FRAGMENT_FILENAMES, DescriptorGenerator
 
-# Generation modes
 MODE_BACKEND = "backend"
 MODE_FRONTEND = "frontend"
 MODE_FULL = "full"
 VALID_MODES = (MODE_BACKEND, MODE_FRONTEND, MODE_FULL)
 
-# Modes that require frontend config fields
 FRONTEND_MODES = (MODE_FRONTEND, MODE_FULL)
 
 
@@ -61,7 +59,6 @@ def main():
         print(f"Config error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # Validate frontend fields when mode requires frontend generation
     if args.mode in FRONTEND_MODES:
         try:
             validate_for_mode(config, args.mode)
@@ -118,7 +115,6 @@ def _preview_files(config, mode: str) -> list[str]:
     """Return the list of file paths that would be generated for the given mode."""
     files = []
 
-    # Backend files
     backend_files = [
         f"backend/src/descriptors/{config.header_filename}",
         f"backend/src/descriptors/{config.source_filename}",
@@ -164,7 +160,6 @@ def _preview_files(config, mode: str) -> list[str]:
             + frontend_fragments
         )
 
-    # Mode enum files (dynamic based on config)
     if mode in (MODE_BACKEND, MODE_FULL):
         for df in config.generatable_mode_fields:
             files.append(f"backend/include/{df.enum_def.backend_header}")
@@ -172,7 +167,6 @@ def _preview_files(config, mode: str) -> list[str]:
             files.append(f"fragments/mode_frontend_plumbing_{df.name}.txt")
             files.append(f"fragments/mode_frontend_tests_{df.name}.txt")
 
-    # Constants file (only when no pre-existing constants header)
     if not config.test_data.constants_include:
         constants_path = f"test_sdk/include/hipdnn_test_sdk/constants/{config.effective_constants_include}.hpp"
         if mode in (MODE_BACKEND, MODE_FULL):

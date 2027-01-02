@@ -15,7 +15,6 @@
 # pitfalls. Both tests/test_plugins/ (which creates the targets) and the test
 # executables (which depend on them) read from the same source of truth.
 
-# Engine / generic test plugins
 set(TEST_PLUGIN1_NAME "hipdnn_test_plugin1")
 set(TEST_PLUGIN2_NAME "hipdnn_test_plugin2")
 set(TEST_NO_API_VERSION_PLUGIN_NAME "hipdnn_test_no_api_version_plugin_name")
@@ -38,7 +37,6 @@ set(TEST_MISMATCHED_NAME_PLUGIN_NAME "test_mismatched_name_plugin")
 set(TEST_NO_SOLVER_PLUGIN_NAME "test_no_solver_plugin")
 set(TEST_RESOURCE_FAIL_PLUGIN_NAME "test_resource_fail_plugin")
 
-# Override-execute fake plugin names
 set(HIPDNN_TEST_OVERRIDE_IMPLEMENTING_PLUGIN_TARGET "test_override_implementing_plugin")
 set(HIPDNN_TEST_OVERRIDE_OMITTING_PLUGIN_TARGET "test_override_omitting_plugin")
 set(HIPDNN_TEST_VERSION_LIAR_PLUGIN_TARGET "test_version_liar_plugin")
@@ -53,7 +51,6 @@ set(HIPDNN_TEST_PASS_BY_VALUE_PLUGIN_TARGET "test_pass_by_value_plugin")
 # resolves from device_buffers at execute, for delivery verification.
 set(HIPDNN_TEST_PASS_BY_VALUE_RECORDER_PLUGIN_TARGET "test_pass_by_value_recorder_plugin")
 
-# Heuristic plugin test names
 set(TEST_GOOD_HEURISTIC_PLUGIN_NAME "test_good_heuristic_plugin")
 set(TEST_INCOMPLETE_HEURISTIC_API_PLUGIN_NAME "test_incomplete_heuristic_api_plugin")
 set(TEST_NO_OPTIONAL_HEURISTIC_PLUGIN_NAME "test_no_optional_heuristic_plugin")
@@ -62,8 +59,6 @@ set(TEST_EMPTY_NAME_HEURISTIC_PLUGIN_NAME "test_empty_name_heuristic_plugin")
 set(TEST_DUPLICATE_POLICY_ID_A_PLUGIN_NAME "test_duplicate_policy_id_a_plugin")
 set(TEST_DUPLICATE_POLICY_ID_B_PLUGIN_NAME "test_duplicate_policy_id_b_plugin")
 
-# Autotune plugin test names
 set(TEST_AUTOTUNE_PLUGIN_NAME "test_autotune_plugin")
 
-# cuDNN v8 compatibility-layer test plugin
 set(TEST_CUDNN_COMPATIBILITY_V8_PLUGIN_NAME "test_cudnn_compatibility_v8_plugin")

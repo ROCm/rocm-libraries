@@ -122,7 +122,6 @@ public:
 
             if(absDiff > threshold)
             {
-                // Log error and mark as failed
                 HIPDNN_SDK_LOG_ERROR(
                     "Validation failed at indices "
                     << StreamVec(indices) << ": reference value = " << refValue
@@ -135,7 +134,6 @@ public:
             return result.load(std::memory_order_relaxed);
         };
 
-        // Create and execute parallel functor
         const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(validateFunc, reference.dims());
         parallelFunc(std::thread::hardware_concurrency());
@@ -204,7 +202,6 @@ public:
                 }
             }
 
-            // Integer values must be equal
             if(refValue != implValue)
             {
                 const unsigned long long absDiff = [&]() -> unsigned long long {
@@ -221,7 +218,6 @@ public:
                     }
                 }();
 
-                // Log error and mark as failed
                 HIPDNN_SDK_LOG_ERROR("Validation failed for integer values at indices "
                                      << StreamVec(indices) << ": reference value = " << refValue
                                      << ", implementation value = " << implValue
@@ -231,7 +227,6 @@ public:
             return result.load(std::memory_order_relaxed);
         };
 
-        // Create and execute parallel functor
         const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(validateFunc, reference.dims());
         parallelFunc(std::thread::hardware_concurrency());

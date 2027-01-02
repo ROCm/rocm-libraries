@@ -147,13 +147,11 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->scale_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->epsilon_tensor_uid());
 
-        // bias is optional
         if(nodeAttributes->bias_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->bias_tensor_uid().value());
         }
 
-        // inv_rms is optional
         if(nodeAttributes->inv_rms_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_rms_tensor_uid().value());

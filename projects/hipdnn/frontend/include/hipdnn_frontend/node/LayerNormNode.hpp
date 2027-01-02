@@ -51,30 +51,10 @@ public:
 
     Error pre_validate_node() const override
     {
-        // ====================================================================
-        // LAYER NORMALIZATION FORWARD VALIDATION
-        // ====================================================================
-        // Algorithm Overview:
-        // LayerNorm computes statistics over the feature dimensions (last normalized_shape dims):
-        //   For input shape [N, ..., D1, D2, ..., Dk] where last k dims are normalized:
-        //   mean = (1/m) * sum x[..., i] over normalized dims, where m = D1*D2*...*Dk
-        //   var  = (1/m) * sum (x[..., i] - mean)^2 over normalized dims
-        //
-        // Normalizes: xhat = (x - mean) / sqrt(var + epsilon)
-        // Transforms: y = scale * xhat + bias (scale and bias have shape of normalized dims)
-        //
-        // Outputs:
-        // - Y: normalized output (same shape as X)
-        // - Mean: computed mean per sample (optional, shape: batch dims, then optional 1s)
-        // - InvVariance: inverse standard deviation (optional, shape: as Mean)
-        // ====================================================================
-
-        // SECTION 1: Validate Forward Phase
         HIPDNN_RETURN_IF_FALSE(attributes.get_forward_phase() != NormFwdPhase::NOT_SET,
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "Forward phase not set of layernorm node.");
 
-        // SECTION 2: Validate Required Tensor Pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_x(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "LayerNormNode missing x for pre-validation");
@@ -95,29 +75,19 @@ public:
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "LayerNormNode missing bias for pre-validation");
 
-        // Get tensor references
         const auto x = attributes.get_x();
         const auto y = attributes.get_y();
         const auto scale = attributes.get_scale();
         const auto bias = attributes.get_bias();
         const auto epsilon = attributes.get_epsilon();
 
-        // SECTION 3: Validate Required Parameter Dimensions
         HIPDNN_CHECK_ERROR(detail::validateMinimumTensorDimensions(x, 1, "Input tensor (x)"));
 
-        // Epsilon provides numerical stability: xhat = (x - mean) / sqrt(var + epsilon)
         HIPDNN_CHECK_ERROR(detail::validateScalarParameter(epsilon, "Epsilon"));
 
-        // SECTION 4: Validate Output Tensor Shape Consistency
-        // LayerNorm preserves tensor shape - output has same shape as input
         HIPDNN_CHECK_ERROR(
             detail::validateTensorShapesMatchIfSet(x, y, "Input tensor (x)", "Output tensor (y)"));
 
-        // SECTION 5: Validate Scale and Bias Tensors
-        // Scale and bias are per-feature parameters matching the normalized dimensions.
-        // For input shape [N, C, H, W] normalized over last 3 dims, scale/bias shape is [C, H, W]
-        // Unset scale or bias dims are filled by infer_properties_node(); the checks below
-        // validate the dims they receive there.
         const auto& xDims = x->get_dim();
         const bool scaleDimsSet = detail::areTensorDimensionsSet(scale);
         const bool biasDimsSet = detail::areTensorDimensionsSet(bias);
@@ -128,7 +98,6 @@ public:
         }
         const auto& scaleDims = scaleDimsSet ? scale->get_dim() : inferredAffineDims;
 
-        // Scale and bias should have matching shapes
         if(scaleDimsSet && biasDimsSet)
         {
             HIPDNN_CHECK_ERROR(
@@ -146,9 +115,6 @@ public:
                                       + (scaleDimsSet ? "bias" : "scale") + " tensor");
         }
 
-        // SECTION 6: Validate Scale, Bias and Statistics Against the Normalized Dims of X
-        // Scale and bias hold the last k dims of x, optionally preceded by 1s; mean and
-        // inv_variance hold the first n - k (batch) dims of x, optionally followed by k 1s.
         int64_t normalizedDimCount = 0;
         HIPDNN_CHECK_ERROR(
             detail::deriveLayernormNormalizedDimCount(xDims,
@@ -191,7 +157,6 @@ public:
 
         HIPDNN_CHECK_ERROR(attributes.fill_from_context(graph_attributes));
 
-        // Output Y has the same shape as input X
         if(y->get_dim().empty())
         {
             y->set_dim(x->get_dim());
@@ -209,8 +174,6 @@ public:
             }
         }
 
-        // Infer unset scale and bias dims from x (see inferAffineDims) and their strides from
-        // the stride order of x
         const auto scale = attributes.get_scale();
         const auto bias = attributes.get_bias();
 
@@ -244,7 +207,6 @@ public:
         inferAffineTensor(scale);
         inferAffineTensor(bias);
 
-        // Normalized dim count: the explicit attribute if set, else derived from x and scale
         const bool shapesSet = scale && !scale->get_dim().empty() && !x->get_dim().empty();
         int64_t normalizedDimCount = 0;
         if(shapesSet)
@@ -258,8 +220,6 @@ public:
             attributes.set_normalized_dim_count(normalizedDimCount);
         }
 
-        // Infer mean and inv_variance shapes (training phase outputs)
-        // Mean and inv_variance hold the batch dims of x followed by 1s for the normalized dims
         auto mean = attributes.get_mean();
         auto invVariance = attributes.get_inv_variance();
 

@@ -625,7 +625,6 @@ TEST_F(IntegrationPluginLoading, EngineIdResolvesToItsPluginSuppliedName)
     const auto engineId = hipdnn_tests::plugin_constants::engineId<GoodDefaultPlugin>();
     const auto* expectedName = hipdnn_tests::plugin_constants::K_GOOD_DEFAULT_PLUGIN_ENGINE_NAME;
 
-    // First call sizes the buffer.
     size_t nameLen = 0;
     ASSERT_EQ(hipdnnGetEngineNameById_ext(_handle, engineId, nullptr, &nameLen),
               HIPDNN_STATUS_SUCCESS);

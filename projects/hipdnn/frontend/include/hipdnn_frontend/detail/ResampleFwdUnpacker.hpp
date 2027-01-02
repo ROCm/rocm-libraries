@@ -18,19 +18,16 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::ResampleFwdAttributes& attributes)
 {
-    // Unpack x tensor
     std::shared_ptr<graph::TensorAttributes> xTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_XDESC, tensorMap, xTensor, "resample X tensor"));
     attributes.set_x(xTensor);
 
-    // Unpack y tensor
     std::shared_ptr<graph::TensorAttributes> yTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_YDESC, tensorMap, yTensor, "resample Y tensor"));
     attributes.set_y(yTensor);
 
-    // Unpack index tensor
     std::shared_ptr<graph::TensorAttributes> indexTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_IDXDESC,
@@ -42,31 +39,26 @@ namespace hipdnn_frontend::detail
         attributes.set_index(indexTensor);
     }
 
-    // Unpack pre_padding
     std::vector<int64_t> prePadding;
     HIPDNN_CHECK_ERROR(getDescriptorAttrVec(
         opDesc, HIPDNN_ATTR_RESAMPLE_PRE_PADDINGS, prePadding, "resample pre_padding"));
     attributes.set_pre_padding(std::move(prePadding));
 
-    // Unpack post_padding
     std::vector<int64_t> postPadding;
     HIPDNN_CHECK_ERROR(getDescriptorAttrVec(
         opDesc, HIPDNN_ATTR_RESAMPLE_POST_PADDINGS, postPadding, "resample post_padding"));
     attributes.set_post_padding(std::move(postPadding));
 
-    // Unpack stride
     std::vector<int64_t> stride;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrVec(opDesc, HIPDNN_ATTR_RESAMPLE_STRIDES, stride, "resample stride"));
     attributes.set_stride(std::move(stride));
 
-    // Unpack window
     std::vector<int64_t> window;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrVec(opDesc, HIPDNN_ATTR_RESAMPLE_WINDOW_DIMS, window, "resample window"));
     attributes.set_window(std::move(window));
 
-    // Unpack resample_mode
     hipdnnResampleMode_t resampleMode{};
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(opDesc,
                                                HIPDNN_ATTR_RESAMPLE_MODE,
@@ -80,7 +72,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_resample_mode(resampleModeResult);
 
-    // Unpack padding_mode
     hipdnnPaddingMode_t paddingMode{};
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(opDesc,
                                                HIPDNN_ATTR_RESAMPLE_PADDING_MODE,
@@ -94,7 +85,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_padding_mode(paddingModeResult);
 
-    // Unpack generate_index (optional)
     {
         std::optional<bool> generateIndex;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -108,13 +98,11 @@ namespace hipdnn_frontend::detail
         }
     }
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));
     attributes.set_name(opName);
 
-    // Unpack compute data type
     auto [dt, dtErr]
         = unpackGraphDataType(opDesc, HIPDNN_ATTR_RESAMPLE_COMP_TYPE, "resample compute data type");
     if(dtErr.is_bad())

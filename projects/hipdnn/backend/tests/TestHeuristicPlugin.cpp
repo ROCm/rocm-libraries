@@ -29,7 +29,6 @@ class TestHeuristicPlugin : public ::testing::Test
 {
 };
 
-// ========== Plugin Metadata Validation ==========
 // HeuristicPlugin::validatePluginMetadata is the load-time gate invoked from
 // resolveSymbols(). Each test below pins one specific rejection path that is
 // otherwise unreachable without a dedicated test plugin .so.
@@ -63,7 +62,6 @@ TEST_F(TestHeuristicPlugin, ValidatePluginMetadataRejectsPolicyIdNameHashMismatc
     EXPECT_THROW(HeuristicPlugin::validatePluginMetadata(plugin), HipdnnException);
 }
 
-// ========== Policy ID Buffer Validation ==========
 // HeuristicPlugin::validatePolicyIdsBuffer is invoked from getAllPolicyIds()
 // after the second (fetch) call into the plugin and gates the lazy enumeration
 // cache. Tests below exercise it directly with raw buffers since

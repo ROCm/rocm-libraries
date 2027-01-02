@@ -18,7 +18,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::MoeGroupedMatmulAttributes& attributes)
 {
-    // Unpack token tensor
     std::shared_ptr<graph::TensorAttributes> tokenTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_TOKEN_DESC,
@@ -27,7 +26,6 @@ namespace hipdnn_frontend::detail
                                                "MoE grouped matmul TOKEN_DESC tensor"));
     attributes.set_token(tokenTensor);
 
-    // Unpack weight tensor
     std::shared_ptr<graph::TensorAttributes> weightTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_WEIGHT_DESC,
@@ -36,7 +34,6 @@ namespace hipdnn_frontend::detail
                                                "MoE grouped matmul WEIGHT_DESC tensor"));
     attributes.set_weight(weightTensor);
 
-    // Unpack first_token_offset tensor
     std::shared_ptr<graph::TensorAttributes> firstTokenOffsetTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -46,7 +43,6 @@ namespace hipdnn_frontend::detail
                                 "MoE grouped matmul FIRST_TOKEN_OFFSET_DESC tensor"));
     attributes.set_first_token_offset(firstTokenOffsetTensor);
 
-    // Unpack output tensor
     std::shared_ptr<graph::TensorAttributes> outputTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_OUTPUT_DESC,
@@ -121,7 +117,6 @@ namespace hipdnn_frontend::detail
         return {ErrorCode::INVALID_VALUE, "MoE grouped matmul has an unknown routing mode"};
     }
 
-    // Unpack compute data type
     auto [dt, dtErr] = unpackGraphDataType(opDesc,
                                            HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_MATH_PREC,
                                            "MoE grouped matmul compute data type");
@@ -131,7 +126,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

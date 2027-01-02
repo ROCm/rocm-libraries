@@ -35,16 +35,10 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationRMSNormDescriptorLowering : public IntegrationTestFixture
 {
 };
 
-// Builds an RMSNorm graph via the frontend API (TRAINING mode with all tensors),
-// lowers it to the backend via build_operation_graph_via_descriptors, retrieves
-// the serialized graph, and verifies all tensor and operation attributes match
-// the values set in the frontend.
 TEST_F(IntegrationRMSNormDescriptorLowering, RMSNormGraphRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -75,23 +69,19 @@ TEST_F(IntegrationRMSNormDescriptorLowering, RMSNormGraphRoundTrip)
     const auto& invRms = outputs[1];
 
     y->set_uid(K_RMSNORM_TENSOR_Y_UID).set_output(true).set_name("Y");
-    ASSERT_NE(invRms, nullptr); // should be created in TRAINING mode
+    ASSERT_NE(invRms, nullptr);
     invRms->set_uid(K_RMSNORM_TENSOR_INV_RMS_UID).set_output(true).set_name("InvRms");
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors --
-    // X, Scale, Epsilon, Y, InvRms = 5 tensors (bias intentionally omitted from this test)
     ASSERT_EQ(graphT.tensors.size(), 5u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_RMSNORM_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_RMSNORM_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -100,32 +90,27 @@ TEST_F(IntegrationRMSNormDescriptorLowering, RMSNormGraphRoundTrip)
     EXPECT_EQ(xT->strides, toVec(K_RMSNORM_TENSOR_X_STRIDES));
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify Scale tensor
     ASSERT_NE(tensorMap.count(K_RMSNORM_TENSOR_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_RMSNORM_TENSOR_SCALE_UID];
     EXPECT_EQ(scaleT->name, "Scale");
     EXPECT_EQ(scaleT->data_type, DataTypeSdk::FLOAT);
 
-    // Verify Epsilon tensor
     ASSERT_NE(tensorMap.count(K_RMSNORM_TENSOR_EPSILON_UID), 0u);
     auto* epsilonT = tensorMap[K_RMSNORM_TENSOR_EPSILON_UID];
     EXPECT_EQ(epsilonT->name, "Epsilon");
     EXPECT_EQ(epsilonT->data_type, DataTypeSdk::FLOAT);
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_RMSNORM_TENSOR_Y_UID), 0u);
     auto* yT = tensorMap[K_RMSNORM_TENSOR_Y_UID];
     EXPECT_EQ(yT->name, "Y");
     EXPECT_EQ(yT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(yT->virtual_);
 
-    // Verify InvRms tensor
     ASSERT_NE(tensorMap.count(K_RMSNORM_TENSOR_INV_RMS_UID), 0u);
     auto* invRmsT = tensorMap[K_RMSNORM_TENSOR_INV_RMS_UID];
     EXPECT_EQ(invRmsT->name, "InvRms");
     EXPECT_EQ(invRmsT->data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify rmsnorm operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -143,8 +128,6 @@ TEST_F(IntegrationRMSNormDescriptorLowering, RMSNormGraphRoundTrip)
     EXPECT_EQ(rmsnorm->forward_phase, NormFwdPhaseSdk::TRAINING);
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationRMSNormDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -178,8 +161,6 @@ TEST_F(IntegrationRMSNormDescriptorLowering, AutoAssignedUidsPreservedInRoundTri
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // All tensors should have been auto-assigned unique UIDs:
-    // X, Scale, Epsilon, Y, InvRms = 5 tensors
     ASSERT_EQ(graphT.tensors.size(), 5u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -189,12 +170,10 @@ TEST_F(IntegrationRMSNormDescriptorLowering, AutoAssignedUidsPreservedInRoundTri
     EXPECT_EQ(uids.size(), 5u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // The rmsnorm operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* rmsnorm = graphT.nodes[0]->attributes.AsRMSNormAttributes();
     ASSERT_NE(rmsnorm, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(rmsnorm->x_tensor_uid) > 0)
         << "X tensor UID " << rmsnorm->x_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -215,7 +194,6 @@ TEST_F(IntegrationRMSNormDescriptorLowering, AutoAssignedUidsPreservedInRoundTri
             << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
     }
 
-    // All required tensor UIDs referenced by the node should be distinct
     std::unordered_set<int64_t> nodeUids = {rmsnorm->x_tensor_uid,
                                             rmsnorm->scale_tensor_uid,
                                             rmsnorm->epsilon_tensor_uid,
@@ -228,7 +206,6 @@ TEST_F(IntegrationRMSNormDescriptorLowering, AutoAssignedUidsPreservedInRoundTri
         << "RMSNorm node tensor UIDs are not distinct"; // NOLINT(readability-implicit-bool-conversion)
 }
 
-// Roundtrip with optional bias tensor set, verifying it appears in the serialized graph.
 TEST_F(IntegrationRMSNormDescriptorLowering, RMSNormWithBiasRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -269,18 +246,15 @@ TEST_F(IntegrationRMSNormDescriptorLowering, RMSNormWithBiasRoundTrip)
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // X, Scale, Epsilon, Bias, Y, InvRms = 6 tensors
     ASSERT_EQ(graphT.tensors.size(), 6u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Bias tensor should be present
     ASSERT_NE(tensorMap.count(K_RMSNORM_TENSOR_BIAS_UID), 0u);
     auto* biasT = tensorMap[K_RMSNORM_TENSOR_BIAS_UID];
     EXPECT_EQ(biasT->name, "Bias");
     EXPECT_EQ(biasT->data_type, DataTypeSdk::FLOAT);
 
-    // Node should reference bias
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* rmsnorm = graphT.nodes[0]->attributes.AsRMSNormAttributes();
     ASSERT_NE(rmsnorm, nullptr);
@@ -291,7 +265,6 @@ TEST_F(IntegrationRMSNormDescriptorLowering, RMSNormWithBiasRoundTrip)
     EXPECT_EQ(rmsnorm->forward_phase, NormFwdPhaseSdk::TRAINING);
 }
 
-// Inference mode: inv_rms should not appear in the serialized graph.
 TEST_F(IntegrationRMSNormDescriptorLowering, InferenceModeOmitsInvRms)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -320,14 +293,11 @@ TEST_F(IntegrationRMSNormDescriptorLowering, InferenceModeOmitsInvRms)
     auto outputs = graph->rmsnorm(x, scale, std::move(rmsnormAttrs));
     const auto& y = outputs[0];
     y->set_uid(K_RMSNORM_TENSOR_Y_UID).set_output(true).set_name("Y");
-    // outputs[1] (inv_rms) should be nullptr in INFERENCE mode
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // X, Scale, Epsilon, Y = 4 tensors (no inv_rms, no bias)
     ASSERT_EQ(graphT.tensors.size(), 4u);
 
-    // Node should not reference inv_rms or bias
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* rmsnorm = graphT.nodes[0]->attributes.AsRMSNormAttributes();
     ASSERT_NE(rmsnorm, nullptr);

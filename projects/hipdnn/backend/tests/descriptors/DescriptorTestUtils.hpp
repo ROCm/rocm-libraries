@@ -26,8 +26,6 @@ std::unique_ptr<HipdnnBackendDescriptor> createDescriptor()
     return std::unique_ptr<HipdnnBackendDescriptor>(createDescriptorPtr<T>());
 }
 
-// Creates a finalized ConvolutionFwdOperationDescriptor using shared test constants
-// from ConvFpropConstants.hpp (padding, stride, dilation) with CROSS_CORRELATION mode.
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedConvOp(HipdnnBackendDescriptor* xDesc,
                           HipdnnBackendDescriptor* wDesc,

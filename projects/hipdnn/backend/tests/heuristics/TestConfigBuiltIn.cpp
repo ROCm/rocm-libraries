@@ -760,8 +760,6 @@ std::string makeSdpaBwdSinkRuleConfig()
 
 } // namespace
 
-// ========== Built-in metadata exposed via the wrapper ==========
-
 TEST_F(TestConfigBuiltIn, ReportsHeuristicPluginType)
 {
     EXPECT_EQ(_plugin->type(), HIPDNN_PLUGIN_TYPE_HEURISTIC);
@@ -774,8 +772,6 @@ TEST_F(TestConfigBuiltIn, EnumeratesSingleConfigPolicy)
     EXPECT_EQ(ids[0], CONFIG_POLICY_ID);
     EXPECT_EQ(_plugin->getPolicyName(CONFIG_POLICY_ID), "SelectionHeuristic::Config");
 }
-
-// ========== Policy Descriptor Lifecycle (BAD_PARAM via raw ABI) ==========
 
 TEST(TestConfigBuiltInRejection, DescriptorCreateRejectsNullHandle)
 {
@@ -817,8 +813,6 @@ TEST_F(TestConfigBuiltIn, GetPolicyNameRejectsUnknownPolicyId)
     EXPECT_EQ(name, nullptr);
 }
 
-// ========== SetEngineIds / SetSerializedGraph BAD_PARAM ==========
-
 TEST(TestConfigBuiltInRejection, SetEngineIdsRejectsNullDescriptor)
 {
     const std::array<int64_t, 1> ids{MIOPEN_ENGINE_ID};
@@ -842,8 +836,6 @@ TEST_F(TestConfigBuiltIn, SetSerializedGraphRejectsNullBufferStruct)
 {
     EXPECT_EQ(configAbi().policySetSerializedGraph(_desc, nullptr), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
-
-// ========== Finalize BAD_PARAM / NOT_INITIALIZED ==========
 
 TEST(TestConfigBuiltInRejection, FinalizeRejectsNullDescriptor)
 {
@@ -875,8 +867,6 @@ TEST_F(TestConfigBuiltIn, GetSortedReturnsNotInitializedBeforeFinalize)
     EXPECT_EQ(configAbi().policyGetSortedEngineIds(_desc, nullptr, &count),
               HIPDNN_PLUGIN_STATUS_NOT_INITIALIZED);
 }
-
-// ========== End-to-end: miss paths decline so the policy loop continues ==========
 
 TEST_F(TestConfigBuiltIn, FinalizeWithEmptyCandidatesDeclines)
 {
@@ -965,8 +955,6 @@ TEST_F(TestConfigBuiltIn, FinalizeWithGraphMissingNodesDeclines)
     EXPECT_FALSE(_plugin->finalize(_desc));
 }
 
-// ========== End-to-end: matching rule reorders candidates ==========
-
 TEST_F(TestConfigBuiltIn, FinalizeMatchedRuleMovesEngineToFront)
 {
     const TempJsonOverrideFile json(DETERMINISTIC_RULE_JSON);
@@ -1028,7 +1016,7 @@ TEST_F(TestConfigBuiltIn, FinalizeMatchesRuleNamingEveryCuSeqLenTensorOfTheNode)
             tensors
                 += std::string(R"({ "tensor_id": ")") + tensorId + R"(", "dim": [2, 1, 1, 1] },)";
         }
-        tensors.pop_back(); // trailing comma
+        tensors.pop_back();
         return std::string(R"({
           "version": 2,
           "engine_overrides": [
@@ -1136,8 +1124,6 @@ TEST_F(TestConfigBuiltIn, FinalizeRereadsEnvOnEachInvocation)
         EXPECT_EQ(sorted.front(), MIOPEN_ENGINE_ID);
     }
 }
-
-// ========== End-to-end: ConvolutionBwd / ConvolutionWrw node parsing ==========
 
 TEST_F(TestConfigBuiltIn, FinalizeMatchedRuleMovesEngineToFrontBwdNode)
 {
@@ -1334,8 +1320,6 @@ TEST_F(TestConfigBuiltIn, FinalizeBatchnormPeerStatsDoNotParticipateInMatching)
     EXPECT_EQ(sorted.front(), MIOPEN_DETERMINISTIC_ID);
 }
 
-// ========== Logging callback / getLastErrorString ABI shape ==========
-
 namespace
 {
 // File-scope: a plain C function pointer callback cannot capture state.
@@ -1384,8 +1368,6 @@ TEST(TestConfigBuiltInLogging, GetLastErrorStringWritesPlaceholder)
     EXPECT_STRNE(msg, "");
 }
 
-// ========== Empty serialized graph buffer ==========
-
 TEST_F(TestConfigBuiltIn, SetSerializedGraphAcceptsZeroSizeBuffer)
 {
     // A non-null pointer with size==0 exercises the buffer-clear branch; the validation
@@ -1398,8 +1380,6 @@ TEST_F(TestConfigBuiltIn, SetSerializedGraphAcceptsZeroSizeBuffer)
     EXPECT_FALSE(_plugin->finalize(_desc));
 }
 
-// ========== Exact-match autotune cache ==========
-//
 // Seeds exactCacheStore() directly instead of the real write-back export, which lives in
 // a separate .so from this statically-linked test binary.
 
@@ -1669,8 +1649,6 @@ TEST_F(TestConfigBuiltInExactCache, NoDevicePropertiesDeclinesExactCacheAndFalls
     EXPECT_EQ(sorted.front(), MIOPEN_DETERMINISTIC_ID);
 }
 
-// ---- Permutation invariant, asserted on every accept path ----
-
 class TestPermutationInvariantConfigBuiltIn : public TestConfigBuiltInExactCache
 {
 };
@@ -1710,8 +1688,6 @@ TEST_F(TestPermutationInvariantConfigBuiltIn, MissingEngineResultIsPermutationOf
     // Confirms the dropped id is genuinely absent, not just untested by the permutation check.
     EXPECT_EQ(std::find(sorted.begin(), sorted.end(), MIOPEN_ENGINE_ID), sorted.end());
 }
-
-// ---- Diagnostics: one distinguishable log row per terminating path ----
 
 namespace
 {

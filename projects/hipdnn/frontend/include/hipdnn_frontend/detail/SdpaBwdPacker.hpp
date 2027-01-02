@@ -11,14 +11,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds an SDPA bprop operation descriptor from SdpaBackwardAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error
     createSdpaBwdOperation(const graph::SdpaBackwardAttributes& attributes,
                            std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
                            std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(HIPDNN_BACKEND_OPERATION_SDPA_BWD_DESCRIPTOR_EXT);
     if(!opDesc.valid())
     {
@@ -26,7 +23,6 @@ inline Error
                 "Failed to create SDPA bprop operation descriptor"};
     }
 
-    // Required input tensors
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT,
                                              attributes.get_q(),
@@ -58,7 +54,6 @@ inline Error
                                              tensorDescs,
                                              "SDPA bprop Stats"));
 
-    // Required output tensors
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_SDPA_BWD_DQ_EXT,
                                              attributes.get_dq(),
@@ -75,7 +70,6 @@ inline Error
                                              tensorDescs,
                                              "SDPA bprop dV"));
 
-    // Optional input tensors
     HIPDNN_CHECK_ERROR(ensureAndSetOptionalTensorRef(opDesc.get(),
                                                      HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT,
                                                      attributes.get_attn_scale(),
@@ -130,7 +124,6 @@ inline Error
                                                      tensorDescs,
                                                      "SDPA bprop SINK_TOKEN"));
 
-    // Optional output tensors
     HIPDNN_CHECK_ERROR(ensureAndSetOptionalTensorRef(opDesc.get(),
                                                      HIPDNN_ATTR_OPERATION_SDPA_BWD_DBIAS_EXT,
                                                      attributes.get_dbias(),
@@ -147,7 +140,6 @@ inline Error
                                                      tensorDescs,
                                                      "SDPA bprop RNG_DUMP"));
 
-    // Set boolean scalar parameters
     HIPDNN_CHECK_ERROR(setDescriptorAttrScalar(opDesc.get(),
                                                HIPDNN_ATTR_SDPA_BWD_ALIBI_MASK_EXT,
                                                HIPDNN_TYPE_BOOLEAN,
@@ -180,7 +172,6 @@ inline Error
                                     "SDPA bprop is_deterministic_algorithm"));
     }
 
-    // Set optional float scalar parameters
     if(attributes.dropout_probability.has_value())
     {
         const float val = attributes.dropout_probability.value();
@@ -200,7 +191,6 @@ inline Error
                                                    "SDPA bprop attn_scale_value"));
     }
 
-    // Set optional int64 scalar parameters
     if(attributes.left_bound.has_value())
     {
         const int64_t val = attributes.left_bound.value();
@@ -238,7 +228,6 @@ inline Error
                                                    "SDPA bprop max_total_seq_len_kv"));
     }
 
-    // Set enum parameters using dedicated backend enum types
     auto diagonalAlignment = toBackendDiagonalAlignment(attributes.diagonal_alignment);
     if(!diagonalAlignment.has_value())
     {
@@ -250,13 +239,11 @@ inline Error
                                                *diagonalAlignment,
                                                "SDPA bprop diagonal_alignment"));
 
-    // Set compute data type
     HIPDNN_CHECK_ERROR(setDescriptorAttrDataType(opDesc.get(),
                                                  HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT,
                                                  attributes.compute_data_type,
                                                  "SDPA bprop compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -264,7 +251,6 @@ inline Error
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "SDPA bprop operation descriptor"));
 
     operations.push_back(std::move(opDesc));

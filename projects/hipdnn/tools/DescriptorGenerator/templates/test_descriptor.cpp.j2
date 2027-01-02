@@ -224,10 +224,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(Test{{ op.class_name }}, CreateDescriptor)
 {
     auto desc = getDescriptor();
@@ -280,9 +276,6 @@ INSTANTIATE_TEST_SUITE_P(
 {% set df_by_name = op.data_field_by_name %}
 {% set mode_field = op.mode_rule_mode_field %}
 
-// ============================================================================
-// Mode-rule descriptor contract
-// ============================================================================
 {% for rule in op.mode_rules %}
 
 TEST_F(Test{{ op.class_name }}, FinalizeSucceedsFor{{ rule.mode }}Mode)
@@ -406,9 +399,6 @@ TEST_F(Test{{ op.class_name }}, FinalizeFailsWithout{{ cf.enum_short_type }})
 }
 {% endfor %}
 
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
 {% for tf in op.tensor_fields %}
 
 TEST_F(Test{{ op.class_name }}, SetTensorDescriptor{{ tf.pascal_name }})
@@ -418,7 +408,6 @@ TEST_F(Test{{ op.class_name }}, SetTensorDescriptor{{ tf.pascal_name }})
         {{ op.operation_attr_prefix }}_{{ tf.attr_suffix }}, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &{{ tf.member_name }}));
 
 {% if loop.first %}
-    // Verify UID extracted via getData()
 {% endif %}
 {% set uid_const = op.tensor_const_prefix ~ "TENSOR_" ~ (tf.name | upper) ~ "_UID" %}
     ASSERT_EQ(desc->getData().{{ tf.uid_field }}, {{ uid_const }});
@@ -465,9 +454,6 @@ TEST_F(Test{{ op.class_name }}, SetTensorFailsNullPointer)
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// SetAttribute Tests - {{ op.effective_data_fields_section_label }}
-// =============================================================================
 {% for df in op.vector_fields %}
 
 TEST_F(Test{{ op.class_name }}, Set{{ df.test_label }}{{ df.name | replace('_', ' ') | title | replace(' ', '') }})
@@ -585,10 +571,6 @@ TEST_F(Test{{ op.class_name }}, Set{{ op.effective_error_label | capitalize }}Pa
 }
 {% endif %}
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(Test{{ op.class_name }}, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
@@ -611,10 +593,6 @@ TEST_F(Test{{ op.class_name }}, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(Test{{ op.class_name }}, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -633,9 +611,6 @@ TEST_F(Test{{ op.class_name }}, GetAttributeTensorDescriptor)
     const std::unique_ptr<HipdnnBackendDescriptor> guard{{ op.tensor_fields[0].pascal_name }}(retrieved{{ op.tensor_fields[0].pascal_name }});
 }
 
-// =============================================================================
-// GetAttribute Tests - {{ op.effective_data_fields_section_label }}
-// =============================================================================
 {% if op.vector_fields or op.enum_fields or op.mode_fields or op.scalar_fields %}
 
 TEST_F(Test{{ op.class_name }}, GetAttribute{{ op.name }}Params)
@@ -645,10 +620,8 @@ TEST_F(Test{{ op.class_name }}, GetAttribute{{ op.name }}Params)
 {% for vf in op.vector_fields %}
 
 {% if loop.first %}
-    // {{ vf.name }}
 {% else %}
 
-    // {{ vf.name }}
 {% endif %}
 {% set tv = op.test_data.field_values.get(vf.name, [1, 1]) %}
     std::vector<int64_t> {{ vf.camel_name }}({{ tv | length }});
@@ -666,7 +639,6 @@ TEST_F(Test{{ op.class_name }}, GetAttribute{{ op.name }}Params)
 {% endfor %}
 {% for ef in op.enum_fields %}
 
-    // {{ ef.name | replace('_', ' ') }}
     int64_t {{ ef.camel_name }} = -1;
     int64_t {{ ef.camel_name }}Count = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -676,7 +648,6 @@ TEST_F(Test{{ op.class_name }}, GetAttribute{{ op.name }}Params)
 {% endfor %}
 {% for cf in op.mode_fields %}
 
-    // {{ cf.name | replace('_', ' ') }}
     {{ cf.test_c_type }} {{ cf.camel_name }} = {{ cf.test_default_value }};
     int64_t {{ cf.camel_name }}Count = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -686,7 +657,6 @@ TEST_F(Test{{ op.class_name }}, GetAttribute{{ op.name }}Params)
 {% endfor %}
 {% for sf in op.scalar_fields %}
 
-    // {{ sf.name | replace('_', ' ') }}
 {% set value = sf.test_value if sf.test_value is not none else op.test_data.field_values.get(sf.name, 0) %}
     {{ sf.cpp_type }} {{ sf.camel_name }} = 0;
     int64_t {{ sf.camel_name }}Count = 0;
@@ -716,10 +686,6 @@ TEST_F(Test{{ op.class_name }}, GetAttributeComputeType)
     ASSERT_EQ(elementCount, 1);
 }
 {% endif %}
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(Test{{ op.class_name }}, GetAttributeFailsBeforeFinalize)
 {
@@ -759,9 +725,6 @@ TEST_F(Test{{ op.class_name }}, GetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 {% for tf in op.tensor_fields %}
 
 TEST_F(Test{{ op.class_name }}, GetAttributeTensor{{ tf.pascal_name }}QueryReturnsOne)
@@ -837,14 +800,12 @@ TEST_F(Test{{ op.class_name }}, GetAttribute{{ op.vector_fields[0].name | replac
     makeFinalized();
     auto desc = getDescriptor();
 
-    // Query: get the element count
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
         {{ op.vector_fields[0].attr_name }}, {{ op.vector_fields[0].backend_type }}, 0, &elementCount, nullptr));
 {% set fv_len = op.test_data.field_values.get(op.vector_fields[0].name, [1, 1]) | length %}
     ASSERT_EQ(elementCount, {{ fv_len }});
 
-    // Retrieve: use the queried count to allocate and fetch
     std::vector<int64_t> {{ op.vector_fields[0].camel_name }}(static_cast<size_t>(elementCount));
     int64_t retrievedCount = 0;
     ASSERT_NO_THROW(desc->getAttribute({{ op.vector_fields[0].attr_name }},
@@ -897,30 +858,20 @@ TEST_F(Test{{ op.class_name }}, GetAttribute{{ cf.enum_short_type }}QueryFailsNu
 }
 {% endfor %}
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(Test{{ op.class_name }}, FinalizePreservesTensorReferences)
 {
     makeFinalized();
     auto desc = getDescriptor();
 
-    // Verify the tensor descriptors are preserved
 {% for tf in op.tensor_fields %}
     ASSERT_NE(desc->{{ tf.getter_name }}(), nullptr);
 {% endfor %}
 
-    // Verify UIDs match
 {% for tf in op.tensor_fields %}
 {% set uid_const = op.tensor_const_prefix ~ "TENSOR_" ~ (tf.name | upper) ~ "_UID" %}
     ASSERT_EQ(desc->{{ tf.getter_name }}()->getData().uid, {{ uid_const }});
 {% endfor %}
 }
-
-// =============================================================================
-// ToString Test
-// =============================================================================
 
 TEST_F(Test{{ op.class_name }}, ToStringContainsExpectedInfo)
 {
@@ -937,10 +888,6 @@ TEST_F(Test{{ op.class_name }}, ToStringContainsExpectedInfo)
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 {% endif %}
 }
-
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
 
 TEST_F(Test{{ op.class_name }}, GetTensorDescriptorsReturnsAllTensors)
 {
@@ -1016,7 +963,6 @@ TEST_F(Test{{ op.class_name }}, GetTensorDescriptorsOrderIs{{ op.tensor_fields |
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), {{ op.tensor_fields | length }});
-    // Verify ordering: [{{ op.tensor_fields | map(attribute='attr_suffix') | join(', ') }}] matches UIDs [{{ op.tensor_uid_list | join(', ') }}]
 {% for tf in op.tensor_fields %}
     EXPECT_EQ(tensors[{{ loop.index0 }}], desc->{{ tf.getter_name }}());
 {% endfor %}
@@ -1029,7 +975,6 @@ TEST_F(Test{{ op.class_name }}, TryAsInterfaceReturnsValidGraphOp)
     auto graphOp = _wrapper->tryAsGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the returned interface is the same underlying object
     auto tensors = graphOp->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), {{ op.tensor_fields | length }});
 {% set uid_const = op.tensor_const_prefix ~ "TENSOR_" ~ (op.tensor_fields[0].name | upper) ~ "_UID" %}
@@ -1038,16 +983,11 @@ TEST_F(Test{{ op.class_name }}, TryAsInterfaceReturnsValidGraphOp)
 
 TEST_F(Test{{ op.class_name }}, TryAsInterfaceReturnsNullForWrongType)
 {
-    // TensorDescriptor does not implement IGraphOperation
     auto graphOp = {{ op.tensor_fields[0].member_name }}->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }
 {% for taf in op.tensor_array_fields %}
 {% if taf.test_uids %}
-
-// =============================================================================
-// Tensor Array Tests - {{ taf.test_label or taf.name }}
-// =============================================================================
 
 TEST_F(Test{{ op.class_name }}, Set{{ taf.test_label or taf.name | replace('_', ' ') | title | replace(' ', '') }}TensorArray)
 {
@@ -1115,10 +1055,6 @@ TEST_F(Test{{ op.class_name }}, Get{{ taf.test_label or taf.name | replace('_', 
 {% endif %}
 {% endfor %}
 
-// =============================================================================
-// Operation Name Tests
-// =============================================================================
-
 TEST_F(Test{{ op.class_name }}, SetAttributeNameSuccess)
 {
     auto desc = getDescriptor();
@@ -1129,7 +1065,6 @@ TEST_F(Test{{ op.class_name }}, SetAttributeNameSuccess)
                                        static_cast<int64_t>(name.size()),
                                        name.c_str()));
 
-    // Finalize and verify name round-trips
     setRequiredAttributes();
     desc->finalize();
 
@@ -1160,10 +1095,6 @@ TEST_F(Test{{ op.class_name }}, GetAttributeNameQueryReturnsSizeInclNull)
     EXPECT_EQ(count, static_cast<int64_t>(name.size() + 1));
 }
 {% if op.operation_type_enum %}
-
-// =============================================================================
-// Operation Type Tests
-// =============================================================================
 
 TEST_F(Test{{ op.class_name }}, GetAttributeOperationTypeReturnsCorrectType)
 {

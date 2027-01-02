@@ -36,15 +36,10 @@ static size_t builtInPolicyCount()
 class TestHeuristicPluginResourceManager : public ::testing::Test
 {
 protected:
-    void SetUp() override
-    {
-        // Tests in this suite use mock plugins, not real shared libraries
-    }
+    void SetUp() override {}
 
     void TearDown() override {}
 };
-
-// ========== Construction and Initialization Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, FactoryMethodCreatesInstance)
 {
@@ -59,18 +54,13 @@ TEST_F(TestHeuristicPluginResourceManager, ConstructorWithPluginManagerSucceeds)
     ASSERT_NE(rm, nullptr);
 }
 
-// ========== Move Semantics Tests ==========
-
 TEST_F(TestHeuristicPluginResourceManager, MoveConstructorTransfersOwnership)
 {
     const auto pm = std::make_shared<HeuristicPluginManager>();
     const auto rm1 = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    // Move construct
     const HeuristicPluginResourceManager rm2(std::move(*rm1));
 
-    // rm2 should be usable. The shared plugin manager always contains the
-    // Config + StaticOrdering built-ins, so the policy-info list is not empty.
     const auto infos = rm2.getHeuristicPolicyInfos();
     EXPECT_EQ(infos.size(), builtInPolicyCount());
 }
@@ -81,17 +71,12 @@ TEST_F(TestHeuristicPluginResourceManager, MoveAssignmentTransfersOwnership)
     const auto rm1 = std::make_shared<HeuristicPluginResourceManager>(pm);
     const auto rm2 = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    // Move assign
     *rm2 = std::move(*rm1);
 
-    // rm2 should be usable. The shared plugin manager always contains the
-    // StaticOrdering built-in, so the policy-info list is not empty.
     const HeuristicPluginResourceManager& constRm2 = *rm2;
     const auto infos = constRm2.getHeuristicPolicyInfos();
     EXPECT_EQ(infos.size(), builtInPolicyCount());
 }
-
-// ========== Policy Lookup Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, GetHandleForNonexistentPolicyReturnsNull)
 {
@@ -115,8 +100,6 @@ TEST_F(TestHeuristicPluginResourceManager, GetPluginForNonexistentPolicyReturnsN
     EXPECT_EQ(plugin, nullptr);
 }
 
-// ========== Policy Enumeration Tests ==========
-
 TEST_F(TestHeuristicPluginResourceManager, GetPolicyInfosWhenNoPluginsLoaded)
 {
     const auto pm = std::make_shared<HeuristicPluginManager>();
@@ -133,16 +116,12 @@ TEST_F(TestHeuristicPluginResourceManager, GetPolicyInfosCachesResult)
     const auto pm = std::make_shared<HeuristicPluginManager>();
     const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    // First call
     const auto infos1 = rm->getHeuristicPolicyInfos();
 
-    // Second call should return cached result (implementation detail)
     const auto infos2 = rm->getHeuristicPolicyInfos();
 
     EXPECT_EQ(infos1.size(), infos2.size());
 }
-
-// ========== Device Properties Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, SetDevicePropertiesOnEmptyManagerDoesNotThrow)
 {
@@ -153,7 +132,6 @@ TEST_F(TestHeuristicPluginResourceManager, SetDevicePropertiesOnEmptyManagerDoes
     deviceProps.ptr = nullptr;
     deviceProps.size = 0;
 
-    // Should not throw even when no plugins loaded
     EXPECT_NO_THROW(rm->setDevicePropertiesOnAllHandles(&deviceProps));
 }
 
@@ -162,11 +140,8 @@ TEST_F(TestHeuristicPluginResourceManager, SetDevicePropertiesWithNullPointerSuc
     const auto pm = std::make_shared<HeuristicPluginManager>();
     const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    // Passing nullptr is allowed when no plugins loaded
     EXPECT_NO_THROW(rm->setDevicePropertiesOnAllHandles(nullptr));
 }
-
-// ========== Plugin File Enumeration Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, GetLoadedPluginFilesWhenNoneLoaded)
 {
@@ -176,7 +151,6 @@ TEST_F(TestHeuristicPluginResourceManager, GetLoadedPluginFilesWhenNoneLoaded)
     size_t numPlugins = 0;
     size_t maxStringLen = 0;
 
-    // Query counts
     rm->getLoadedPluginFiles(&numPlugins, nullptr, &maxStringLen);
 
     EXPECT_EQ(numPlugins, 0u);
@@ -188,11 +162,8 @@ TEST_F(TestHeuristicPluginResourceManager, GetLoadedPluginFilesWithNullNumPlugin
     const auto pm = std::make_shared<HeuristicPluginManager>();
     const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    // nullptr for numPlugins should throw
     EXPECT_THROW(rm->getLoadedPluginFiles(nullptr, nullptr, nullptr), HipdnnException);
 }
-
-// ========== String Representation Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, ToStringReturnsNonEmptyString)
 {
@@ -210,11 +181,8 @@ TEST_F(TestHeuristicPluginResourceManager, ToStringIncludesPluginCount)
 
     const std::string str = rm->toString();
 
-    // Should mention plugin count (even if 0)
     EXPECT_TRUE(str.find("plugin") != std::string::npos || str.find("Plugin") != std::string::npos);
 }
-
-// ========== Static Path Configuration Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, SetHeuristicPluginPathsSucceeds)
 {
@@ -235,13 +203,11 @@ TEST_F(TestHeuristicPluginResourceManager, GetHeuristicPluginPathsReturnsConfigu
 
     const auto retrievedPaths = HeuristicPluginResourceManager::getHeuristicPluginPaths();
 
-    // Should contain at least the paths we set (may include defaults)
     EXPECT_GE(retrievedPaths.size(), 0u);
 }
 
 TEST_F(TestHeuristicPluginResourceManager, SetPluginUnloadingModeSucceeds)
 {
-    // Both modes should be accepted
     EXPECT_NO_THROW(
         HeuristicPluginResourceManager::setPluginUnloadingMode(HIPDNN_PLUGIN_UNLOAD_LAZY));
 
@@ -251,13 +217,10 @@ TEST_F(TestHeuristicPluginResourceManager, SetPluginUnloadingModeSucceeds)
 
 TEST_F(TestHeuristicPluginResourceManager, SetPluginLogLevelSucceeds)
 {
-    // Should not throw for various log levels
     EXPECT_NO_THROW(HeuristicPluginResourceManager::setPluginLogLevel(HIPDNN_SEV_INFO));
     EXPECT_NO_THROW(HeuristicPluginResourceManager::setPluginLogLevel(HIPDNN_SEV_WARN));
     EXPECT_NO_THROW(HeuristicPluginResourceManager::setPluginLogLevel(HIPDNN_SEV_ERROR));
 }
-
-// ========== Multiple Instances Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, MultipleInstancesCanCoexist)
 {
@@ -267,34 +230,24 @@ TEST_F(TestHeuristicPluginResourceManager, MultipleInstancesCanCoexist)
     const auto rm2 = std::make_shared<HeuristicPluginResourceManager>(pm);
     const auto rm3 = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    // All should be independent and usable
     EXPECT_NE(rm1, nullptr);
     EXPECT_NE(rm2, nullptr);
     EXPECT_NE(rm3, nullptr);
 
-    // Each should work independently. The shared plugin manager always contains
-    // the StaticOrdering built-in, so each resource manager observes it.
     EXPECT_EQ(rm1->getHeuristicPolicyInfos().size(), builtInPolicyCount());
     EXPECT_EQ(rm2->getHeuristicPolicyInfos().size(), builtInPolicyCount());
     EXPECT_EQ(rm3->getHeuristicPolicyInfos().size(), builtInPolicyCount());
 }
 
-// ========== Copy Prevention Tests ==========
-
 TEST_F(TestHeuristicPluginResourceManager, CopyConstructorIsDeleted)
 {
-    // This test verifies at compile time that copying is prevented
-    // If this compiles, the test passes
     EXPECT_TRUE((std::is_copy_constructible_v<HeuristicPluginResourceManager> == false));
 }
 
 TEST_F(TestHeuristicPluginResourceManager, CopyAssignmentIsDeleted)
 {
-    // This test verifies at compile time that copy assignment is prevented
     EXPECT_TRUE((std::is_copy_assignable_v<HeuristicPluginResourceManager> == false));
 }
-
-// ========== Destruction Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, DestructorCleansUpResources)
 {
@@ -302,9 +255,8 @@ TEST_F(TestHeuristicPluginResourceManager, DestructorCleansUpResources)
 
     {
         const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
-        // Use rm
         rm->getHeuristicPolicyInfos();
-    } // rm destroyed here
+    }
 }
 
 TEST_F(TestHeuristicPluginResourceManager, MultipleDestructionsSucceed)
@@ -315,11 +267,8 @@ TEST_F(TestHeuristicPluginResourceManager, MultipleDestructionsSucceed)
     {
         const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
         rm->getHeuristicPolicyInfos();
-        // Destroyed at end of loop
     }
 }
-
-// ========== Constructor Null Pointer Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, ConstructorWithNullPluginManagerAccepted)
 {
@@ -327,30 +276,23 @@ TEST_F(TestHeuristicPluginResourceManager, ConstructorWithNullPluginManagerAccep
     // The constructor should not throw - it just skips initialization
     EXPECT_NO_THROW({ const auto rm = std::make_shared<HeuristicPluginResourceManager>(nullptr); });
 
-    // Verify the resource manager works with null manager
     const auto rm = std::make_shared<HeuristicPluginResourceManager>(nullptr);
     EXPECT_EQ(rm->getHeuristicHandleForPolicyId(1), nullptr);
     EXPECT_EQ(rm->getPluginForPolicyId(1), nullptr);
 }
-
-// ========== Policy Info Caching Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, PolicyInfosAreCachedAcrossMultipleCalls)
 {
     const auto pm = std::make_shared<HeuristicPluginManager>();
     const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    // Multiple calls should use cache
     const auto infos1 = rm->getHeuristicPolicyInfos();
     const auto infos2 = rm->getHeuristicPolicyInfos();
     const auto infos3 = rm->getHeuristicPolicyInfos();
 
-    // All should return same result
     EXPECT_EQ(infos1.size(), infos2.size());
     EXPECT_EQ(infos2.size(), infos3.size());
 }
-
-// ========== ToString with Plugin Data Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, ToStringFormatContainsKeyElements)
 {
@@ -359,15 +301,11 @@ TEST_F(TestHeuristicPluginResourceManager, ToStringFormatContainsKeyElements)
 
     const std::string str = rm->toString();
 
-    // Should contain the class name
     EXPECT_NE(str.find("HeuristicPluginResourceManager"), std::string::npos);
 
-    // Should contain braces for structure
     EXPECT_NE(str.find('{'), std::string::npos);
     EXPECT_NE(str.find('}'), std::string::npos);
 }
-
-// ========== Additional Configuration Tests ==========
 
 TEST_F(TestHeuristicPluginResourceManager, SetPluginPathsWithEmptyVectorSucceeds)
 {
@@ -395,8 +333,6 @@ TEST_F(TestHeuristicPluginResourceManager, SetPluginLogLevelWithErrorLevel)
     EXPECT_NO_THROW(HeuristicPluginResourceManager::setPluginLogLevel(HIPDNN_SEV_ERROR));
 }
 
-// ========== GetLoadedPluginFiles Edge Cases ==========
-
 TEST_F(TestHeuristicPluginResourceManager, GetLoadedPluginFilesWithNonNullPathsSucceeds)
 {
     const auto pm = std::make_shared<HeuristicPluginManager>();
@@ -405,7 +341,6 @@ TEST_F(TestHeuristicPluginResourceManager, GetLoadedPluginFilesWithNonNullPathsS
     size_t numPlugins = 0;
     std::array<char*, 10> paths{};
 
-    // Query with paths array (not yet implemented, should not crash)
     EXPECT_NO_THROW(rm->getLoadedPluginFiles(&numPlugins, paths.data(), nullptr));
 }
 
@@ -414,14 +349,12 @@ TEST_F(TestHeuristicPluginResourceManager, GetLoadedPluginFilesQueriesCountOnly)
     const auto pm = std::make_shared<HeuristicPluginManager>();
     const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    size_t numPlugins = 999; // Should be overwritten
+    size_t numPlugins = 999;
 
     rm->getLoadedPluginFiles(&numPlugins, nullptr, nullptr);
 
-    EXPECT_EQ(numPlugins, 0u); // No plugins loaded
+    EXPECT_EQ(numPlugins, 0u);
 }
-
-// ========== Device Properties Error Handling ==========
 
 TEST_F(TestHeuristicPluginResourceManager, SetDevicePropertiesWithValidDataSucceeds)
 {
@@ -433,11 +366,8 @@ TEST_F(TestHeuristicPluginResourceManager, SetDevicePropertiesWithValidDataSucce
     deviceProps.ptr = fakeData.data();
     deviceProps.size = fakeData.size();
 
-    // Should not throw when plugins loaded or not
     EXPECT_NO_THROW(rm->setDevicePropertiesOnAllHandles(&deviceProps));
 }
-
-// ========== Multiple Static Configuration Changes ==========
 
 TEST_F(TestHeuristicPluginResourceManager, MultipleUnloadingModeChangesSucceed)
 {
@@ -463,14 +393,11 @@ TEST_F(TestHeuristicPluginResourceManager, MultiplePathConfigurationsSucceed)
         paths2, HIPDNN_PLUGIN_LOADING_ADDITIVE));
 }
 
-// ========== Policy Lookup with Multiple Plugins ==========
-
 TEST_F(TestHeuristicPluginResourceManager, GetHandleForMultiplePolicyIdsAllReturnNull)
 {
     const auto pm = std::make_shared<HeuristicPluginManager>();
     const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    // Try multiple non-existent policy IDs
     EXPECT_EQ(rm->getHeuristicHandleForPolicyId(1), nullptr);
     EXPECT_EQ(rm->getHeuristicHandleForPolicyId(100), nullptr);
     EXPECT_EQ(rm->getHeuristicHandleForPolicyId(0x123456), nullptr);
@@ -482,7 +409,6 @@ TEST_F(TestHeuristicPluginResourceManager, GetPluginForMultiplePolicyIdsAllRetur
     const auto pm = std::make_shared<HeuristicPluginManager>();
     const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
 
-    // Try multiple non-existent policy IDs
     EXPECT_EQ(rm->getPluginForPolicyId(1), nullptr);
     EXPECT_EQ(rm->getPluginForPolicyId(100), nullptr);
     EXPECT_EQ(rm->getPluginForPolicyId(0x123456), nullptr);

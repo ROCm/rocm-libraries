@@ -21,7 +21,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::ConvFpropAttributes& attributes)
 {
-    // Unpack X (input) tensor
     std::shared_ptr<graph::TensorAttributes> xTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
@@ -30,7 +29,6 @@ namespace hipdnn_frontend::detail
                                                "conv fprop X tensor"));
     attributes.set_x(xTensor);
 
-    // Unpack W (weights) tensor
     std::shared_ptr<graph::TensorAttributes> wTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W,
@@ -39,7 +37,6 @@ namespace hipdnn_frontend::detail
                                                "conv fprop W tensor"));
     attributes.set_w(wTensor);
 
-    // Unpack Y (output) tensor
     std::shared_ptr<graph::TensorAttributes> yTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y,
@@ -48,10 +45,8 @@ namespace hipdnn_frontend::detail
                                                "conv fprop Y tensor"));
     attributes.set_y(yTensor);
 
-    // Unpack shared convolution parameters
     HIPDNN_CHECK_ERROR(unpackConvolutionParams(opDesc, attributes, "conv fprop"));
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

@@ -68,7 +68,7 @@ TEST(TestEngineConfigWrapper, ValidBufferIsValid)
 
 TEST(TestEngineConfigWrapper, CorruptedBufferIsNotValid)
 {
-    std::vector<uint8_t> buffer(16, 0xFF); // Not a valid flatbuffer
+    std::vector<uint8_t> buffer(16, 0xFF);
     const EngineConfigWrapper wrapper(buffer.data(), buffer.size());
     EXPECT_FALSE(wrapper.isValid());
     EXPECT_THROW(wrapper.engineId(), std::invalid_argument);

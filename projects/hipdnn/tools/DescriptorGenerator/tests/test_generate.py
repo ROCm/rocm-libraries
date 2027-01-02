@@ -24,11 +24,6 @@ from codegen.models import EnumDef, EnumValue
 from tests.helpers import make_data_field, make_minimal_config
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture
 def config_with_mode_fields():
     """Config with a generatable mode field (non-shared, with enum_def)."""
@@ -63,11 +58,6 @@ def config_with_mode_fields():
 def config_no_mode_fields():
     """Config without any mode fields (matmul-like)."""
     return make_minimal_config(data_fields=[])
-
-
-# ---------------------------------------------------------------------------
-# Task 2B.9: _preview_files() correctness
-# ---------------------------------------------------------------------------
 
 
 class TestPreviewFilesBackend:
@@ -209,11 +199,6 @@ class TestPreviewFilesFull:
         assert len(full) == len(backend) + len(frontend)
 
 
-# ---------------------------------------------------------------------------
-# Mode enum files -- present/absent based on config
-# ---------------------------------------------------------------------------
-
-
 class TestPreviewModeEnumFiles:
     """Verify mode enum files are included only when generatable_mode_fields exist."""
 
@@ -312,11 +297,6 @@ class TestPreviewFilesConstants:
         files = _preview_files(convolution_fwd_config, MODE_FRONTEND)
         constants_files = [f for f in files if "constants/" in f]
         assert len(constants_files) == 0
-
-
-# ---------------------------------------------------------------------------
-# Task 2B.10: CLI behavior tests
-# ---------------------------------------------------------------------------
 
 
 class TestCLIBehavior:
@@ -450,7 +430,6 @@ class TestCLIBehavior:
         assert result.returncode == 0
         assert "Generated" in result.stdout
         assert "Done" in result.stdout
-        # Verify some files were actually created
         assert output_dir.exists()
         generated_files = list(output_dir.rglob("*"))
         assert len(generated_files) > 0

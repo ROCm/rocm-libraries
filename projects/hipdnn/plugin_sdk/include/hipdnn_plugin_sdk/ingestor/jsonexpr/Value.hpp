@@ -46,8 +46,6 @@ namespace hipdnn_plugin_sdk::ingestor::jsonexpr
 /// enclosing predicate declines rather than the process overflowing its stack.
 inline constexpr std::size_t MAX_VALUE_DEPTH = 256;
 
-// ---- runtime value --------------------------------------------------------
-// Json-like, with no nlohmann dependency.
 class Value
 {
 public:

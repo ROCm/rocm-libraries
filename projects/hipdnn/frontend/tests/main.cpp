@@ -18,8 +18,6 @@ int main(int argc, char** argv)
     // which is the desired behaviour because this is a frontend unit test harness.
     auto recordingCallback = hipdnn_test_sdk::utilities::initializeTestLogRecordingShared();
 
-    // Initialize frontend logging with test recording callback so that frontend
-    // logs are routed to the log recorder for capture and use by the unit tests.
     hipdnn_frontend::initializeFrontendLogging(recordingCallback);
 
     const auto result = RUN_ALL_TESTS();

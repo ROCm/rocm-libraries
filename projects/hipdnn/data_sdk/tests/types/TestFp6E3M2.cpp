@@ -18,17 +18,11 @@
 
 using namespace hipdnn_data_sdk::types;
 
-// ============================================================================
-// fp6_e3m2 Type-Specific Tests
-// ============================================================================
-
 TEST(TestFp6E3M2, RoundTripAllValues)
 {
     // clang-format off
     const std::vector<float> exactValues = {
-        // Positive subnormals and zero
         0.0f,    0.0625f, 0.125f,  0.1875f,
-        // Positive normals
         0.25f,   0.3125f, 0.375f,  0.4375f,
         0.5f,    0.625f,  0.75f,   0.875f,
         1.0f,    1.25f,   1.5f,    1.75f,
@@ -36,9 +30,7 @@ TEST(TestFp6E3M2, RoundTripAllValues)
         4.0f,    5.0f,    6.0f,    7.0f,
         8.0f,    10.0f,   12.0f,   14.0f,
         16.0f,   20.0f,   24.0f,   28.0f,
-        // Negative subnormals and zero
         -0.0f,   -0.0625f, -0.125f, -0.1875f,
-        // Negative normals
         -0.25f,  -0.3125f, -0.375f, -0.4375f,
         -0.5f,   -0.625f,  -0.75f,  -0.875f,
         -1.0f,   -1.25f,   -1.5f,   -1.75f,
@@ -55,10 +47,6 @@ TEST(TestFp6E3M2, RoundTripAllValues)
         EXPECT_EQ(static_cast<float>(f6), val);
     }
 }
-
-// ============================================================================
-// Rounding Tests
-// ============================================================================
 
 namespace
 {
@@ -132,10 +120,6 @@ INSTANTIATE_TEST_SUITE_P(
         RoundingTestCase{-7.5f, -8.0f}, // Negative: e=5 to e=6
         RoundingTestCase{-30.0f, -28.0f})); // Negative: saturates to min
 
-// ============================================================================
-// Saturation Tests
-// ============================================================================
-
 TEST(TestFp6E3M2, SaturationPositive)
 {
     const fp6_e3m2 val1(30.0f);
@@ -163,10 +147,6 @@ TEST(TestFp6E3M2, SaturationInfinity)
     EXPECT_EQ(static_cast<float>(negInf), -28.0f);
 }
 
-// ============================================================================
-// Underflow Tests
-// ============================================================================
-
 TEST(TestFp6E3M2, Underflow)
 {
     const fp6_e3m2 val1(0.03f);
@@ -186,10 +166,6 @@ TEST(TestFp6E3M2, Underflow)
     const fp6_e3m2 val5(1e-40f);
     EXPECT_EQ(static_cast<float>(val5), 0.0f);
 }
-
-// ============================================================================
-// E3M2-Specific: No NaN or Infinity (Exhaustive Check)
-// ============================================================================
 
 TEST(TestFp6E3M2, IsnanAlwaysFalse)
 {
@@ -226,10 +202,6 @@ TEST(TestFp6E3M2, NanConversionToZero)
     EXPECT_EQ(static_cast<float>(fromNan), 0.0f);
 }
 
-// ============================================================================
-// Specific numeric_limits Value Tests
-// ============================================================================
-
 TEST(TestFp6E3M2, NumericLimitsSpecificValues)
 {
     EXPECT_EQ(static_cast<float>(std::numeric_limits<fp6_e3m2>::max()), 28.0f);
@@ -239,10 +211,6 @@ TEST(TestFp6E3M2, NumericLimitsSpecificValues)
     EXPECT_EQ(static_cast<float>(std::numeric_limits<fp6_e3m2>::round_error()), 0.5f);
     EXPECT_EQ(static_cast<float>(std::numeric_limits<fp6_e3m2>::denorm_min()), 0.0625f);
 }
-
-// ============================================================================
-// Named Constants Tests (via std::numeric_limits)
-// ============================================================================
 
 TEST(TestFp6E3M2, NamedConstants)
 {
@@ -255,10 +223,6 @@ TEST(TestFp6E3M2, NamedConstants)
     EXPECT_EQ(std::numeric_limits<fp6_e3m2>::quiet_NaN().data, zeroVal.data);
     EXPECT_EQ(std::numeric_limits<fp6_e3m2>::signaling_NaN().data, zeroVal.data);
 }
-
-// ============================================================================
-// fp6x2_e3m2 Packed Storage Type Tests
-// ============================================================================
 
 TEST(TestFp6x2E3M2, DefaultConstruction)
 {
@@ -338,10 +302,6 @@ TEST(TestFp6x2E3M2, CopyAssignment)
     EXPECT_EQ(static_cast<float>(b.lo()), 1.0f);
     EXPECT_EQ(static_cast<float>(b.hi()), 2.0f);
 }
-
-// ============================================================================
-// fp6x4_e3m2 Packed Storage Type Tests (4 values in 3 bytes)
-// ============================================================================
 
 TEST(TestFp6x4E3M2, DefaultConstruction)
 {

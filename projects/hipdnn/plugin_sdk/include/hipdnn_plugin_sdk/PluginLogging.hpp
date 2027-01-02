@@ -64,12 +64,6 @@ inline std::string getComponentName()
 
 } // namespace hipdnn_plugin_sdk::logging
 
-// ============================================================================
-// Stream-style Plugin Logging (HIPDNN_PLUGIN_LOG_*)
-// ============================================================================
-// Uses stream-style logging with runtime component name.
-// Usage: HIPDNN_PLUGIN_LOG_INFO("Value: " << someValue);
-//
 // NOTE: Log level is checked BEFORE retrieving component name because
 // getComponentName() requires a mutex lock and string copy.
 
@@ -135,7 +129,6 @@ namespace hipdnn_plugin_sdk::logging
 inline void initializeCallbackLogging(const std::string& componentName,
                                       hipdnnCallback_t callbackFunction)
 {
-    // Store the component name for use by macros
     detail::setComponentName(componentName);
 
     hipdnn_data_sdk::logging::initializeLogLevel();
@@ -154,13 +147,6 @@ inline void setLogLevel(hipdnnSeverity_t level)
 }
 
 } // namespace hipdnn_plugin_sdk::logging
-
-// ============================================================================
-// Log Level Check Macros (HIPDNN_PLUGIN_LOG_IS_*_ENABLED)
-// ============================================================================
-// These macros provide a convenient way to check if a log level is enabled.
-// Useful for conditional logic that should only execute at certain log levels.
-// Usage: if(HIPDNN_PLUGIN_LOG_IS_TRACE_ENABLED()) { /* verbose logic */ }
 
 #define HIPDNN_PLUGIN_LOG_IS_TRACE_ENABLED() \
     ::hipdnn_data_sdk::logging::isLogLevelEnabled(HIPDNN_SEV_INFO)

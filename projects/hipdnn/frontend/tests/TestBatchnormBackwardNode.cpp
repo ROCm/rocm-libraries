@@ -83,7 +83,6 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeMissingValues)
 
     batchnormAttributes.set_dbias(std::make_shared<TensorAttributes>());
 
-    // For the final test to pass with enhanced validation, set proper dimensions
     const auto dyTensor = batchnormAttributes.get_dy();
     dyTensor->set_dim({2, 64, 32, 32}).set_stride({65536, 1024, 32, 1});
 
@@ -118,7 +117,7 @@ TEST(TestBatchnormBackwardNode, InferPropertiesNode)
         .set_name("InputTensor")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 3, 4})
-        .set_stride({24, 12, 4, 1}); // NCHW layout
+        .set_stride({24, 12, 4, 1});
 
     const auto dxTensor = batchnormAttributes.get_dx();
     dxTensor->set_uid(2).set_name("DxTensor");
@@ -139,12 +138,10 @@ TEST(TestBatchnormBackwardNode, InferPropertiesNode)
     EXPECT_EQ(dxTensor->get_stride(), (std::vector<int64_t>{24, 12, 4, 1}));
 
     EXPECT_EQ(dscaleTensor->get_dim(), (std::vector<int64_t>{1, 2, 1, 1}));
-    EXPECT_EQ(dscaleTensor->get_stride(),
-              (std::vector<int64_t>{2, 1, 1, 1})); // Inherits NCHW layout
+    EXPECT_EQ(dscaleTensor->get_stride(), (std::vector<int64_t>{2, 1, 1, 1}));
 
     EXPECT_EQ(dbiasTensor->get_dim(), (std::vector<int64_t>{1, 2, 1, 1}));
-    EXPECT_EQ(dbiasTensor->get_stride(),
-              (std::vector<int64_t>{2, 1, 1, 1})); // Inherits NCHW layout
+    EXPECT_EQ(dbiasTensor->get_stride(), (std::vector<int64_t>{2, 1, 1, 1}));
 }
 
 TEST(TestBatchnormBackwardNode, GatherHipdnnTensors)
@@ -205,16 +202,12 @@ TEST(TestBatchnormBackwardNode, GatherHipdnnTensorsIncludesPeerStatRaggedOffset)
     EXPECT_EQ(*it, peerStatOffset);
 }
 
-// ============================================================================
-// Shape and Dimension Validation Tests
-// ============================================================================
-
 TEST(TestBatchnormBackwardNode, PreValidateRejectsMismatchedInputGradientShapes)
 {
     BatchnormBackwardAttributes batchnormAttributes;
 
     const auto dyTensor = std::make_shared<TensorAttributes>();
-    dyTensor->set_dim({2, 64, 16, 16}).set_stride({16384, 256, 16, 1}); // Mismatched spatial dims
+    dyTensor->set_dim({2, 64, 16, 16}).set_stride({16384, 256, 16, 1});
     batchnormAttributes.set_dy(dyTensor);
 
     const auto xTensor = std::make_shared<TensorAttributes>();
@@ -250,7 +243,7 @@ TEST(TestBatchnormBackwardNode, PreValidateRejectsMismatchedOutputGradientShapes
     batchnormAttributes.set_x(xTensor);
 
     const auto dxTensor = std::make_shared<TensorAttributes>();
-    dxTensor->set_dim({2, 64, 16, 16}); // Mismatched spatial dims
+    dxTensor->set_dim({2, 64, 16, 16});
     batchnormAttributes.set_dx(dxTensor);
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
@@ -281,7 +274,7 @@ TEST(TestBatchnormBackwardNode, PreValidateRejectsMismatchedChannelDimensions)
     batchnormAttributes.set_x(xTensor);
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 128, 1, 1}); // Mismatched channel dimension
+    scaleTensor->set_dim({1, 128, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
@@ -315,7 +308,7 @@ TEST(TestBatchnormBackwardNode, PreValidateRejectsInvalidDscaleTensorShape)
     batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
 
     const auto dscaleTensor = std::make_shared<TensorAttributes>();
-    dscaleTensor->set_dim({1, 64, 32, 32}); // Should be [1, 64, 1, 1]
+    dscaleTensor->set_dim({1, 64, 32, 32});
     batchnormAttributes.set_dscale(dscaleTensor);
 
     batchnormAttributes.set_dbias(std::make_shared<TensorAttributes>());
@@ -348,7 +341,7 @@ TEST(TestBatchnormBackwardNode, PreValidateRejectsInvalidDbiasTensorShape)
     batchnormAttributes.set_dscale(std::make_shared<TensorAttributes>());
 
     const auto dbiasTensor = std::make_shared<TensorAttributes>();
-    dbiasTensor->set_dim({2, 64, 1, 1}); // Batch dimension should be 1
+    dbiasTensor->set_dim({2, 64, 1, 1});
     batchnormAttributes.set_dbias(dbiasTensor);
 
     const GraphAttributes graphAttributes;
@@ -376,7 +369,7 @@ TEST(TestBatchnormBackwardNode, PreValidateRejectsInvalidMeanTensorShape)
     batchnormAttributes.set_scale(scaleTensor);
 
     const auto meanTensor = std::make_shared<TensorAttributes>();
-    meanTensor->set_dim({1, 32, 1, 1}); // Wrong channel count
+    meanTensor->set_dim({1, 32, 1, 1});
     batchnormAttributes.set_mean(meanTensor);
 
     batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
@@ -408,7 +401,7 @@ TEST(TestBatchnormBackwardNode, PreValidateRejectsInvalidInvVarianceTensorShape)
     batchnormAttributes.set_scale(scaleTensor);
 
     const auto invVarTensor = std::make_shared<TensorAttributes>();
-    invVarTensor->set_dim({1, 64, 2, 1}); // Spatial dimension should be 1
+    invVarTensor->set_dim({1, 64, 2, 1});
     batchnormAttributes.set_inv_variance(invVarTensor);
 
     batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
@@ -423,10 +416,6 @@ TEST(TestBatchnormBackwardNode, PreValidateRejectsInvalidInvVarianceTensorShape)
     EXPECT_TRUE(error.get_message().find("Inverse variance tensor") != std::string::npos);
 }
 
-// ============================================================================
-// Spatial Dimension Validation Tests
-// ============================================================================
-
 TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsInvalidSpatialDimensions)
 {
     BatchnormBackwardAttributes batchnormAttributes;
@@ -436,11 +425,11 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsInvalidSpatialDimensions)
     batchnormAttributes.set_dy(dyTensor);
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({1, 256, 1, 1}).set_stride({256, 1, 1, 1}); // Invalid: N*H*W = 1*1*1 = 1
+    xTensor->set_dim({1, 256, 1, 1}).set_stride({256, 1, 1, 1});
     batchnormAttributes.set_x(xTensor);
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 256, 1, 1}); // Spatial mode
+    scaleTensor->set_dim({1, 256, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
@@ -466,11 +455,11 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeAcceptsValidSpatialDimensions)
     batchnormAttributes.set_dy(dyTensor);
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({2, 3, 2, 2}).set_stride({12, 4, 2, 1}); // Valid: N*H*W = 2*2*2 = 8
+    xTensor->set_dim({2, 3, 2, 2}).set_stride({12, 4, 2, 1});
     batchnormAttributes.set_x(xTensor);
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 3, 1, 1}); // Spatial mode
+    scaleTensor->set_dim({1, 3, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
@@ -486,7 +475,6 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeAcceptsValidSpatialDimensions)
 
 TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsMismatchedMeanInvVariance)
 {
-    // Test: Setting only mean without inv_variance should fail
     {
         BatchnormBackwardAttributes batchnormAttributes;
 
@@ -506,7 +494,6 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsMismatchedMeanInvVariance)
         batchnormAttributes.set_dscale(std::make_shared<TensorAttributes>());
         batchnormAttributes.set_dbias(std::make_shared<TensorAttributes>());
         batchnormAttributes.set_mean(std::make_shared<TensorAttributes>());
-        // Intentionally NOT setting inv_variance
 
         const GraphAttributes graphAttributes;
         const BatchnormBackwardNode node(std::move(batchnormAttributes), graphAttributes);
@@ -516,7 +503,6 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsMismatchedMeanInvVariance)
         EXPECT_TRUE(error.get_message().find("both mean and inv_variance") != std::string::npos);
     }
 
-    // Test: Setting only inv_variance without mean should fail
     {
         BatchnormBackwardAttributes batchnormAttributes;
 
@@ -535,7 +521,6 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsMismatchedMeanInvVariance)
         batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
         batchnormAttributes.set_dscale(std::make_shared<TensorAttributes>());
         batchnormAttributes.set_dbias(std::make_shared<TensorAttributes>());
-        // Intentionally NOT setting mean
         batchnormAttributes.set_inv_variance(std::make_shared<TensorAttributes>());
 
         const GraphAttributes graphAttributes;
@@ -546,7 +531,6 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsMismatchedMeanInvVariance)
         EXPECT_TRUE(error.get_message().find("both mean and inv_variance") != std::string::npos);
     }
 
-    // Test: Setting both should pass
     {
         BatchnormBackwardAttributes batchnormAttributes;
 
@@ -575,7 +559,6 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsMismatchedMeanInvVariance)
         EXPECT_EQ(error.code, ErrorCode::OK);
     }
 
-    // Test: Setting neither should pass
     {
         BatchnormBackwardAttributes batchnormAttributes;
 
@@ -594,7 +577,6 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsMismatchedMeanInvVariance)
         batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
         batchnormAttributes.set_dscale(std::make_shared<TensorAttributes>());
         batchnormAttributes.set_dbias(std::make_shared<TensorAttributes>());
-        // Intentionally NOT setting mean or inv_variance
 
         const GraphAttributes graphAttributes;
         const BatchnormBackwardNode node(std::move(batchnormAttributes), graphAttributes);
@@ -603,10 +585,6 @@ TEST(TestBatchnormBackwardNode, PreValidateNodeRejectsMismatchedMeanInvVariance)
         EXPECT_EQ(error.code, ErrorCode::OK);
     }
 }
-
-// ============================================================================
-// 5D Tensor (NCDHW) Validation Tests
-// ============================================================================
 
 TEST(TestBatchnormBackwardNode, PreValidateAcceptsValid5DSpatialDimensions)
 {
@@ -617,12 +595,11 @@ TEST(TestBatchnormBackwardNode, PreValidateAcceptsValid5DSpatialDimensions)
     batchnormAttributes.set_dy(dyTensor);
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({2, 64, 8, 8, 8})
-        .set_stride({32768, 512, 64, 8, 1}); // Valid: N*D*H*W = 2*8*8*8 = 1024
+    xTensor->set_dim({2, 64, 8, 8, 8}).set_stride({32768, 512, 64, 8, 1});
     batchnormAttributes.set_x(xTensor);
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 1, 1, 1}); // 5D spatial mode
+    scaleTensor->set_dim({1, 64, 1, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
@@ -645,12 +622,11 @@ TEST(TestBatchnormBackwardNode, PreValidateRejectsInvalid5DSpatialDimensions)
     batchnormAttributes.set_dy(dyTensor);
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({1, 64, 1, 1, 1})
-        .set_stride({64, 1, 1, 1, 1}); // Invalid: N*D*H*W = 1*1*1*1 = 1
+    xTensor->set_dim({1, 64, 1, 1, 1}).set_stride({64, 1, 1, 1, 1});
     batchnormAttributes.set_x(xTensor);
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 1, 1, 1}); // 5D spatial mode
+    scaleTensor->set_dim({1, 64, 1, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());

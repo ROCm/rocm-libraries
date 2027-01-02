@@ -32,7 +32,6 @@ protected:
 
     void TearDown() override
     {
-        // Clear any user log callback registered by tests
         setIsolatedRecorderAsUserCallback(HIPDNN_SEV_OFF);
 
         if(_handle != nullptr)

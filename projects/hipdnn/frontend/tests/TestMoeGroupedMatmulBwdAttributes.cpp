@@ -10,13 +10,10 @@
 using namespace hipdnn_frontend;
 using namespace hipdnn_frontend::graph;
 
-// --- Test suite: TestMoeGroupedMatmulBwdAttributes ---
-
 TEST(TestMoeGroupedMatmulBwdAttributes, CreateMoeGroupedMatmulBwdAttributes)
 {
     MoeGroupedMatmulBwdAttributes attrs;
 
-    // Set all tensors
     const auto doutputTensor = std::make_shared<TensorAttributes>();
     doutputTensor->set_uid(1910);
     attrs.set_doutput(doutputTensor);
@@ -30,9 +27,6 @@ TEST(TestMoeGroupedMatmulBwdAttributes, CreateMoeGroupedMatmulBwdAttributes)
     dweightTensor->set_uid(1913);
     attrs.set_dweight(dweightTensor);
 
-    // Set data fields
-
-    // Verify tensor getters
     EXPECT_NE(attrs.get_doutput(), nullptr);
     EXPECT_EQ(attrs.get_doutput()->get_uid(), 1910);
     EXPECT_NE(attrs.get_token(), nullptr);
@@ -41,21 +35,16 @@ TEST(TestMoeGroupedMatmulBwdAttributes, CreateMoeGroupedMatmulBwdAttributes)
     EXPECT_EQ(attrs.get_first_token_offset()->get_uid(), 1912);
     EXPECT_NE(attrs.get_dweight(), nullptr);
     EXPECT_EQ(attrs.get_dweight()->get_uid(), 1913);
-
-    // Verify data field getters
 }
 
 TEST(TestMoeGroupedMatmulBwdAttributes, DefaultValues)
 {
     const MoeGroupedMatmulBwdAttributes attrs;
 
-    // Tensors should be null by default
     EXPECT_EQ(attrs.get_doutput(), nullptr);
     EXPECT_EQ(attrs.get_token(), nullptr);
     EXPECT_EQ(attrs.get_first_token_offset(), nullptr);
     EXPECT_EQ(attrs.get_dweight(), nullptr);
-
-    // Vector fields should be empty by default
 }
 
 TEST(TestMoeGroupedMatmulBwdAttributes, SetDoutputMove)
@@ -67,15 +56,12 @@ TEST(TestMoeGroupedMatmulBwdAttributes, SetDoutputMove)
         .set_name("MovedDoutputTensor")
         .set_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Store the raw pointer before moving
     auto rawPtr = doutputTensor.get();
 
     attrs.set_doutput(std::move(doutputTensor));
 
-    // After move, original should be nullptr
     EXPECT_EQ(doutputTensor, nullptr);
 
-    // The moved tensor should be accessible through the getter
     const auto retrievedTensor = attrs.get_doutput();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -89,15 +75,12 @@ TEST(TestMoeGroupedMatmulBwdAttributes, SetTokenMove)
         .set_name("MovedTokenTensor")
         .set_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Store the raw pointer before moving
     auto rawPtr = tokenTensor.get();
 
     attrs.set_token(std::move(tokenTensor));
 
-    // After move, original should be nullptr
     EXPECT_EQ(tokenTensor, nullptr);
 
-    // The moved tensor should be accessible through the getter
     const auto retrievedTensor = attrs.get_token();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -111,15 +94,12 @@ TEST(TestMoeGroupedMatmulBwdAttributes, SetFirstTokenOffsetMove)
         .set_name("MovedFirstTokenOffsetTensor")
         .set_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Store the raw pointer before moving
     auto rawPtr = firstTokenOffsetTensor.get();
 
     attrs.set_first_token_offset(std::move(firstTokenOffsetTensor));
 
-    // After move, original should be nullptr
     EXPECT_EQ(firstTokenOffsetTensor, nullptr);
 
-    // The moved tensor should be accessible through the getter
     const auto retrievedTensor = attrs.get_first_token_offset();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -133,15 +113,12 @@ TEST(TestMoeGroupedMatmulBwdAttributes, SetDweightMove)
         .set_name("MovedDweightTensor")
         .set_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Store the raw pointer before moving
     auto rawPtr = dweightTensor.get();
 
     attrs.set_dweight(std::move(dweightTensor));
 
-    // After move, original should be nullptr
     EXPECT_EQ(dweightTensor, nullptr);
 
-    // The moved tensor should be accessible through the getter
     const auto retrievedTensor = attrs.get_dweight();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -150,7 +127,6 @@ TEST(TestMoeGroupedMatmulBwdAttributes, SetTensorsConstRef)
 {
     MoeGroupedMatmulBwdAttributes attrs;
 
-    // Create tensors
     const auto doutputTensor = std::make_shared<TensorAttributes>();
     doutputTensor->set_uid(1910).set_name("DoutputConstRef");
     const auto tokenTensor = std::make_shared<TensorAttributes>();
@@ -160,13 +136,11 @@ TEST(TestMoeGroupedMatmulBwdAttributes, SetTensorsConstRef)
     const auto dweightTensor = std::make_shared<TensorAttributes>();
     dweightTensor->set_uid(1913).set_name("DweightConstRef");
 
-    // Set using const reference (copy)
     attrs.set_doutput(doutputTensor);
     attrs.set_token(tokenTensor);
     attrs.set_first_token_offset(firstTokenOffsetTensor);
     attrs.set_dweight(dweightTensor);
 
-    // Original tensors should still be valid
     EXPECT_NE(doutputTensor, nullptr);
     EXPECT_NE(tokenTensor, nullptr);
     EXPECT_NE(firstTokenOffsetTensor, nullptr);
@@ -197,33 +171,25 @@ TEST(TestMoeGroupedMatmulBwdAttributes, LogicalAndStrictEquality)
     token2->set_uid(2).set_name("Token").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_token(token2);
 
-    // Initial check: everything matches exactly
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural tensor mismatch: different UID/name/type entirely
     const auto structuralMismatchDoutput = std::make_shared<TensorAttributes>();
     structuralMismatchDoutput->set_uid(99).set_name("MismatchedDoutput");
     attr2.set_doutput(structuralMismatchDoutput);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/type gap implies logical inequality
-    attr2.set_doutput(doutput2); // Revert
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_doutput(doutput2);
 
-    // No extra scalar/enum fields on this class: logical/strict equality is
-    // driven entirely by the base class's tensor/metadata comparison.
-
-    // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
     const auto logicalMatchDoutput = std::make_shared<TensorAttributes>();
-    logicalMatchDoutput
-        ->set_uid(555) // Diverges from attr1's doutput1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's doutput1 ("Doutput")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Layout matches
+    logicalMatchDoutput->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_doutput(logicalMatchDoutput);
 
-    // Expecting: strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }

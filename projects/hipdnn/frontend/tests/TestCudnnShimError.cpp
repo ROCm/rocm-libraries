@@ -61,7 +61,6 @@ TEST(TestCudnnShimError, AliasInteroperatesWithHipdnnError)
     EXPECT_EQ(aliased.get_message(), "bad value");
 }
 
-// Helpers exercising the re-exported error macros.
 error_t failsIfNegative(int x)
 {
     RETURN_CUDNN_FRONTEND_ERROR_IF(x < 0, error_code_t::INVALID_VALUE, "x must be >= 0");

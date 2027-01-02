@@ -469,7 +469,6 @@ void EngineConfigDescriptor::setKnobChoice(hipdnnBackendAttributeType_t attribut
                        "EngineConfigDescriptor failed to set knob choice: "
                        "Invalid knob setting flatbuffer.");
 
-        // Convert to KnobSettingT and add to the engine config data
         auto knobSettingT = wrapper.toKnobSettingT();
         _engineConfigData->knobs.push_back(std::move(knobSettingT));
     }

@@ -2,9 +2,9 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-set -e  # Exit on error
-set -u  # Exit on undefined variable
-set -o pipefail  # Exit on pipe failure
+set -e
+set -u
+set -o pipefail
 
 # Run CodeQL (C++) over the hipDNN *superbuild* (hipDNN + providers), analyzing
 # host code only. CodeQL's C++ extractor cannot ingest AMDGPU device
@@ -63,9 +63,7 @@ done
 
 CODEQL_BUNDLE_URL="https://github.com/github/codeql-action/releases/download/codeql-bundle-${CODEQL_VERSION}/codeql-bundle-linux64.tar.gz"
 
-# Get the full path of the script
 script_path="$(readlink -f "$0")"
-# Get the directory containing the script
 script_dir="$(dirname "$script_path")"
 # The superbuild source root is the rocm-libraries repository root (not
 # projects/hipdnn): the preset lives there and pulls in the providers.
@@ -84,7 +82,6 @@ echo "Preset: $PRESET   ROCM_PATH: $ROCM_PATH_ARG"
 
 codeql_location="$script_dir/codeql-bundle-linux64"
 
-# Download and extract CodeQL if not present
 if [ ! -d "$codeql_location" ]; then
     echo "Downloading CodeQL bundle version ${CODEQL_VERSION}..."
     wget -q --show-progress "$CODEQL_BUNDLE_URL"
@@ -95,7 +92,6 @@ fi
 
 export PATH="$PATH:$codeql_location/codeql"
 
-# Clean up old directories
 if [ -d "$db_location" ]; then
     echo "Removing old db folder: $db_location"
     rm -rf "$db_location"
@@ -109,7 +105,6 @@ fi
 echo "Initializing db folder here: $db_location"
 echo "Initializing build folder here: $build_location"
 
-# Determine optimal thread count
 THREADS=$(nproc)
 echo "System has $THREADS cores available"
 
@@ -187,7 +182,6 @@ else
     BUILD_CMD=(cmake --build "$build_location" -j "$BUILD_THREADS")
 fi
 
-# Create CodeQL database by building the host targets under the tracer.
 echo "Creating CodeQL database with $CODEQL_THREADS threads..."
 codeql database create "$db_location" \
     --source-root="$repo_root" \
@@ -198,7 +192,6 @@ codeql database create "$db_location" \
     --command="${BUILD_CMD[*]}" \
     --overwrite
 
-# Analyze with explicit thread settings and increased RAM
 echo "Analyzing CodeQL database with $CODEQL_THREADS threads..."
 codeql database analyze "$db_location" \
     --format=sarifv2.1.0 \

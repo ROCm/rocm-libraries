@@ -128,7 +128,7 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeYNotVirtual)
     attrs.set_x(xTensor);
 
     attrs.set_scale(std::make_shared<TensorAttributes>());
-    attrs.set_y(std::make_shared<TensorAttributes>()); // Not virtual
+    attrs.set_y(std::make_shared<TensorAttributes>());
     attrs.set_block_size(std::vector<int32_t>{32});
 
     const GraphAttributes graphAttributes;
@@ -147,7 +147,6 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeMissingBlockSize)
     const auto yTensor = std::make_shared<TensorAttributes>();
     yTensor->set_is_virtual(true);
     attrs.set_y(yTensor);
-    // block_size is not set (empty)
 
     const GraphAttributes graphAttributes;
     const BlockScaleDequantizeNode node(std::move(attrs), graphAttributes);
@@ -169,7 +168,7 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeYShapeMismatch)
     attrs.set_scale(scaleTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
-    yTensor->set_dim({2, 64, 16, 16}).set_is_virtual(true); // Mismatched dims
+    yTensor->set_dim({2, 64, 16, 16}).set_is_virtual(true);
     attrs.set_y(yTensor);
 
     attrs.set_block_size(std::vector<int32_t>{32});
@@ -193,7 +192,7 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeYRankMismatch)
     attrs.set_scale(scaleTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
-    yTensor->set_dim({2, 64, 32}).set_is_virtual(true); // Different rank
+    yTensor->set_dim({2, 64, 32}).set_is_virtual(true);
     attrs.set_y(yTensor);
 
     attrs.set_block_size(std::vector<int32_t>{32});
@@ -207,7 +206,6 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeYRankMismatch)
 
 TEST(TestBlockScaleDequantizeNode, PreValidateNodeYDimsNotSetPassesValidation)
 {
-    // When Y dims are not set, shape match is skipped (will be inferred later)
     BlockScaleDequantizeAttributes attrs;
 
     const auto xTensor = std::make_shared<TensorAttributes>();
@@ -218,7 +216,7 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeYDimsNotSetPassesValidation)
     attrs.set_scale(scaleTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
-    yTensor->set_is_virtual(true); // No dims set
+    yTensor->set_is_virtual(true);
     attrs.set_y(yTensor);
     attrs.set_block_size(std::vector<int32_t>{32});
 
@@ -276,14 +274,14 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeBlockSizeExceedsRank)
     BlockScaleDequantizeAttributes attrs;
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({2, 64}); // rank 2
+    xTensor->set_dim({2, 64});
     attrs.set_x(xTensor);
 
     attrs.set_scale(std::make_shared<TensorAttributes>());
     const auto yTensor = std::make_shared<TensorAttributes>();
     yTensor->set_is_virtual(true);
     attrs.set_y(yTensor);
-    attrs.set_block_size(std::vector<int32_t>{32, 16, 8}); // 3 entries > rank 2
+    attrs.set_block_size(std::vector<int32_t>{32, 16, 8});
 
     const GraphAttributes graphAttributes;
     const BlockScaleDequantizeNode node(std::move(attrs), graphAttributes);
@@ -304,7 +302,7 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeBlockSizeMatchesRank)
     const auto yTensor = std::make_shared<TensorAttributes>();
     yTensor->set_is_virtual(true);
     attrs.set_y(yTensor);
-    attrs.set_block_size(std::vector<int32_t>{2, 64, 32, 32}); // exactly matches rank
+    attrs.set_block_size(std::vector<int32_t>{2, 64, 32, 32});
 
     const GraphAttributes graphAttributes;
     const BlockScaleDequantizeNode node(std::move(attrs), graphAttributes);
@@ -315,15 +313,14 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeBlockSizeMatchesRank)
 
 TEST(TestBlockScaleDequantizeNode, PreValidateNodeXDimsNotSetSkipsDimChecks)
 {
-    // When X dims are not set, dimension-dependent checks are skipped
     BlockScaleDequantizeAttributes attrs;
 
-    attrs.set_x(std::make_shared<TensorAttributes>()); // No dims
+    attrs.set_x(std::make_shared<TensorAttributes>());
     attrs.set_scale(std::make_shared<TensorAttributes>());
     const auto yTensor = std::make_shared<TensorAttributes>();
     yTensor->set_is_virtual(true);
     attrs.set_y(yTensor);
-    attrs.set_block_size(std::vector<int32_t>{32, 16, 8}); // Would fail if X had rank < 3
+    attrs.set_block_size(std::vector<int32_t>{32, 16, 8});
 
     const GraphAttributes graphAttributes;
     const BlockScaleDequantizeNode node(std::move(attrs), graphAttributes);
@@ -359,7 +356,6 @@ TEST(TestBlockScaleDequantizeNode, PreValidateNodeScaleBlocksNonLastDimension)
 
 TEST(TestBlockScaleDequantizeNode, PreValidateNodeScaleDimAtLeastBlockCount)
 {
-    // Too few scale entries for the blocks of x
     EXPECT_TRUE(isInvalidValueWith(preValidateWithScale({4, 64}, {1, 32}, {4, 1}),
                                    "scale dim[1] (1) must be at least ceil(64 / 32) = 2"));
     EXPECT_TRUE(isInvalidValueWith(preValidateWithScale({4, 64}, {1, 32}, {3, 2}),

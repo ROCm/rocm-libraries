@@ -188,7 +188,6 @@ def main() -> int:
     print(f"routing = {ops}")
     print()
 
-    # ---- correctness: native (MIOpen solver) vs injected (hipDNN) on same input ----
     with torch.no_grad():
         hipdnn_torch.uninstall()
         y_native = decode(vae, latent).float()
@@ -218,7 +217,6 @@ def main() -> int:
     print(hipdnn_torch.report(ops))
     print()
 
-    # ---- A/B decode wall-clock -------------------------------------------------
     def timed():
         with torch.no_grad():
             for _ in range(warmup):

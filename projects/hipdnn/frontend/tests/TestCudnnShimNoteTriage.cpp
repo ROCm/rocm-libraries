@@ -1168,11 +1168,9 @@ TEST_F(TestCudnnShimNoteTriageBackend, DeserializeDropsNumericalSelectFilter)
     EXPECT_EQ(planName, hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_NAME);
 }
 
-// ---------------------------------------------------------------------------
 // deselect_engines replaces its list; a repeat build keeps the built plan.
 //
 // "Barred" below means execute_plan_at_index() refuses the plan with INVALID_VALUE.
-// ---------------------------------------------------------------------------
 
 class TestCudnnShimEngineFilterReplacement : public TestCudnnShimNoteTriageBackend
 {

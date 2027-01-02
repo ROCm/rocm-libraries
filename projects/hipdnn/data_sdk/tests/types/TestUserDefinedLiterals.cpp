@@ -21,10 +21,6 @@ protected:
     }
 };
 
-// ============================================================================
-// bfloat16 literal (_bf) tests
-// ============================================================================
-
 TEST_F(TestUserDefinedLiterals, Bfloat16LiteralPositive)
 {
     const auto a = 1.0_bf;
@@ -60,10 +56,6 @@ TEST_F(TestUserDefinedLiterals, Bfloat16LiteralLargeValue)
     const auto a = 100.0_bf;
     EXPECT_EQ(static_cast<float>(a), 100.0f);
 }
-
-// ============================================================================
-// half literal (_h) tests
-// ============================================================================
 
 TEST_F(TestUserDefinedLiterals, HalfLiteralPositive)
 {
@@ -101,10 +93,6 @@ TEST_F(TestUserDefinedLiterals, HalfLiteralLargeValue)
     EXPECT_EQ(static_cast<float>(a), 1000.0f);
 }
 
-// ============================================================================
-// fp4_e2m1 literal (_e2m1) tests
-// ============================================================================
-
 TEST_F(TestUserDefinedLiterals, Fp4E2M1LiteralPositive)
 {
     const auto a = 1.0_e2m1;
@@ -134,10 +122,6 @@ TEST_F(TestUserDefinedLiterals, Fp4E2M1LiteralFractional)
     const auto b = 1.5_e2m1;
     EXPECT_EQ(static_cast<float>(b), 1.5f);
 }
-
-// ============================================================================
-// fp6_e2m3 literal (_e2m3) tests
-// ============================================================================
 
 TEST_F(TestUserDefinedLiterals, Fp6E2M3LiteralPositive)
 {
@@ -172,10 +156,6 @@ TEST_F(TestUserDefinedLiterals, Fp6E2M3LiteralFractional)
     EXPECT_EQ(static_cast<float>(c), 0.125f);
 }
 
-// ============================================================================
-// fp6_e3m2 literal (_e3m2) tests
-// ============================================================================
-
 TEST_F(TestUserDefinedLiterals, Fp6E3M2LiteralPositive)
 {
     const auto a = 1.0_e3m2;
@@ -205,10 +185,6 @@ TEST_F(TestUserDefinedLiterals, Fp6E3M2LiteralFractional)
     const auto b = 1.5_e3m2;
     EXPECT_EQ(static_cast<float>(b), 1.5f);
 }
-
-// ============================================================================
-// fp8_e4m3 literal (_e4m3) tests
-// ============================================================================
 
 TEST_F(TestUserDefinedLiterals, Fp8E4M3LiteralPositive)
 {
@@ -252,10 +228,6 @@ TEST_F(TestUserDefinedLiterals, Fp8E4M3LiteralPowerOfTwo)
     EXPECT_EQ(static_cast<float>(c), 8.0f);
 }
 
-// ============================================================================
-// fp8_e4m3_fnuz literal (_e4m3_fnuz) tests
-// ============================================================================
-
 TEST_F(TestUserDefinedLiterals, Fp8E4M3FnuzLiteralPositive)
 {
     const auto a = 1.0_e4m3_fnuz;
@@ -297,10 +269,6 @@ TEST_F(TestUserDefinedLiterals, Fp8E4M3FnuzLiteralPowerOfTwo)
     const auto c = 8.0_e4m3_fnuz;
     EXPECT_EQ(static_cast<float>(c), 8.0f);
 }
-
-// ============================================================================
-// fp8_e5m2 literal (_e5m2) tests
-// ============================================================================
 
 TEST_F(TestUserDefinedLiterals, Fp8E5M2LiteralPositive)
 {
@@ -344,10 +312,6 @@ TEST_F(TestUserDefinedLiterals, Fp8E5M2LiteralPowerOfTwo)
     EXPECT_EQ(static_cast<float>(c), 8.0f);
 }
 
-// ============================================================================
-// fp8_e5m2_fnuz literal (_e5m2_fnuz) tests
-// ============================================================================
-
 TEST_F(TestUserDefinedLiterals, Fp8E5M2FnuzLiteralPositive)
 {
     const auto a = 1.0_e5m2_fnuz;
@@ -390,11 +354,6 @@ TEST_F(TestUserDefinedLiterals, Fp8E5M2FnuzLiteralPowerOfTwo)
     EXPECT_EQ(static_cast<float>(c), 8.0f);
 }
 
-// ============================================================================
-// fp8_e8m0 literal (_e8m0) tests
-// Note: E8M0 is an unsigned type (scale type) - only positive powers of 2
-// ============================================================================
-
 TEST_F(TestUserDefinedLiterals, Fp8E8M0LiteralPositive)
 {
     const auto a = 1.0_e8m0;
@@ -404,7 +363,6 @@ TEST_F(TestUserDefinedLiterals, Fp8E8M0LiteralPositive)
 
 TEST_F(TestUserDefinedLiterals, Fp8E8M0LiteralPowerOfTwo)
 {
-    // E8M0 only represents powers of 2 exactly
     const auto a = 2.0_e8m0;
     EXPECT_EQ(static_cast<float>(a), 2.0f);
 
@@ -420,10 +378,6 @@ TEST_F(TestUserDefinedLiterals, Fp8E8M0LiteralPowerOfTwo)
     const auto e = 0.25_e8m0;
     EXPECT_EQ(static_cast<float>(e), 0.25f);
 }
-
-// ============================================================================
-// Literal usage in expressions
-// ============================================================================
 
 TEST_F(TestUserDefinedLiterals, LiteralInAddition)
 {
@@ -454,10 +408,6 @@ TEST_F(TestUserDefinedLiterals, LiteralInComparison)
     EXPECT_TRUE(1.0_bf < 2.0_bf);
     EXPECT_TRUE(2.0_h > 1.0_h);
 }
-
-// ============================================================================
-// Literal assignment tests
-// ============================================================================
 
 TEST_F(TestUserDefinedLiterals, LiteralAssignment)
 {
@@ -492,10 +442,6 @@ TEST_F(TestUserDefinedLiterals, LiteralCopyAssignment)
     EXPECT_EQ(a.data, b.data);
 }
 
-// ============================================================================
-// Literal with math functions
-// ============================================================================
-
 TEST_F(TestUserDefinedLiterals, LiteralWithAbs)
 {
     EXPECT_EQ(static_cast<float>(abs(-5.0_bf)), 5.0f);
@@ -519,10 +465,6 @@ TEST_F(TestUserDefinedLiterals, LiteralWithMin)
     EXPECT_EQ(static_cast<float>(min(1.0_bf, 2.0_bf)), 1.0f);
     EXPECT_EQ(static_cast<float>(min(1.0_h, 2.0_h)), 1.0f);
 }
-
-// ============================================================================
-// Type deduction tests
-// ============================================================================
 
 TEST_F(TestUserDefinedLiterals, AutoTypeDeduction)
 {
@@ -550,10 +492,6 @@ TEST_F(TestUserDefinedLiterals, AutoTypeDeduction)
     static_assert(std::is_same_v<decltype(e5m2Fnuz), fp8_e5m2_fnuz>);
     static_assert(std::is_same_v<decltype(e8m0), fp8_e8m0>);
 }
-
-// ============================================================================
-// Edge cases
-// ============================================================================
 
 TEST_F(TestUserDefinedLiterals, SmallPositiveValue)
 {

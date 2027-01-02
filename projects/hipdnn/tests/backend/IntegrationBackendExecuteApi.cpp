@@ -334,7 +334,6 @@ TEST_F(IntegrationBackendExecuteApi, ExecuteLogsExecutionCountPerPlan)
     const auto logs = parseExecuteSuccessLogs(recorder);
     ASSERT_EQ(logs.size(), 4u) << recorder.getRecordedLogsAsString();
 
-    // Each log names the plan by planId.
     EXPECT_NE(logs[0].planId, logs[2].planId);
     EXPECT_EQ(logs[1].planId, logs[0].planId);
     EXPECT_EQ(logs[3].planId, logs[0].planId);

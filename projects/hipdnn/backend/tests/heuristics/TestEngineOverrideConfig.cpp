@@ -91,8 +91,6 @@ EngineOverrideConfig makeConfig(std::vector<OperationRule> rules)
 
 } // namespace
 
-// ── Test 1: exact dim match, single rule ────────────────────────────────────
-
 TEST(TestEngineOverrideConfig, ExactDimMatchSingleRule)
 {
     OperationRule rule;
@@ -108,8 +106,6 @@ TEST(TestEngineOverrideConfig, ExactDimMatchSingleRule)
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(*result, MIOPEN_ENGINE_ID);
 }
-
-// ── Test 2: first matching rule wins ────────────────────────────────────────
 
 TEST(TestEngineOverrideConfig, FirstMatchingRuleWins)
 {
@@ -132,8 +128,6 @@ TEST(TestEngineOverrideConfig, FirstMatchingRuleWins)
     EXPECT_EQ(*result, MIOPEN_ENGINE_ID);
 }
 
-// ── Test 3: no rule matches (wrong dims) ────────────────────────────────────
-
 TEST(TestEngineOverrideConfig, NoRuleMatchesWrongDims)
 {
     OperationRule rule;
@@ -148,8 +142,6 @@ TEST(TestEngineOverrideConfig, NoRuleMatchesWrongDims)
     const auto result = config.matchOperation("conv_fprop", viewsOf(tensors));
     EXPECT_FALSE(result.has_value());
 }
-
-// ── Test 4: wildcard (-1) in one dimension ──────────────────────────────────
 
 TEST(TestEngineOverrideConfig, WildcardInOneDimension)
 {
@@ -172,8 +164,6 @@ TEST(TestEngineOverrideConfig, WildcardInOneDimension)
     EXPECT_FALSE(config.matchOperation("conv_fprop", viewsOf(tensors)).has_value());
 }
 
-// ── Test 5: all-wildcard rule matches any shape ─────────────────────────────
-
 TEST(TestEngineOverrideConfig, AllWildcardRuleMatchesAnyShape)
 {
     OperationRule rule;
@@ -192,8 +182,6 @@ TEST(TestEngineOverrideConfig, AllWildcardRuleMatchesAnyShape)
         EXPECT_EQ(*result, HIP_MLOPS_ENGINE_ID);
     }
 }
-
-// ── Test 6: wrong op name → nullopt ─────────────────────────────────────────
 
 TEST(TestEngineOverrideConfig, WrongOpNameReturnsNullopt)
 {
@@ -544,8 +532,6 @@ TEST(TestEngineOverrideConfig, LegacyRuleWithoutTensorIdsUsesPositionalOrder)
     EXPECT_FALSE(config->matchOperation("conv_fprop", reversed).has_value());
 }
 
-// ── Test 7: wrong tensor count in rule → nullopt ────────────────────────────
-
 TEST(TestEngineOverrideConfig, WrongTensorCountReturnsNullopt)
 {
     OperationRule rule;
@@ -562,8 +548,6 @@ TEST(TestEngineOverrideConfig, WrongTensorCountReturnsNullopt)
         = {{{1, 3, 224, 224}, {}}, {{64, 3, 7, 7}, {}}, {{64, 1, 1, 1}, {}}};
     EXPECT_FALSE(config.matchOperation("conv_fprop", viewsOf(tensors3)).has_value());
 }
-
-// ── Tests 11–12: cross-partition ordering (exact vs wildcard) ───────────────
 
 TEST(TestEngineOverrideConfig, WildcardBeforeExactBothMatch)
 {
@@ -604,8 +588,6 @@ TEST(TestEngineOverrideConfig, ExactBeforeWildcardBothMatch)
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(*result, HIPBLASLT_ENGINE_ID);
 }
-
-// ── Stride matching tests ────────────────────────────────────────────────────
 
 TEST(TestEngineOverrideConfig, ExactStrideMatchSelectsEngine)
 {
@@ -665,8 +647,6 @@ TEST(TestEngineOverrideConfig, EmptyStridePatternMatchesAnyStride)
         EXPECT_EQ(*result, HIP_MLOPS_ENGINE_ID);
     }
 }
-
-// ── JSON-dependent ──────────────────────────────────────────────────────────
 
 TEST(TestEngineOverrideConfig, LoadFromValidJsonFile)
 {
@@ -746,8 +726,6 @@ TEST(TestEngineOverrideConfig, EnvVarUnsetReturnsNullopt)
 {
     EXPECT_FALSE(EngineOverrideConfig::loadFromEnv().has_value());
 }
-
-// ── Malformed JSON: parser must return nullopt, not throw ──────────────────
 
 TEST(TestEngineOverrideConfig, LoadFromContentRejectsInvalidJsonSyntax)
 {

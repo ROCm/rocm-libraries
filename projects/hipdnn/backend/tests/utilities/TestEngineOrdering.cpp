@@ -33,14 +33,12 @@ TEST(TestEngineOrdering, OnlyMiopenEngineDeterministic)
 
 TEST(TestEngineOrdering, BothMiopenEngines)
 {
-    // Test with deterministic first (should be reordered)
     std::vector<int64_t> engineIds = {MIOPEN_ENGINE_DETERMINISTIC_ID, MIOPEN_ENGINE_ID};
     sortEngineIds(engineIds);
     ASSERT_EQ(engineIds.size(), 2u);
     EXPECT_EQ(engineIds[0], MIOPEN_ENGINE_ID);
     EXPECT_EQ(engineIds[1], MIOPEN_ENGINE_DETERMINISTIC_ID);
 
-    // Test with correct order (should remain unchanged)
     engineIds = {MIOPEN_ENGINE_ID, MIOPEN_ENGINE_DETERMINISTIC_ID};
     sortEngineIds(engineIds);
     ASSERT_EQ(engineIds.size(), 2u);
@@ -50,18 +48,15 @@ TEST(TestEngineOrdering, BothMiopenEngines)
 
 TEST(TestEngineOrdering, MiopenEnginesWithOthers)
 {
-    // Create a fake "other" engine ID
     const int64_t otherEngine1 = HIPBLASLT_ENGINE_ID;
-    const int64_t otherEngine2 = 999999; // Arbitrary other engine
+    const int64_t otherEngine2 = 999999;
 
-    // Test: other, MIOPEN_ENGINE_DETERMINISTIC, MIOPEN_ENGINE, other
     std::vector<int64_t> engineIds
         = {otherEngine1, MIOPEN_ENGINE_DETERMINISTIC_ID, MIOPEN_ENGINE_ID, otherEngine2};
     sortEngineIds(engineIds);
 
     ASSERT_EQ(engineIds.size(), 4u);
     EXPECT_EQ(engineIds[0], MIOPEN_ENGINE_ID) << "MIOPEN_ENGINE should be first";
-    // Middle two should be otherEngine1 and otherEngine2 in stable order
     EXPECT_EQ(engineIds[1], otherEngine1) << "Other engines should maintain stable order";
     EXPECT_EQ(engineIds[2], otherEngine2) << "Other engines should maintain stable order";
     EXPECT_EQ(engineIds[3], MIOPEN_ENGINE_DETERMINISTIC_ID)
@@ -79,7 +74,6 @@ TEST(TestEngineOrdering, OnlyOtherEngines)
 
     sortEngineIds(engineIds);
 
-    // Order should be preserved (stable sort)
     ASSERT_EQ(engineIds.size(), 3u);
     EXPECT_EQ(engineIds, originalOrder) << "Other engines should maintain their original order";
 }
@@ -90,7 +84,6 @@ TEST(TestEngineOrdering, ComplexScenario)
     const int64_t other2 = 222222;
     const int64_t other3 = 333333;
 
-    // Start with: other1, MIOPEN_ENGINE_DETERMINISTIC, other2, MIOPEN_ENGINE, other3
     std::vector<int64_t> engineIds
         = {other1, MIOPEN_ENGINE_DETERMINISTIC_ID, other2, MIOPEN_ENGINE_ID, other3};
     sortEngineIds(engineIds);
@@ -111,14 +104,12 @@ TEST(TestEngineOrdering, StableOrderPreservedForOthers)
     const int64_t other3 = 300;
     const int64_t other4 = 400;
 
-    // Mix with MIOpen engines
     std::vector<int64_t> engineIds
         = {other1, other2, MIOPEN_ENGINE_DETERMINISTIC_ID, other3, MIOPEN_ENGINE_ID, other4};
     sortEngineIds(engineIds);
 
     ASSERT_EQ(engineIds.size(), 6u);
     EXPECT_EQ(engineIds[0], MIOPEN_ENGINE_ID);
-    // The four "other" engines should be in their original relative order
     EXPECT_EQ(engineIds[1], other1);
     EXPECT_EQ(engineIds[2], other2);
     EXPECT_EQ(engineIds[3], other3);
@@ -139,9 +130,6 @@ TEST(TestEngineOrdering, IsIdempotent)
 
 TEST(TestEngineOrdering, UnknownEngineIdsTreatedAsMiddlePriority)
 {
-    // Engine IDs that don't correspond to any known well-known name should
-    // sort into the middle bucket (between MIOPEN_ENGINE and
-    // MIOPEN_ENGINE_DETERMINISTIC) without crashing.
     const auto unknown1 = static_cast<int64_t>(0x1234567890ABCDEF);
     const auto unknown2 = static_cast<int64_t>(0xFEDCBA0987654321);
 
@@ -156,8 +144,6 @@ TEST(TestEngineOrdering, UnknownEngineIdsTreatedAsMiddlePriority)
 
 TEST(TestEngineOrdering, AsmRankedAboveRocke)
 {
-    // When both the ASM (ASM_SDPA) and rocKE engines are applicable, ASM
-    // must be selected first. Start reversed to prove the sort reorders them.
     std::vector<int64_t> engineIds = {ROCKE_ENGINE_ID, ASM_SDPA_ENGINE_ID};
     sortEngineIds(engineIds);
 
@@ -168,8 +154,6 @@ TEST(TestEngineOrdering, AsmRankedAboveRocke)
 
 TEST(TestEngineOrdering, RockeSelectedWhenAsmAbsent)
 {
-    // With ASM not applicable, rocKE still ranks ahead of generic "other"
-    // engines and MIOPEN_ENGINE_DETERMINISTIC, matching prior behaviour.
     const int64_t otherEngine = HIPBLASLT_ENGINE_ID;
     std::vector<int64_t> engineIds = {MIOPEN_ENGINE_DETERMINISTIC_ID, otherEngine, ROCKE_ENGINE_ID};
     sortEngineIds(engineIds);
@@ -182,8 +166,6 @@ TEST(TestEngineOrdering, RockeSelectedWhenAsmAbsent)
 
 TEST(TestEngineOrdering, FullPriorityOrdering)
 {
-    // Full ordering: MIOPEN_ENGINE > ASM_SDPA (ASM) > ROCKE > others >
-    // MIOPEN_ENGINE_DETERMINISTIC. Provide the candidates shuffled.
     const int64_t otherEngine = HIPBLASLT_ENGINE_ID;
     std::vector<int64_t> engineIds = {MIOPEN_ENGINE_DETERMINISTIC_ID,
                                       ROCKE_ENGINE_ID,

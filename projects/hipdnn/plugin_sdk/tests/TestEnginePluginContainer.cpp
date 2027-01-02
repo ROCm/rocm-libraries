@@ -15,7 +15,6 @@ using namespace hipdnn_plugin_sdk;
 namespace
 {
 
-// Define test handle, settings, and execution context structs for testing
 struct TestHandle
 {
 };
@@ -28,10 +27,8 @@ struct TestContext
 {
 };
 
-// Define type alias for readability
 using TestEngineManager = EngineManager<TestHandle, TestSettings, TestContext>;
 
-// Test container that tracks initialization and meets requirements
 class TestContainer
 {
 public:
@@ -102,10 +99,8 @@ TEST(TestSharedContainerManager, RecreatesContainerAfterAllReferencesDropped)
         EXPECT_EQ(TestContainer::instanceCount, 1);
     }
 
-    // Container should be destroyed now
     EXPECT_EQ(TestContainer::instanceCount, 0);
 
-    // Getting again should create a new one
     const auto newContainer = manager.getOrCreate();
     EXPECT_EQ(TestContainer::instanceCount, 1);
 }
@@ -136,11 +131,9 @@ TEST(TestSharedContainerManager, ThreadSafeCreation)
         thread.join();
     }
 
-    // All threads should have gotten the same container
     EXPECT_EQ(TestContainer::instanceCount, 1);
     EXPECT_EQ(containers.size(), static_cast<size_t>(K_NUM_THREADS));
 
-    // Verify all containers are the same instance
     for(const auto& container : containers)
     {
         EXPECT_EQ(container.get(), containers[0].get());
@@ -149,7 +142,6 @@ TEST(TestSharedContainerManager, ThreadSafeCreation)
 
 TEST(TestEnginePluginContainer, ValidContainerPassesCompileTimeValidation)
 {
-    // Test that the compile-time validation works for containers meeting requirements
     constexpr bool K_VALID = (validateContainerType<TestContainer>(), true);
     EXPECT_TRUE(K_VALID);
 }
@@ -157,7 +149,6 @@ TEST(TestEnginePluginContainer, ValidContainerPassesCompileTimeValidation)
 namespace
 {
 
-// Test handle that meets all requirements for validateHandleType
 struct TestValidHandle
 {
     std::shared_ptr<TestContainer> container;
@@ -176,7 +167,6 @@ struct TestValidHandle
 
 TEST(TestEnginePluginContainer, ValidHandlePassesCompileTimeValidation)
 {
-    // Test that the compile-time validation works for handles meeting requirements
     constexpr bool K_VALID = (validateHandleType<TestValidHandle, TestContainer>(), true);
     EXPECT_TRUE(K_VALID);
 }

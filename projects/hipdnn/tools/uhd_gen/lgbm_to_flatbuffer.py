@@ -53,7 +53,6 @@ from .early_exit import Schedule, check_schedule
 
 logger = logging.getLogger(__name__)
 
-# File identifier for GbdtModel FlatBuffers
 GBDT_MODEL_FILE_IDENTIFIER = GBDT_MODEL_IDENTIFIER
 
 #: Tree encodings `build_gbdt_model` writes (gbdt_model.fbs).

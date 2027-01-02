@@ -53,7 +53,6 @@ TEST_F(TestProfilingControlDescriptor, CreateDescriptor)
     ASSERT_EQ(desc->getType(), HIPDNN_BACKEND_PROFILING_CONTROL_EXT);
 }
 
-// ============================================================================
 // Base-fixture guard coverage (no GPU)
 //
 // Each case targets a guard that throws before any hip* call, so a handle is
@@ -61,7 +60,6 @@ TEST_F(TestProfilingControlDescriptor, CreateDescriptor)
 // For START/STOP the guard order is checkSetArgs(type) -> elementCount ->
 // handle-set -> recorded-state, so each assertion targets the first guard that
 // fires for the supplied inputs.
-// ============================================================================
 
 TEST_F(TestProfilingControlDescriptor, SetStartBeforeHandleThrows)
 {
@@ -155,13 +153,11 @@ TEST_F(TestProfilingControlDescriptor, FinalizeBeforeHandleThrows)
     ASSERT_THROW_HIPDNN_STATUS(desc->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// ============================================================================
 // GPU-requiring lifecycle coverage
 //
 // Setting a handle creates real hipEvents on the device, so these tests need a
 // device and are skipped on no-GPU runners via SKIP_IF_NO_DEVICES(). Mirrors
 // TestGpuEngineHeuristicDescriptor.
-// ============================================================================
 
 class TestGpuProfilingControlDescriptor : public TestProfilingControlDescriptor
 {
@@ -208,7 +204,6 @@ protected:
         ASSERT_EQ(hipMemsetAsync(_timingScratch, 0, TIMED_WORK_BYTES, _testStream), hipSuccess);
     }
 
-    // Sets the handle on the descriptor, which creates the device events.
     void setHandle(const std::shared_ptr<ProfilingControlDescriptor>& desc) const
     {
         hipdnnHandle* handlePtr = _mockHandle.get();
@@ -297,8 +292,6 @@ TEST_F(TestGpuProfilingControlDescriptor, HappyPathCompletesLifecycle)
     ASSERT_NO_THROW(recordStop(desc));
     ASSERT_NO_THROW(desc->finalize());
 
-    // getAttribute(ELAPSED_MS) round-trips: no throw, one element written.
-    // With real device work in the measured span, the elapsed value is valid.
     float elapsed = -1.0f;
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(

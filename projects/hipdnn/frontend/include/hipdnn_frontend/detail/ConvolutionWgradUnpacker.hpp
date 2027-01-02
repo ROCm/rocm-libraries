@@ -18,7 +18,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::ConvWgradAttributes& attributes)
 {
-    // Unpack x tensor
     std::shared_ptr<graph::TensorAttributes> xTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_CONVOLUTION_BWD_FILTER_X,
@@ -27,7 +26,6 @@ namespace hipdnn_frontend::detail
                                                "conv wgrad X tensor"));
     attributes.set_x(xTensor);
 
-    // Unpack dy tensor
     std::shared_ptr<graph::TensorAttributes> dyTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_CONVOLUTION_BWD_FILTER_DY,
@@ -36,7 +34,6 @@ namespace hipdnn_frontend::detail
                                                "conv wgrad DY tensor"));
     attributes.set_dy(dyTensor);
 
-    // Unpack dw tensor
     std::shared_ptr<graph::TensorAttributes> dwTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_CONVOLUTION_BWD_FILTER_DW,
@@ -45,10 +42,8 @@ namespace hipdnn_frontend::detail
                                                "conv wgrad DW tensor"));
     attributes.set_dw(dwTensor);
 
-    // Unpack shared convolution parameters
     HIPDNN_CHECK_ERROR(unpackConvolutionParams(opDesc, attributes, "conv wgrad"));
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

@@ -37,16 +37,11 @@ public:
     {
         return 0;
     }
-
-    // Since no engines are applicable, SupportsEngineOperations returns false
-    // This will cause all engine operations to throw appropriate errors
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<NoApplicableEnginesAPlugin>());
 }
 
-// Register all API functions
 REGISTER_TEST_PLUGIN_API()

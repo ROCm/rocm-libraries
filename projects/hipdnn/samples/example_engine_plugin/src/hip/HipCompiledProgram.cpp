@@ -30,7 +30,6 @@ HipCompiledProgram::HipCompiledProgram(const std::string& kernelFileName,
     std::vector<const char*> includeNames;
     getKernelIncList(includeTexts, includeNames);
 
-    // Convert include texts to C-strings for HIPRTC
     std::vector<const char*> includeTextPtrs;
     includeTextPtrs.reserve(includeTexts.size());
     for(const auto& text : includeTexts)
@@ -38,7 +37,6 @@ HipCompiledProgram::HipCompiledProgram(const std::string& kernelFileName,
         includeTextPtrs.push_back(text.data());
     }
 
-    // Create HIPRTC program with source and headers
     hiprtcProgram program = nullptr;
     HIPRTC_CHECK(hiprtcCreateProgram(&program,
                                      kernelSrc.data(),
@@ -50,7 +48,6 @@ HipCompiledProgram::HipCompiledProgram(const std::string& kernelFileName,
     const hipdnn_data_sdk::utilities::ScopedResource programGuard(
         program, [](hiprtcProgram p) { hiprtcDestroyProgram(&p); });
 
-    // Convert compiler options to C-strings
     std::vector<const char*> optionPtrs;
     optionPtrs.reserve(compilerOptions.size());
     for(const auto& opt : compilerOptions)
@@ -58,13 +55,11 @@ HipCompiledProgram::HipCompiledProgram(const std::string& kernelFileName,
         optionPtrs.push_back(opt.c_str());
     }
 
-    // Compile the program
     const hiprtcResult compileResult
         = hiprtcCompileProgram(program, static_cast<int>(optionPtrs.size()), optionPtrs.data());
 
     if(compileResult != HIPRTC_SUCCESS)
     {
-        // Retrieve compilation log for diagnostics
         size_t logSize = 0;
         hiprtcGetProgramLogSize(program, &logSize);
         std::string compileLog(logSize, '\0');
@@ -75,13 +70,11 @@ HipCompiledProgram::HipCompiledProgram(const std::string& kernelFileName,
                                                            + kernelFileName + ": " + compileLog);
     }
 
-    // Extract compiled binary code
     size_t codeSize = 0;
     HIPRTC_CHECK(hiprtcGetCodeSize(program, &codeSize));
     std::vector<char> code(codeSize);
     HIPRTC_CHECK(hiprtcGetCode(program, code.data()));
 
-    // Load the compiled binary as a HIP module
     HIP_CHECK(hipModuleLoadData(&_module, code.data()));
 
     HIPDNN_PLUGIN_LOG_INFO("Kernel compiled and loaded: " << kernelFileName);

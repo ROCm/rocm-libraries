@@ -105,10 +105,8 @@ HIPDNN_HIDDEN inline int32_t initializeFrontendLogging(hipdnnCallback_t fn = nul
         return 0;
     }
 
-    // Initialize log level from environment variable
     hipdnn_data_sdk::logging::initializeLogLevel();
 
-    // Register the callback so log messages get routed to the backend
     hipdnn_data_sdk::logging::registerLoggingCallback(fn);
 
     s_loggingInitialized = true;
@@ -149,8 +147,6 @@ HIPDNN_HIDDEN inline int32_t initializeFrontendLogging(hipdnnCallback_t fn = nul
         HIPDNN_SDK_LOG_FATAL_WITH_COMPONENT(hipdnn_frontend::K_COMPONENT_NAME, msg); \
     } while(0)
 /// @endcond
-
-// === Logging Callback and Log Level APIs ===
 
 /**
  * @brief User log callback modes (sync vs async).
@@ -220,7 +216,6 @@ inline Error setGlobalLogLevel(hipdnnSeverity_t level)
         return detail::backendLoggingError("Failed to set global log level");
     }
 
-    // Update frontend's cache (in user executable)
     hipdnn_data_sdk::logging::setLogLevel(level);
     return {};
 }

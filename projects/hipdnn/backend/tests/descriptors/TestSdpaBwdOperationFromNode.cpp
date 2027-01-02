@@ -26,10 +26,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// SdpaBwdOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestSdpaBwdOperationFromNode : public ::testing::Test
 {
 protected:
@@ -57,7 +53,6 @@ protected:
             _tensorMap[uid] = TensorDescriptor::fromFlatBuffer(attrs);
         };
 
-        // Required tensors
         makeTensor(K_SDPA_BWD_TENSOR_Q_UID,
                    toVec(K_SDPA_BWD_TENSOR_Q_DIMS),
                    toVec(K_SDPA_BWD_TENSOR_Q_STRIDES));
@@ -86,7 +81,6 @@ protected:
                    toVec(K_SDPA_BWD_TENSOR_DV_DIMS),
                    toVec(K_SDPA_BWD_TENSOR_DV_STRIDES));
 
-        // Optional tensors
         makeScalarTensor(K_SDPA_BWD_TENSOR_SCALE_UID);
         makeScalarTensor(K_SDPA_BWD_TENSOR_ATTN_MASK_UID);
         makeScalarTensor(K_SDPA_BWD_TENSOR_SEQ_LEN_Q_UID);
@@ -165,10 +159,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Parameterized: missing required tensor
-// =============================================================================
-
 class TestSdpaBwdMissingRequiredTensor : public TestSdpaBwdOperationFromNode,
                                          public ::testing::WithParamInterface<int64_t>
 {
@@ -193,10 +183,6 @@ INSTANTIATE_TEST_SUITE_P(AllRequiredTensors,
                                            K_SDPA_BWD_TENSOR_DQ_UID,
                                            K_SDPA_BWD_TENSOR_DK_UID,
                                            K_SDPA_BWD_TENSOR_DV_UID));
-
-// =============================================================================
-// Non-parameterized tests
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationFromNode, CreatesValidFinalizedDescriptor)
 {
@@ -324,7 +310,6 @@ TEST_F(TestSdpaBwdOperationFromNode, RequiredOnlyHasNullOptionalTensors)
     const auto node = createRequiredOnlyNode();
     const auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Optional tensor descs are null
     EXPECT_EQ(desc->getScaleDesc(), nullptr);
     EXPECT_EQ(desc->getAttnMaskDesc(), nullptr);
     EXPECT_EQ(desc->getSeqLenQDesc(), nullptr);
@@ -339,7 +324,6 @@ TEST_F(TestSdpaBwdOperationFromNode, RequiredOnlyHasNullOptionalTensors)
     EXPECT_EQ(desc->getDsinkTokenDesc(), nullptr);
     EXPECT_EQ(desc->getRngDumpDesc(), nullptr);
 
-    // Optional scalars unset
     EXPECT_FALSE(desc->getData().dropout_probability.has_value());
     EXPECT_FALSE(desc->getData().attn_scale_value.has_value());
     EXPECT_FALSE(desc->getData().left_bound.has_value());
@@ -347,7 +331,6 @@ TEST_F(TestSdpaBwdOperationFromNode, RequiredOnlyHasNullOptionalTensors)
     EXPECT_FALSE(desc->getData().max_total_seq_len_q.has_value());
     EXPECT_FALSE(desc->getData().max_total_seq_len_kv.has_value());
 
-    // Bool defaults false
     EXPECT_FALSE(desc->getData().alibi_mask);
     EXPECT_FALSE(desc->getData().causal_mask);
     EXPECT_FALSE(desc->getData().padding_mask);
@@ -383,7 +366,6 @@ TEST_F(TestSdpaBwdOperationFromNode, AllFieldsScalarsAndBoolsPreserved)
 
 TEST_F(TestSdpaBwdOperationFromNode, SucceedsWithOnlyRequiredTensorsInAttrs)
 {
-    // Explicitly nullopt all optional UIDs
     auto attrs = createRequiredOnlyAttrs();
     attrs.scale_tensor_uid = flatbuffers::nullopt;
     attrs.attn_mask_tensor_uid = flatbuffers::nullopt;
@@ -424,7 +406,6 @@ TEST_F(TestSdpaBwdOperationFromNode, SucceedsWithOnlyRequiredTensorsInAttrs)
 
 TEST_F(TestSdpaBwdOperationFromNode, OptionalTensorUidSetButMissingInMap)
 {
-    // Set scale_tensor_uid in attrs but erase it from the map
     _tensorMap.erase(K_SDPA_BWD_TENSOR_SCALE_UID);
 
     // NOLINTNEXTLINE(misc-const-correctness) Set(T&&) does not accept a const lvalue
@@ -553,7 +534,6 @@ TEST_F(TestSdpaBwdOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createRequiredOnlyNode();
     const auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
@@ -561,7 +541,6 @@ TEST_F(TestSdpaBwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(dtCount, 1);
     EXPECT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify Q tensor
     hipdnn_backend::ScopedDescriptor qScoped;
     int64_t qCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT,
@@ -577,7 +556,6 @@ TEST_F(TestSdpaBwdOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &qUidCount, &qUid);
     EXPECT_EQ(qUid, K_SDPA_BWD_TENSOR_Q_UID);
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

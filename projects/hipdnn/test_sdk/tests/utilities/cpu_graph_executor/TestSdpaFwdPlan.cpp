@@ -578,7 +578,6 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicable)
     const GraphWrapper int8Wrapper(int8Graph.GetBufferPointer(), int8Graph.GetSize());
     EXPECT_FALSE(planBuilder.isApplicable(int8Wrapper.getNode(0), int8Wrapper.getTensorMap()));
 
-    // Missing tensor in map: not applicable
     auto tensorMapCopy = graphWrapper.getTensorMap();
     const auto* nodeAttributes = graphWrapper.getNode(0).attributes_as_SdpaAttributes();
     tensorMapCopy.erase(nodeAttributes->k_tensor_uid());
@@ -2047,7 +2046,6 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableAndExecutesWithStatsOutput)
 
     builtPlan->execute(variantPack);
 
-    // Independently compute the expected LSE via the direct reference and compare.
     SdpaFwdTensorBundle<float> directBundle(qDims, kDims, vDims, /*seed=*/1);
     hipdnn_data_sdk::utilities::Tensor<float> directLse({qDims[0], qDims[1], qDims[2], 1});
     CpuFpReferenceSdpa::forward<float, float, float, float, float>(
@@ -2102,7 +2100,6 @@ TEST(TestSdpaFwdPlanBuilder, DeprecatedCausalMaskMatchesExplicitTopLeftBounds)
 
     const SdpaFwdPlanBuilder planBuilder;
 
-    // Execute deprecated-path plan
     {
         const auto plan = planBuilder.buildNodePlan(depWrapper, depWrapper.getNode(0));
         const auto* attrs = depWrapper.getNode(0).attributes_as_SdpaAttributes();
@@ -2114,7 +2111,6 @@ TEST(TestSdpaFwdPlanBuilder, DeprecatedCausalMaskMatchesExplicitTopLeftBounds)
         plan->execute(vp);
     }
 
-    // Execute explicit-bounds plan
     {
         const auto plan = planBuilder.buildNodePlan(expWrapper, expWrapper.getNode(0));
         const auto* attrs = expWrapper.getNode(0).attributes_as_SdpaAttributes();
@@ -2178,7 +2174,6 @@ TEST(TestSdpaFwdPlanBuilder, DeprecatedCausalMaskBottomRightMatchesExplicitBotto
 
     const SdpaFwdPlanBuilder planBuilder;
 
-    // Execute deprecated-path plan
     {
         const auto plan = planBuilder.buildNodePlan(depWrapper, depWrapper.getNode(0));
         const auto* attrs = depWrapper.getNode(0).attributes_as_SdpaAttributes();
@@ -2190,7 +2185,6 @@ TEST(TestSdpaFwdPlanBuilder, DeprecatedCausalMaskBottomRightMatchesExplicitBotto
         plan->execute(vp);
     }
 
-    // Execute explicit-bounds plan
     {
         const auto plan = planBuilder.buildNodePlan(expWrapper, expWrapper.getNode(0));
         const auto* attrs = expWrapper.getNode(0).attributes_as_SdpaAttributes();

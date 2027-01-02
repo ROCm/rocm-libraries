@@ -30,11 +30,9 @@ struct BatchnormTrainParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& biasAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& yAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& epsilonAttributes,
-        // Optional mean/variance tensors
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* meanAttributes = nullptr,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invVarianceAttributes
         = nullptr,
-        // Optional running mean/variance tensors
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* momentumAttributes = nullptr,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* prevRunningMeanAttributes
         = nullptr,
@@ -133,12 +131,10 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        // Extract epsilon from pass-by-value tensor (cast to double)
         const double epsilon
             = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
                 _params.epsilonTensor, variantPack, "Epsilon");
 
-        // Extract momentum from pass-by-value tensor if present (cast to double)
         double momentumValue = 0.1;
         if(_params.momentumTensor.has_value())
         {
@@ -268,7 +264,6 @@ public:
             return false;
         }
 
-        // Check required tensors
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->scale_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->bias_tensor_uid());

@@ -121,7 +121,6 @@ TEST_F(ReluPlanBuilderTest, BuildPlan_SetsPlanOnContext)
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper config(
         configFbb.GetBufferPointer(), configFbb.GetSize());
 
-    // Set up mock expectations for buildPlan
     auto compiledProgram = std::make_unique<MockCompiledProgram>();
     auto* rawProgram = compiledProgram.get();
     auto kernel = std::make_unique<MockRunnableKernel>();
@@ -134,6 +133,5 @@ TEST_F(ReluPlanBuilderTest, BuildPlan_SetsPlanOnContext)
     ExampleProviderContext context;
     _planBuilder->buildPlan(_handle, graph, config, context);
 
-    // After buildPlan, context should have a valid plan
     EXPECT_TRUE(context.hasValidPlan());
 }

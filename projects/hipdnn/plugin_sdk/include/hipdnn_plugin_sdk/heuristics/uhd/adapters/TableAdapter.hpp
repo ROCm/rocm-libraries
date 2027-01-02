@@ -367,13 +367,13 @@ inline std::vector<uint32_t> TableAdapter::buildBucketKey(const std::vector<doub
     {
         if(bucket == nullptr)
         {
-            return {}; // Invalid bucket definition
+            return {};
         }
 
         const uint32_t featureIdx = bucket->feature_index();
         if(featureIdx >= features.size())
         {
-            return {}; // Feature index out of range
+            return {};
         }
 
         const uint32_t bucketIdx = quantize(features[featureIdx], bucket->boundaries());
@@ -388,7 +388,6 @@ inline double TableAdapter::score(const std::vector<double>& features) const
     const auto key = buildBucketKey(features);
     if(key.empty())
     {
-        // Bucketing failed (invalid model or feature vector)
         return -std::numeric_limits<double>::infinity();
     }
 

@@ -26,19 +26,16 @@ bool ReluPlanBuilder::isApplicable(
     using PointwiseMode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
     using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
 
-    // Must contain only pointwise attributes
     if(!opGraph.hasOnlySupportedAttributes({NodeAttributes::PointwiseAttributes}))
     {
         return false;
     }
 
-    // Must be a single-node graph
     if(opGraph.nodeCount() != 1)
     {
         return false;
     }
 
-    // The single node must be RELU_FWD
     const auto& node = opGraph.getNode(0);
     const auto* attrs = node.attributes_as_PointwiseAttributes();
     if(attrs == nullptr)
@@ -51,7 +48,6 @@ bool ReluPlanBuilder::isApplicable(
         return false;
     }
 
-    // Only FLOAT data type is supported; HALF/BFLOAT16 are not yet implemented
     const auto& nodeWrapper = opGraph.getNodeWrapper(0);
     return nodeWrapper.computeDataType() == DataType::FLOAT;
 }
@@ -61,7 +57,6 @@ size_t ReluPlanBuilder::getMaxWorkspaceSize(
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& /*opGraph*/,
     const ExampleProviderSettings& /*executionSettings*/) const
 {
-    // ReLU does not require workspace
     return 0;
 }
 
@@ -71,7 +66,6 @@ void ReluPlanBuilder::initializeExecutionSettings(
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IEngineConfig& engineConfig,
     ExampleProviderSettings& executionSettings) const
 {
-    // Read negative slope knob from engine config if present
     if(engineConfig.hasKnobSetting("example.relu.negative_slope"))
     {
         const auto& knobSetting = engineConfig.getKnobSettingByName("example.relu.negative_slope");
@@ -88,7 +82,6 @@ void ReluPlanBuilder::buildPlan(
         engineConfig,
     ExampleProviderContext& executionContext) const
 {
-    // Extract tensor UIDs from the pointwise attributes
     const auto& node = opGraph.getNode(0);
     const auto* attrs = node.attributes_as_PointwiseAttributes();
     if(attrs == nullptr)
@@ -101,7 +94,6 @@ void ReluPlanBuilder::buildPlan(
     const auto inputUid = attrs->in_0_tensor_uid();
     const auto outputUid = attrs->out_0_tensor_uid();
 
-    // Extract tensor dimensions from the graph's TensorAttributes
     const auto& tensorMap = opGraph.getTensorMap();
 
     const auto inputIt = tensorMap.find(inputUid);
@@ -119,14 +111,12 @@ void ReluPlanBuilder::buildPlan(
                                                        "Input tensor has null dimensions");
     }
 
-    // Compute total element count from dimensions
     int64_t numElements = 1;
     for(flatbuffers::uoffset_t i = 0; i < inputDims->size(); ++i)
     {
         numElements *= inputDims->Get(i);
     }
 
-    // Get negative slope from execution settings
     const auto& settings = executionContext.executionSettings();
 
     const ReluParams params{inputUid, outputUid, numElements, settings.reluNegativeSlope};
@@ -146,12 +136,10 @@ std::vector<hipdnn_flatbuffers_sdk::data_objects::KnobT> ReluPlanBuilder::getCus
     knob.knob_id = "example.relu.negative_slope";
     knob.description = "Negative slope for leaky ReLU (0.0 = standard ReLU)";
 
-    // Default value: 0.0 (standard ReLU)
     hipdnn_flatbuffers_sdk::data_objects::FloatValueT defaultValue;
     defaultValue.value = 0.0;
     knob.default_value.Set(defaultValue);
 
-    // Constraint: 0.0 to 1.0
     hipdnn_flatbuffers_sdk::data_objects::FloatConstraintT constraint;
     constraint.min_value = 0.0;
     constraint.max_value = 1.0;

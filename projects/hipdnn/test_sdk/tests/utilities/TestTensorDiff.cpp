@@ -19,10 +19,6 @@ using namespace hipdnn_data_sdk::utilities;
 using hipdnn_data_sdk::helpers::createRaggedSdpaTensor;
 using hipdnn_data_sdk::helpers::RAGGED_SDPA_DIMS;
 
-// =================================================================================================
-// computeTensorDiff
-// =================================================================================================
-
 TEST(TestComputeTensorDiff, IdenticalTensorsHaveNoMismatches)
 {
     const std::vector<int64_t> dims = {4, 4};
@@ -51,13 +47,11 @@ TEST(TestComputeTensorDiff, DetectsSingleMismatch)
     Tensor<float> ref(dims);
     Tensor<float> impl(dims);
 
-    // Fill both with zeros
     iterateAlongDimensions(dims, [&](const std::vector<int64_t>& indices) {
         ref.setHostValue(0.0f, indices);
         impl.setHostValue(0.0f, indices);
     });
 
-    // Introduce a single difference
     ref.setHostValue(1.0f, std::vector<int64_t>{1, 2});
     impl.setHostValue(2.0f, std::vector<int64_t>{1, 2});
 
@@ -86,7 +80,6 @@ TEST(TestComputeTensorDiff, MismatchesWithinToleranceAreIgnored)
         impl.setHostValue(1.0f, indices);
     });
 
-    // Introduce a small difference (0.001) within tolerance
     impl.setHostValue(1.001f, std::vector<int64_t>{0, 0});
 
     const auto summary = computeTensorDiff<float>(ref, impl, 0.01f, 0.0f);
@@ -112,7 +105,6 @@ TEST(TestComputeTensorDiff, WorstMismatchesCappedAtMaxMismatches)
     Tensor<float> ref(dims);
     Tensor<float> impl(dims);
 
-    // Every element differs
     for(int64_t i = 0; i < 10; ++i)
     {
         ref.setHostValue(0.0f, std::vector<int64_t>{i});
@@ -125,7 +117,6 @@ TEST(TestComputeTensorDiff, WorstMismatchesCappedAtMaxMismatches)
     EXPECT_EQ(summary.mismatchCount, 10u);
     ASSERT_EQ(summary.worstMismatches.size(), maxMismatches);
 
-    // Must retain the largest 3 diffs (10, 9, 8), sorted descending
     EXPECT_DOUBLE_EQ(summary.worstMismatches[0].absDiff, 10.0);
     EXPECT_DOUBLE_EQ(summary.worstMismatches[1].absDiff, 9.0);
     EXPECT_DOUBLE_EQ(summary.worstMismatches[2].absDiff, 8.0);
@@ -234,10 +225,6 @@ TEST(TestComputeTensorDiff, RelativeToleranceScalesWithTheReference)
     EXPECT_EQ(computeTensorDiff<float>(ref, impl, 0.0f, 0.6f).mismatchCount, 0u);
 }
 
-// =================================================================================================
-// printTensorDiffSummary
-// =================================================================================================
-
 TEST(TestPrintTensorDiffSummary, OutputContainsExpectedFields)
 {
     TensorDiffSummary summary{};
@@ -272,10 +259,6 @@ TEST(TestPrintTensorDiffSummary, NoMismatchesOmitsWorstSection)
 
     EXPECT_EQ(output.find("Worst mismatches:"), std::string::npos);
 }
-
-// =================================================================================================
-// validateAndReport
-// =================================================================================================
 
 TEST(TestValidateAndReport, PassingValidationPrintsSuccessful)
 {
@@ -336,10 +319,6 @@ TEST(TestValidateAndReport, ShapeMismatchPrintsShapeError)
     EXPECT_FALSE(result);
     EXPECT_NE(oss.str().find("shape mismatch"), std::string::npos);
 }
-
-// =================================================================================================
-// Ragged tensors
-// =================================================================================================
 
 template <typename T>
 class RaggedTensorDiff : public ::testing::Test
@@ -427,8 +406,6 @@ TYPED_TEST(RaggedTensorDiff, ValidateAndReportPrintsLayoutMismatch)
     EXPECT_NE(oss.str().find("ragged layout mismatch"), std::string::npos) << oss.str();
 }
 
-// Same lengths at a different origin is a layout mismatch, and the report names origins and
-// lengths.
 TYPED_TEST(RaggedTensorDiff, ValidateAndReportPrintsOriginsAndLengths)
 {
     auto ref = createRaggedSdpaTensor<TypeParam>(0.5f);

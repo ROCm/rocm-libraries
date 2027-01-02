@@ -41,7 +41,6 @@ namespace hipdnn_frontend::detail
         return {ErrorCode::INVALID_VALUE, "Null backend graph descriptor"};
     }
 
-    // Query operation descriptors from the backend graph descriptor
     auto [opDescs, opErr] = getDescriptorAttrDescArray(
         graphDesc, HIPDNN_ATTR_OPERATIONGRAPH_OPS, "operation descriptors from graph");
 
@@ -55,10 +54,8 @@ namespace hipdnn_frontend::detail
         return {ErrorCode::INVALID_VALUE, "Graph descriptor has no operations"};
     }
 
-    // Tensor map for sharing tensors across operations
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>> tensorMap;
 
-    // Process each operation using the generic unpacker
     for(size_t i = 0; i < opDescs.size(); ++i)
     {
         auto opDesc = opDescs[i].get();
@@ -80,7 +77,6 @@ namespace hipdnn_frontend::detail
         outNodes.emplace_back(std::move(node));
     }
 
-    // Query graph-level data types
     auto [computeDataType, computeErr]
         = unpackGraphDataType(graphDesc,
                               HIPDNN_ATTR_OPERATIONGRAPH_COMPUTE_DATA_TYPE_EXT,
@@ -110,7 +106,6 @@ namespace hipdnn_frontend::detail
     }
     outGraphAttrs.set_io_data_type(ioDataType);
 
-    // Query preferred engine ID (optional, may not be set)
     int64_t preferredEngineId = 0;
     int64_t actualCount = 0;
     const auto status
@@ -145,7 +140,6 @@ namespace hipdnn_frontend::detail
         outIsOverrideShapeEnabled = isOverrideShapeEnabled;
     }
 
-    // Query graph name (optional, may not be set)
     std::string graphName;
     HIPDNN_CHECK_ERROR(getDescriptorAttrString(
         graphDesc, HIPDNN_ATTR_OPERATIONGRAPH_NAME_EXT, graphName, "graph name"));

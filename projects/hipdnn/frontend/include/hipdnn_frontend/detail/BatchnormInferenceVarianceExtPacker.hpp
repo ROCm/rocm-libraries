@@ -9,15 +9,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a batchnorm inference variance ext operation descriptor from
-// BatchnormInferenceAttributesVarianceExt.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createBatchnormInferenceVarianceExtOperation(
     const graph::BatchnormInferenceAttributesVarianceExt& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(
         HIPDNN_BACKEND_OPERATION_BATCHNORM_INFERENCE_VARIANCE_DESCRIPTOR_EXT);
     if(!opDesc.valid())
@@ -26,7 +22,6 @@ inline Error createBatchnormInferenceVarianceExtOperation(
                 "Failed to create batchnorm inference variance ext operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
     HIPDNN_CHECK_ERROR(
         ensureAndSetTensorRef(opDesc.get(),
                               HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_VARIANCE_X_EXT,
@@ -76,7 +71,6 @@ inline Error createBatchnormInferenceVarianceExtOperation(
                                   attributes.compute_data_type,
                                   "batchnorm inference variance ext compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -86,7 +80,6 @@ inline Error createBatchnormInferenceVarianceExtOperation(
                                                    "batchnorminferencevarianceext operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(
         finalizeDescriptor(opDesc.get(), "batchnorm inference variance ext operation descriptor"));
 

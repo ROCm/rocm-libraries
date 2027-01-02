@@ -57,13 +57,11 @@ TEST(TestConvolutionNode, PreValidateNodeMissingXTensor)
 {
     ConvFpropAttributes convAttributes;
 
-    // Set w tensor with proper dims and strides
     const auto wTensor = std::make_shared<TensorAttributes>();
     wTensor->set_dim({64, 3, 3, 3});
     wTensor->set_stride({27, 9, 3, 1});
     convAttributes.set_w(wTensor);
 
-    // Set y tensor with proper dims and strides
     const auto yTensor = std::make_shared<TensorAttributes>();
     yTensor->set_dim({1, 64, 32, 32});
     yTensor->set_stride({65536, 1024, 32, 1});
@@ -86,13 +84,11 @@ TEST(TestConvolutionNode, PreValidateNodeMissingWTensor)
 {
     ConvFpropAttributes convAttributes;
 
-    // Set x tensor with proper dims and strides
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({1, 3, 32, 32});
     xTensor->set_stride({3072, 1024, 32, 1});
     convAttributes.set_x(xTensor);
 
-    // Set y tensor with proper dims and strides
     const auto yTensor = std::make_shared<TensorAttributes>();
     yTensor->set_dim({1, 64, 32, 32});
     yTensor->set_stride({65536, 1024, 32, 1});
@@ -115,13 +111,11 @@ TEST(TestConvolutionNode, PreValidateNodeMissingYTensor)
 {
     ConvFpropAttributes convAttributes;
 
-    // Set x tensor with proper dims and strides
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({1, 3, 32, 32});
     xTensor->set_stride({3072, 1024, 32, 1});
     convAttributes.set_x(xTensor);
 
-    // Set w tensor with proper dims and strides
     const auto wTensor = std::make_shared<TensorAttributes>();
     wTensor->set_dim({64, 3, 3, 3});
     wTensor->set_stride({27, 9, 3, 1});
@@ -144,7 +138,6 @@ TEST(TestConvolutionNode, PreValidateNodeMissingConvolutionParameters)
 {
     ConvFpropAttributes convAttributes;
 
-    // Set all tensors with proper dims and strides
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({1, 3, 32, 32});
     xTensor->set_stride({3072, 1024, 32, 1});
@@ -172,7 +165,6 @@ TEST(TestConvolutionNode, PreValidateNodeAllValuesSet)
 {
     ConvFpropAttributes convAttributes;
 
-    // Set all tensors with proper dims and strides
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({1, 3, 32, 32});
     xTensor->set_stride({3072, 1024, 32, 1});
@@ -641,7 +633,6 @@ TEST(TestConvolutionNode, StrideInferenceWithStride2x2)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -649,7 +640,6 @@ TEST(TestConvolutionNode, StrideInferenceWithStride2x2)
     EXPECT_EQ(inferredDims[2], 16); // Height: (32 + 1 + 1 - 3) / 2 + 1 = 16
     EXPECT_EQ(inferredDims[3], 16); // Width: (32 + 1 + 1 - 3) / 2 + 1 = 16
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
 
@@ -720,7 +710,6 @@ TEST(TestConvolutionNode, StrideInferenceWithLargeKernel5x5)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -728,7 +717,6 @@ TEST(TestConvolutionNode, StrideInferenceWithLargeKernel5x5)
     EXPECT_EQ(inferredDims[2], 28); // Height: (28 + 2 + 2 - 5) / 1 + 1 = 28
     EXPECT_EQ(inferredDims[3], 28); // Width: (28 + 2 + 2 - 5) / 1 + 1 = 28
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 100352); // N stride: 128 * 28 * 28 = 100352
@@ -764,7 +752,6 @@ TEST(TestConvolutionNode, StrideInferenceWithAsymmetricPadding)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 2); // Batch size
@@ -772,7 +759,6 @@ TEST(TestConvolutionNode, StrideInferenceWithAsymmetricPadding)
     EXPECT_EQ(inferredDims[2], 15); // Height: (16 + 0 + 1 - 3) / 1 + 1 = 15
     EXPECT_EQ(inferredDims[3], 15); // Width: (16 + 1 + 0 - 3) / 1 + 1 = 15
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 14400); // N stride: 64 * 15 * 15 = 14400
@@ -808,7 +794,6 @@ TEST(TestConvolutionNode, StrideInferenceWithDilation2x2)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -817,7 +802,6 @@ TEST(TestConvolutionNode, StrideInferenceWithDilation2x2)
     EXPECT_EQ(inferredDims[2], 20); // Height: (20 + 2 + 2 - 5) / 1 + 1 = 20
     EXPECT_EQ(inferredDims[3], 20); // Width: (20 + 2 + 2 - 5) / 1 + 1 = 20
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 12800); // N stride: 32 * 20 * 20 = 10368
@@ -853,7 +837,6 @@ TEST(TestConvolutionNode, StrideInferenceWithStride3x3AndLargeKernel)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -861,7 +844,6 @@ TEST(TestConvolutionNode, StrideInferenceWithStride3x3AndLargeKernel)
     EXPECT_EQ(inferredDims[2], 75); // Height: (224 + 3 + 3 - 7) / 3 + 1 = 75
     EXPECT_EQ(inferredDims[3], 75); // Width: (224 + 3 + 3 - 7) / 3 + 1 = 75
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 360000); // N stride: 64 * 75 * 75 = 360000
@@ -897,7 +879,6 @@ TEST(TestConvolutionNode, StrideInferenceWith1x1ConvolutionNoPadding)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -905,7 +886,6 @@ TEST(TestConvolutionNode, StrideInferenceWith1x1ConvolutionNoPadding)
     EXPECT_EQ(inferredDims[2], 14); // Height: (14 + 0 + 0 - 1) / 1 + 1 = 14
     EXPECT_EQ(inferredDims[3], 14); // Width: (14 + 0 + 0 - 1) / 1 + 1 = 14
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 100352); // N stride: 512 * 14 * 14 = 100352
@@ -941,7 +921,6 @@ TEST(TestConvolutionNode, StrideInference3DConvolutionWithDilation)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 5);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -950,7 +929,6 @@ TEST(TestConvolutionNode, StrideInference3DConvolutionWithDilation)
     EXPECT_EQ(inferredDims[3], 16); // Height: (16 + 1 + 1 - 3) / 1 + 1 = 16
     EXPECT_EQ(inferredDims[4], 16); // Width: (16 + 1 + 1 - 3) / 1 + 1 = 16
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 5);
     EXPECT_EQ(inferredStrides[0], 229376); // N stride: 64 * 14 * 16 * 16 = 229376
@@ -987,7 +965,6 @@ TEST(TestConvolutionNode, StrideInferenceWithNhwcLayoutAndComplexParams)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 2); // Batch size
@@ -995,7 +972,6 @@ TEST(TestConvolutionNode, StrideInferenceWithNhwcLayoutAndComplexParams)
     EXPECT_EQ(inferredDims[2], 28); // Height: (56 + 1 + 2 - 5) / 2 + 1 = 28
     EXPECT_EQ(inferredDims[3], 28); // Width: (56 + 2 + 1 - 5) / 2 + 1 = 28
 
-    // Check inferred strides (NHWC - channels last)
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 43904); // N stride: 28 * 28 * 56
@@ -1031,7 +1007,6 @@ TEST(TestConvolutionNode, StrideInferenceDepthwiseConvolution)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -1039,7 +1014,6 @@ TEST(TestConvolutionNode, StrideInferenceDepthwiseConvolution)
     EXPECT_EQ(inferredDims[2], 56); // Height: (112 + 1 + 1 - 3) / 2 + 1 = 56
     EXPECT_EQ(inferredDims[3], 56); // Width: (112 + 1 + 1 - 3) / 2 + 1 = 56
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 100352); // N stride: 32 * 56 * 56 = 100352
@@ -1052,7 +1026,6 @@ TEST(TestConvolutionNode, PreValidateTensorDimsEmpty)
 {
     ConvFpropAttributes convAttributes;
 
-    // Test with empty input dimensions
     const auto xTensor = std::make_shared<TensorAttributes>();
     // No dimensions set
     convAttributes.set_x(xTensor);
@@ -1080,7 +1053,6 @@ TEST(TestConvolutionNode, PreValidateTensorDimsTooFew)
 {
     ConvFpropAttributes convAttributes;
 
-    // Test with too few dimensions (less than 3)
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({1, 3}); // Only 2 dimensions
     xTensor->set_stride({3, 1});
@@ -1109,7 +1081,6 @@ TEST(TestConvolutionNode, PreValidateWeightDimsMismatch)
 {
     ConvFpropAttributes convAttributes;
 
-    // Test with mismatched weight dimensions
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({1, 3, 32, 32});
     xTensor->set_stride({3072, 1024, 32, 1});
@@ -1251,7 +1222,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConv2Groups)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -1259,7 +1229,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConv2Groups)
     EXPECT_EQ(inferredDims[2], 32); // Height
     EXPECT_EQ(inferredDims[3], 32); // Width
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 131072); // N stride: 128 * 32 * 32
@@ -1295,7 +1264,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConv4Groups)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 2); // Batch size
@@ -1303,7 +1271,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConv4Groups)
     EXPECT_EQ(inferredDims[2], 16); // Height
     EXPECT_EQ(inferredDims[3], 16); // Width
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 16384); // N stride: 64 * 16 * 16
@@ -1339,7 +1306,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConvWithStride)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -1347,7 +1313,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConvWithStride)
     EXPECT_EQ(inferredDims[2], 56); // Height: (112 + 1 + 1 - 3) / 2 + 1 = 56
     EXPECT_EQ(inferredDims[3], 56); // Width
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 802816); // N stride: 256 * 56 * 56
@@ -1384,7 +1349,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConvNhwcLayout)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 4);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -1392,7 +1356,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConvNhwcLayout)
     EXPECT_EQ(inferredDims[2], 28); // Height: (28 + 1 + 1 - 3) / 1 + 1 = 28
     EXPECT_EQ(inferredDims[3], 28); // Width: (28 + 1 + 1 - 3) / 1 + 1 = 28
 
-    // Check inferred strides maintain NHWC layout (channels last)
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 4);
     EXPECT_EQ(inferredStrides[0], 100352); // N stride: 28 * 28 * 128
@@ -1428,7 +1391,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConv3D)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 5);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -1437,7 +1399,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConv3D)
     EXPECT_EQ(inferredDims[3], 16); // Height
     EXPECT_EQ(inferredDims[4], 16); // Width
 
-    // Check inferred strides
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 5);
     EXPECT_EQ(inferredStrides[0], 196608); // N stride: 96 * 8 * 16 * 16
@@ -1476,7 +1437,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConv3DNhwcLayout)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 
-    // Check inferred dimensions
     auto inferredDims = yTensor->get_dim();
     EXPECT_EQ(inferredDims.size(), 5);
     EXPECT_EQ(inferredDims[0], 1); // Batch size
@@ -1485,7 +1445,6 @@ TEST(TestConvolutionNode, InferPropertiesGroupedConv3DNhwcLayout)
     EXPECT_EQ(inferredDims[3], 16); // Height: (16 + 1 + 1 - 3) / 1 + 1 = 16
     EXPECT_EQ(inferredDims[4], 16); // Width: (16 + 1 + 1 - 3) / 1 + 1 = 16
 
-    // Check inferred strides maintain NDHWC layout (channels last)
     auto inferredStrides = yTensor->get_stride();
     EXPECT_EQ(inferredStrides.size(), 5);
     EXPECT_EQ(inferredStrides[0], 196608); // N stride: 8 * 16 * 16 * 96
@@ -2107,10 +2066,6 @@ TEST(TestConvolutionNode, PreValidateNodeLargeDilationKeepsInputTooSmallError)
     EXPECT_EQ(error.err_msg.find("overflows"), std::string::npos) << error.err_msg;
 }
 
-// =============================================================================
-// create_operation() Tests
-// =============================================================================
-
 class TestConvolutionNodeCreateOperation : public ::testing::Test
 {
 protected:
@@ -2189,7 +2144,6 @@ TEST_F(TestConvolutionNodeCreateOperation, PropagatesBackendError)
 
 TEST_F(TestConvolutionNodeCreateOperation, SuccessCreatesThreeTensorsAndOneOperation)
 {
-    // Expect 3 tensor descriptors + 1 operation descriptor created
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_TENSOR_DESCRIPTOR, _))
         .Times(3)
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
@@ -2201,7 +2155,6 @@ TEST_F(TestConvolutionNodeCreateOperation, SuccessCreatesThreeTensorsAndOneOpera
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Expect 4 finalize calls: 3 tensors + 1 operation
     EXPECT_CALL(*_mockBackend, backendFinalize(_))
         .Times(4)
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));

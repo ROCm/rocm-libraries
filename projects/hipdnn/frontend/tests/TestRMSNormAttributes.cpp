@@ -175,7 +175,6 @@ TEST(TestRMSNormAttributes, InvRmsIsOptional)
     rmsnormAttributes.set_epsilon(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
     rmsnormAttributes.set_y(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
 
-    // inv_rms should be null when not set
     EXPECT_EQ(rmsnormAttributes.get_inv_rms(), nullptr);
 }
 
@@ -188,20 +187,16 @@ TEST(TestRMSNormAttributes, BiasIsOptional)
     rmsnormAttributes.set_epsilon(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
     rmsnormAttributes.set_y(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
 
-    // bias should be null when not set
     EXPECT_EQ(rmsnormAttributes.get_bias(), nullptr);
 }
 
 TEST(TestRMSNormAttributes, TypeAliasWorks)
 {
-    // Verify the compatibility alias compiles and works
     hipdnn_frontend::graph::Rmsnorm_attributes rmsnormAttributes;
 
     rmsnormAttributes.set_x(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
     EXPECT_NE(rmsnormAttributes.get_x(), nullptr);
 }
-
-// Simplified move tests
 
 TEST(TestRMSNormAttributes, SimplifiedSetXWithMove)
 {
@@ -321,48 +316,39 @@ TEST(TestRMSNormAttributes, LogicalAndStrictEquality)
     invRms2->set_uid(6).set_name("InvRms").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_inv_rms(invRms2);
 
-    // Initial check: everything matches exactly
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural tensor mismatch: different UID/name/type entirely
     const auto structuralMismatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchX->set_uid(99).set_name("MismatchedX");
     attr2.set_x(structuralMismatchX);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/type gap implies logical inequality
-    attr2.set_x(x2); // Revert
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_x(x2);
 
-    // forward_phase mismatch: semantic, must fail both checks
     attr2.set_forward_phase(hipdnn_frontend::NormFwdPhase::INFERENCE);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_forward_phase(hipdnn_frontend::NormFwdPhase::TRAINING); // Revert
+    attr2.set_forward_phase(hipdnn_frontend::NormFwdPhase::TRAINING);
 
-    // Unset-vs-unset forward_phase: two default-constructed attrs (both
-    // NOT_SET) should still compare equal
     const hipdnn_frontend::graph::RMSNormAttributes sparse1;
     hipdnn_frontend::graph::RMSNormAttributes sparse2;
     EXPECT_TRUE(sparse1 == sparse2);
     EXPECT_TRUE(sparse1.logicallyEquals(sparse2));
 
-    // Set-vs-unset forward_phase should differ
     sparse2.set_forward_phase(hipdnn_frontend::NormFwdPhase::TRAINING);
     EXPECT_FALSE(sparse1 == sparse2);
     EXPECT_FALSE(sparse1.logicallyEquals(sparse2));
 
-    // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
     const auto logicalMatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchX
-        ->set_uid(555) // Diverges from attr1's x1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's x1 ("X")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Layout matches
+    logicalMatchX->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_x(logicalMatchX);
 
-    // Expecting: strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }

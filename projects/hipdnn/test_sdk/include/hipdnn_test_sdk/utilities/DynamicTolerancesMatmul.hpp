@@ -53,7 +53,6 @@ float calculateMatmulTolerance(ITensor& a, ITensor& b)
 {
     hipdnn_test_sdk::utilities::validateComputeType<ComputeType>();
 
-    // Validate tensor dimensions for matmul compatibility
     const auto& aDims = a.dims();
     const auto& bDims = b.dims();
 
@@ -62,7 +61,6 @@ float calculateMatmulTolerance(ITensor& a, ITensor& b)
         throw std::invalid_argument("Matrices must have at least 2 dimensions for matmul.");
     }
 
-    // Extract reduction dimension K (last dim of A, second-to-last dim of B)
     const int64_t k = aDims[aDims.size() - 1];
     const int64_t bRows = bDims[bDims.size() - 2];
 
@@ -79,7 +77,6 @@ float calculateMatmulTolerance(ITensor& a, ITensor& b)
 
     const auto numberOfAccumulations = static_cast<uint64_t>(k);
 
-    // Compute infinity-norms of input matrices (max absolute row sum)
     const double normA = hipdnn_test_sdk::utilities::computeMatrixInfNorm<InputType>(a);
     const double normB = hipdnn_test_sdk::utilities::computeMatrixInfNorm<InputType>(b);
 
@@ -91,12 +88,10 @@ float calculateMatmulTolerance(ITensor& a, ITensor& b)
     const double signalBound = normA * normB;
     double accumulatedTolerance = gamma * signalBound;
 
-    // Input casting error (2 distinct inputs: A and B)
     accumulatedTolerance
         += hipdnn_test_sdk::utilities::computeInputCastingError<InputType, ComputeType>(
             signalBound);
 
-    // Output casting error
     const double outputCastError
         = hipdnn_test_sdk::utilities::computeOutputCastingError<OutputType, ComputeType>(
             signalBound);

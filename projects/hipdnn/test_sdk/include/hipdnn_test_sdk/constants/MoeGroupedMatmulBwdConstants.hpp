@@ -9,9 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard MoeGroupedMatmulBwd constants for testing get/set of valid operations.
-// These represent "any valid moegroupedmatmulbwd" — specific values are not significant.
-
 constexpr int64_t K_MOE_GROUPED_MATMUL_BWD_TENSOR_DOUTPUT_UID = 1910;
 constexpr std::array<int64_t, 3> K_MOE_GROUPED_MATMUL_BWD_TENSOR_DOUTPUT_DIMS = {1, 8, 32};
 constexpr std::array<int64_t, 3> K_MOE_GROUPED_MATMUL_BWD_TENSOR_DOUTPUT_STRIDES = {256, 32, 1};

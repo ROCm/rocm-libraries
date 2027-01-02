@@ -1,9 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// This file contains the implementation of a simple plugin.
-// It is used to test the plugin subsystem.
-
 #include "PluginApiImpl.hpp"
 
 const char* const PLUGIN_NAME = "Plugin1";

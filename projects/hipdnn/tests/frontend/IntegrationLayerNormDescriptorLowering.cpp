@@ -35,15 +35,10 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationLayerNormDescriptorLowering : public IntegrationTestFixture
 {
 };
 
-// Builds a layernorm graph via the frontend API (training phase, with mean/inv_variance),
-// lowers it to the backend via build_operation_graph_via_descriptors, retrieves the
-// serialized graph, and verifies all tensor and operation attributes match.
 TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -81,8 +76,8 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
 
     auto [y, mean, invVariance] = graph->layernorm(x, scale, bias, layernormAttrs);
     y->set_uid(K_LAYERNORM_TENSOR_Y_UID).set_output(true).set_name("Y");
-    ASSERT_NE(mean, nullptr); // always set in TRAINING mode
-    ASSERT_NE(invVariance, nullptr); // always set in TRAINING mode
+    ASSERT_NE(mean, nullptr);
+    ASSERT_NE(invVariance, nullptr);
     mean->set_uid(K_LAYERNORM_TENSOR_MEAN_UID).set_output(true).set_name("MEAN");
     invVariance->set_uid(K_LAYERNORM_TENSOR_INV_VARIANCE_UID)
         .set_output(true)
@@ -90,17 +85,14 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors -- training phase yields 7 tensors (x, scale, bias, epsilon, y, mean, inv_variance)
     ASSERT_EQ(graphT.tensors.size(), 7u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_LAYERNORM_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -109,7 +101,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
     EXPECT_EQ(xT->strides, toVec(K_LAYERNORM_TENSOR_X_STRIDES));
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify SCALE tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_LAYERNORM_TENSOR_SCALE_UID];
     EXPECT_EQ(scaleT->name, "SCALE");
@@ -117,7 +108,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
     EXPECT_EQ(scaleT->dims, toVec(K_LAYERNORM_TENSOR_SCALE_DIMS));
     EXPECT_EQ(scaleT->strides, toVec(K_LAYERNORM_TENSOR_SCALE_STRIDES));
 
-    // Verify BIAS tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_BIAS_UID), 0u);
     auto* biasT = tensorMap[K_LAYERNORM_TENSOR_BIAS_UID];
     EXPECT_EQ(biasT->name, "BIAS");
@@ -125,7 +115,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
     EXPECT_EQ(biasT->dims, toVec(K_LAYERNORM_TENSOR_BIAS_DIMS));
     EXPECT_EQ(biasT->strides, toVec(K_LAYERNORM_TENSOR_BIAS_STRIDES));
 
-    // Verify EPSILON tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_EPSILON_UID), 0u);
     auto* epsilonT = tensorMap[K_LAYERNORM_TENSOR_EPSILON_UID];
     EXPECT_EQ(epsilonT->name, "EPSILON");
@@ -133,7 +122,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
     EXPECT_EQ(epsilonT->dims, toVec(K_LAYERNORM_TENSOR_EPSILON_DIMS));
     EXPECT_EQ(epsilonT->strides, toVec(K_LAYERNORM_TENSOR_EPSILON_STRIDES));
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_Y_UID), 0u);
     auto* yT = tensorMap[K_LAYERNORM_TENSOR_Y_UID];
     EXPECT_EQ(yT->name, "Y");
@@ -142,7 +130,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
     EXPECT_EQ(yT->strides, toVec(K_LAYERNORM_TENSOR_Y_STRIDES));
     EXPECT_FALSE(yT->virtual_);
 
-    // Verify MEAN tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_MEAN_UID), 0u);
     auto* meanT = tensorMap[K_LAYERNORM_TENSOR_MEAN_UID];
     EXPECT_EQ(meanT->name, "MEAN");
@@ -151,7 +138,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
     EXPECT_EQ(meanT->dims, toVec(K_LAYERNORM_TENSOR_MEAN_DIMS));
     EXPECT_EQ(meanT->strides, toVec(K_LAYERNORM_TENSOR_MEAN_STRIDES));
 
-    // Verify INV_VARIANCE tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_INV_VARIANCE_UID), 0u);
     auto* invVarianceT = tensorMap[K_LAYERNORM_TENSOR_INV_VARIANCE_UID];
     EXPECT_EQ(invVarianceT->name, "INV_VARIANCE");
@@ -160,7 +146,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
     EXPECT_EQ(invVarianceT->dims, toVec(K_LAYERNORM_TENSOR_INV_VARIANCE_DIMS));
     EXPECT_EQ(invVarianceT->strides, toVec(K_LAYERNORM_TENSOR_INV_VARIANCE_STRIDES));
 
-    // -- Verify layernorm operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -180,12 +165,9 @@ TEST_F(IntegrationLayerNormDescriptorLowering, LayerNormGraphRoundTrip)
     EXPECT_TRUE(layernorm->inv_variance_tensor_uid.has_value());
     EXPECT_EQ(layernorm->inv_variance_tensor_uid.value(), K_LAYERNORM_TENSOR_INV_VARIANCE_UID);
     EXPECT_EQ(layernorm->forward_phase, NormFwdPhaseSdk::TRAINING);
-    // X_DIMS={2,64,32,32}, SCALE_DIMS={1,64,32,32}: 3 trailing dims are normalized
     EXPECT_EQ(layernorm->normalized_dim_count, 3);
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationLayerNormDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -221,14 +203,13 @@ TEST_F(IntegrationLayerNormDescriptorLowering, AutoAssignedUidsPreservedInRoundT
 
     auto [y, mean, invVariance] = graph->layernorm(x, scale, bias, layernormAttrs);
     y->set_output(true);
-    ASSERT_NE(mean, nullptr); // always set in TRAINING mode
-    ASSERT_NE(invVariance, nullptr); // always set in TRAINING mode
+    ASSERT_NE(mean, nullptr);
+    ASSERT_NE(invVariance, nullptr);
     mean->set_output(true);
     invVariance->set_output(true);
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // Training phase produces 7 tensors (x, scale, bias, epsilon, y, mean, inv_variance)
     ASSERT_EQ(graphT.tensors.size(), 7u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -238,12 +219,10 @@ TEST_F(IntegrationLayerNormDescriptorLowering, AutoAssignedUidsPreservedInRoundT
     EXPECT_EQ(uids.size(), 7u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // The layernorm operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* layernorm = graphT.nodes[0]->attributes.AsLayernormAttributes();
     ASSERT_NE(layernorm, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(layernorm->x_tensor_uid) > 0)
         << "X tensor UID " << layernorm->x_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -271,7 +250,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, AutoAssignedUidsPreservedInRoundT
                .value() // NOLINT(readability-implicit-bool-conversion)
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids = {layernorm->x_tensor_uid,
                                                   layernorm->scale_tensor_uid,
                                                   layernorm->bias_tensor_uid,
@@ -283,7 +261,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, AutoAssignedUidsPreservedInRoundT
         << "LayerNorm node tensor UIDs are not distinct"; // NOLINT(readability-implicit-bool-conversion)
 }
 
-// Inference mode: mean and inv_variance should not appear in the serialized graph.
 TEST_F(IntegrationLayerNormDescriptorLowering, InferenceModeOmitsMeanAndInvVariance)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -321,24 +298,19 @@ TEST_F(IntegrationLayerNormDescriptorLowering, InferenceModeOmitsMeanAndInvVaria
 
     auto [y, mean, invVariance] = graph->layernorm(x, scale, bias, layernormAttrs);
     y->set_uid(K_LAYERNORM_TENSOR_Y_UID).set_output(true).set_name("Y");
-    // mean and invVariance should be nullptr in INFERENCE mode
     EXPECT_EQ(mean, nullptr);
     EXPECT_EQ(invVariance, nullptr);
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors -- inference phase yields 5 tensors (x, scale, bias, epsilon, y)
-    // No mean or inv_variance tensors
     ASSERT_EQ(graphT.tensors.size(), 5u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_LAYERNORM_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -346,26 +318,21 @@ TEST_F(IntegrationLayerNormDescriptorLowering, InferenceModeOmitsMeanAndInvVaria
     EXPECT_EQ(xT->dims, toVec(K_LAYERNORM_TENSOR_X_DIMS));
     EXPECT_EQ(xT->strides, toVec(K_LAYERNORM_TENSOR_X_STRIDES));
 
-    // Verify SCALE tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_SCALE_UID), 0u);
     EXPECT_EQ(tensorMap[K_LAYERNORM_TENSOR_SCALE_UID]->name, "SCALE");
 
-    // Verify BIAS tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_BIAS_UID), 0u);
     EXPECT_EQ(tensorMap[K_LAYERNORM_TENSOR_BIAS_UID]->name, "BIAS");
 
-    // Verify EPSILON tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_EPSILON_UID), 0u);
     EXPECT_EQ(tensorMap[K_LAYERNORM_TENSOR_EPSILON_UID]->name, "EPSILON");
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_LAYERNORM_TENSOR_Y_UID), 0u);
     auto* yT = tensorMap[K_LAYERNORM_TENSOR_Y_UID];
     EXPECT_EQ(yT->name, "Y");
     EXPECT_EQ(yT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(yT->virtual_);
 
-    // -- Verify layernorm operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -380,7 +347,6 @@ TEST_F(IntegrationLayerNormDescriptorLowering, InferenceModeOmitsMeanAndInvVaria
     EXPECT_EQ(layernorm->bias_tensor_uid, K_LAYERNORM_TENSOR_BIAS_UID);
     EXPECT_EQ(layernorm->epsilon_tensor_uid, K_LAYERNORM_TENSOR_EPSILON_UID);
     EXPECT_EQ(layernorm->y_tensor_uid, K_LAYERNORM_TENSOR_Y_UID);
-    // mean and inv_variance should not be set in inference mode
     EXPECT_FALSE(layernorm->mean_tensor_uid.has_value());
     EXPECT_FALSE(layernorm->inv_variance_tensor_uid.has_value());
     EXPECT_EQ(layernorm->forward_phase, NormFwdPhaseSdk::INFERENCE);

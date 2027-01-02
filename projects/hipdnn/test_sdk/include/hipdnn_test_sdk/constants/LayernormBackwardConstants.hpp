@@ -9,9 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard LayernormBackward constants for testing get/set of valid operations.
-// These represent "any valid layernormbackward" — specific values are not significant.
-
 constexpr int64_t K_LAYERNORMBACKWARD_TENSOR_DY_UID = 3610;
 constexpr std::array<int64_t, 4> K_LAYERNORMBACKWARD_TENSOR_DY_DIMS = {16, 64, 32, 32};
 constexpr std::array<int64_t, 4> K_LAYERNORMBACKWARD_TENSOR_DY_STRIDES = {65536, 1024, 32, 1};

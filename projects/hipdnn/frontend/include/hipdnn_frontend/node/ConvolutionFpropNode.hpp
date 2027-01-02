@@ -37,7 +37,6 @@ public:
 
     Error pre_validate_node() const override
     {
-        // Validate tensor pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_x(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "ConvolutionFpropNode missing x (input) for pre-validation");
@@ -50,7 +49,6 @@ public:
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "ConvolutionFpropNode missing y (output) for pre-validation");
 
-        // Validate convolution parameters
         HIPDNN_RETURN_IF_TRUE(attributes.get_pre_padding().empty(),
                               ErrorCode::ATTRIBUTE_NOT_SET,
                               "ConvolutionFpropNode missing pre_padding for pre-validation");
@@ -67,12 +65,10 @@ public:
                               ErrorCode::ATTRIBUTE_NOT_SET,
                               "ConvolutionFpropNode missing dilation for pre-validation");
 
-        // Get tensor references
         const auto x = attributes.get_x();
         const auto w = attributes.get_w();
         const auto y = attributes.get_y();
 
-        // Validate input tensor dimensions and strides
         auto& xDims = x->get_dim();
 
         HIPDNN_RETURN_IF_LT(
@@ -81,7 +77,6 @@ public:
             ErrorCode::INVALID_VALUE,
             "ConvolutionFpropNode: Input tensor must have at least 3 dimensions (N, C, spatial)");
 
-        // Validate weight tensor dimensions and strides
         auto& wDims = w->get_dim();
 
         HIPDNN_RETURN_IF_NE(
@@ -91,9 +86,6 @@ public:
             "ConvolutionFpropNode: Weight tensor dimension count must match input tensor "
             "dimension count");
 
-        // Validate input channels match between input and weight tensors
-        // For regular convolution: x_dims[1] == w_dims[1]
-        // For grouped convolution: x_dims[1] % w_dims[1] == 0
         HIPDNN_RETURN_IF_NE(
             xDims[1] % wDims[1],
             0,
@@ -101,8 +93,6 @@ public:
             "ConvolutionFpropNode: Input tensor channels must match weight tensor input "
             "channels or be divisible by them for grouped convolution");
 
-        // For grouped convolution: x_dims[1] / w_dims[1] is group count.
-        // Output channels must be divisible by group count.
         const auto groupCount = xDims[1] / wDims[1];
         HIPDNN_RETURN_IF_NE(
             wDims[0] % groupCount,
@@ -111,7 +101,6 @@ public:
             "ConvolutionFpropNode: Weight tensor output channels must be divisible by "
             "the number of groups");
 
-        // Validate output tensor dimensions and strides if they are set
         auto& yDims = y->get_dim();
 
         if(!yDims.empty())
@@ -123,14 +112,12 @@ public:
                 "ConvolutionFpropNode: Output tensor dimension count must match input tensor "
                 "dimension count");
 
-            // Validate batch size matches
             HIPDNN_RETURN_IF_NE(yDims[0],
                                 xDims[0],
                                 ErrorCode::INVALID_VALUE,
                                 "ConvolutionFpropNode: Output tensor batch size must match input "
                                 "tensor batch size");
 
-            // Validate output channels match weight output channels
             HIPDNN_RETURN_IF_NE(yDims[1],
                                 wDims[0],
                                 ErrorCode::INVALID_VALUE,
@@ -138,8 +125,7 @@ public:
                                 "tensor output channels");
         }
 
-        // Validate spatial parameter counts match spatial dimensions
-        const auto spatialDims = xDims.size() - 2; // Skip N and C dimensions
+        const auto spatialDims = xDims.size() - 2;
         auto& prePadding = attributes.get_pre_padding();
         auto& postPadding = attributes.get_post_padding();
         auto& stride = attributes.get_stride();
@@ -169,7 +155,6 @@ public:
             ErrorCode::INVALID_VALUE,
             "ConvolutionFpropNode: dilation parameter count must match spatial dimension count");
 
-        // Check spatial parameters for each dimension
         for(size_t i = 0; i < spatialDims; ++i)
         {
             const auto prePad = prePadding[i];
@@ -177,7 +162,6 @@ public:
             const auto strideVal = stride[i];
             const auto dilationVal = dilation[i];
 
-            // Validate parameters
             HIPDNN_RETURN_IF_LT(
                 strideVal, 1, ErrorCode::INVALID_VALUE, "ConvolutionFpropNode: Stride must be > 0");
 
@@ -265,7 +249,6 @@ public:
 
         auto yDims = y->get_dim();
 
-        // Infer output dimensions if not set
         if(yDims.empty())
         {
             auto& xDims = x->get_dim();
@@ -278,14 +261,12 @@ public:
             auto& stride = attributes.get_stride();
             auto& dilation = attributes.get_dilation();
 
-            yDims[0] = xDims[0]; // N (batch) matches input
-            yDims[1] = wDims[0]; // C (output channels)
+            yDims[0] = xDims[0];
+            yDims[1] = wDims[0];
 
-            // Calculate spatial dimensions (Optional D, H, W)
-            // Starting from dim 2 (skip N and C)
             for(size_t i = 2; i < xDims.size(); ++i)
             {
-                const auto spatialIdx = i - 2; // Index into spatial dimension arrays
+                const auto spatialIdx = i - 2;
 
                 HIPDNN_RETURN_IF_TRUE(
                     spatialIdx >= prePadding.size() || spatialIdx >= postPadding.size()
@@ -295,10 +276,6 @@ public:
                     "spatial "
                     "dimensions");
 
-                // Standard convolution output size formula:
-                // output_size = floor((input_size + pre_padding + post_padding - dilated_kernel_size) / stride) + 1
-                // where dilated_kernel_size = dilation * (kernel_size - 1) + 1
-
                 const auto inputSize = xDims[i];
                 const auto kernelSize = wDims[i];
                 const auto prePad = prePadding[spatialIdx];
@@ -306,7 +283,6 @@ public:
                 const auto strideVal = stride[spatialIdx];
                 const auto dilationVal = dilation[spatialIdx];
 
-                // Validate parameters
                 HIPDNN_RETURN_IF_LT(strideVal,
                                     1,
                                     ErrorCode::INVALID_VALUE,
@@ -327,7 +303,6 @@ public:
                                     ErrorCode::INVALID_VALUE,
                                     "ConvolutionFpropNode: Post-padding must be non-negative");
 
-                // Calculate dilated kernel size
                 int64_t dilatedKernelSize = 0;
                 HIPDNN_CHECK_ERROR(detail::checkedDilatedKernelSize("ConvolutionFpropNode",
                                                                     spatialIdx,
@@ -335,7 +310,6 @@ public:
                                                                     kernelSize,
                                                                     dilatedKernelSize));
 
-                // Calculate output dimension
                 int64_t numerator = 0;
                 HIPDNN_CHECK_ERROR(detail::checkedPaddedNumerator("ConvolutionFpropNode",
                                                                   spatialIdx,
@@ -355,11 +329,9 @@ public:
                     "ConvolutionFpropNode", spatialIdx, numerator, strideVal, yDims[i]));
             }
 
-            // Set the inferred dimensions
             y->set_dim(yDims);
         }
 
-        // Infer output strides if not set
         if(y->get_stride().empty())
         {
             auto& xStrides = x->get_stride();
@@ -381,10 +353,8 @@ public:
                 ErrorCode::ATTRIBUTE_NOT_SET,
                 "ConvolutionFpropNode: Stride dimension mismatch between input and output tensors");
 
-            // Extract stride order from input tensor and apply to output tensor
             const auto strideOrder = hipdnn_data_sdk::utilities::extractStrideOrder(xStrides);
 
-            // Generate Y strides using the extracted stride order and Y dimensions
             const auto yStrides
                 = hipdnn_data_sdk::utilities::generateStrides(yDimsFinal, strideOrder);
 

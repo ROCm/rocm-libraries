@@ -227,7 +227,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLowering, SdpaFwdGraphRoundTrip)
         tensorMap[t->uid] = t.get();
     }
 
-    // Verify Q tensor
     ASSERT_NE(tensorMap.count(K_SDPA_TENSOR_Q_UID), 0u);
     auto* qT = tensorMap[K_SDPA_TENSOR_Q_UID];
     EXPECT_EQ(qT->name, "Q");
@@ -236,7 +235,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLowering, SdpaFwdGraphRoundTrip)
     EXPECT_EQ(qT->strides, toVec(K_SDPA_TENSOR_Q_STRIDES));
     EXPECT_FALSE(qT->virtual_);
 
-    // Verify K tensor
     ASSERT_NE(tensorMap.count(K_SDPA_TENSOR_K_UID), 0u);
     auto* kT = tensorMap[K_SDPA_TENSOR_K_UID];
     EXPECT_EQ(kT->name, "K");
@@ -245,7 +243,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLowering, SdpaFwdGraphRoundTrip)
     EXPECT_EQ(kT->strides, toVec(K_SDPA_TENSOR_K_STRIDES));
     EXPECT_FALSE(kT->virtual_);
 
-    // Verify V tensor
     ASSERT_NE(tensorMap.count(K_SDPA_TENSOR_V_UID), 0u);
     auto* vT = tensorMap[K_SDPA_TENSOR_V_UID];
     EXPECT_EQ(vT->name, "V");
@@ -254,7 +251,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLowering, SdpaFwdGraphRoundTrip)
     EXPECT_EQ(vT->strides, toVec(K_SDPA_TENSOR_V_STRIDES));
     EXPECT_FALSE(vT->virtual_);
 
-    // Verify O tensor
     ASSERT_NE(tensorMap.count(K_SDPA_TENSOR_O_UID), 0u);
     auto* oT = tensorMap[K_SDPA_TENSOR_O_UID];
     EXPECT_EQ(oT->name, "O");
@@ -277,7 +273,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLowering, SdpaFwdGraphRoundTrip)
     EXPECT_EQ(sdpa->v_tensor_uid, K_SDPA_TENSOR_V_UID);
     EXPECT_EQ(sdpa->o_tensor_uid, K_SDPA_TENSOR_O_UID);
 
-    // Verify default enum values
     EXPECT_EQ(sdpa->diagonal_alignment, DiagonalAlignmentSdk::TOP_LEFT);
     EXPECT_EQ(sdpa->implementation, AttentionImplementationSdk::AUTO);
 }
@@ -473,7 +468,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLowering, SdpaFwdWithStatsRoundTrip)
     EXPECT_EQ(sdpa->stats_tensor_uid.value(), K_SDPA_TENSOR_STATS_UID);
     EXPECT_TRUE(sdpa->generate_stats);
 
-    // Verify inferred stats tensor shape
     std::unordered_map<int64_t, const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT*>
         tensorMap;
     for(const auto& t : graphT.tensors)
@@ -851,7 +845,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLowering, SdpaFwdWithFp8Tensors)
     // MMA core mode
     EXPECT_EQ(sdpa->mma_core_mode, DataTypeSdk::HALF);
 
-    // Verify defaults for fields not set
     EXPECT_EQ(sdpa->diagonal_alignment, DiagonalAlignmentSdk::TOP_LEFT);
     EXPECT_EQ(sdpa->implementation, AttentionImplementationSdk::AUTO);
     EXPECT_FALSE(sdpa->generate_stats.has_value());

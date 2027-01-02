@@ -121,7 +121,7 @@ public:
         auto nodes = _shallowGraph->nodes();
         if(nodes == nullptr)
         {
-            return true; // No nodes means no unsupported attributes
+            return true;
         }
 
         return std::all_of(nodes->begin(), nodes->end(), [&](const auto node) {
@@ -224,7 +224,6 @@ private:
     // Non-owned view backing bytes(); see IGraph::bytes() for the contract.
     SerializedBlobView _bytes;
 
-    //lazy init state;
     mutable std::unordered_map<int64_t,
                                const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>
         _tensorMap;

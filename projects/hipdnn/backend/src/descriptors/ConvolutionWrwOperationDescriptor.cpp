@@ -34,10 +34,6 @@ void ConvolutionWrwOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<ConvolutionWrwOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void ConvolutionWrwOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                      hipdnnBackendAttributeType_t attributeType,
                                                      int64_t elementCount,
@@ -85,10 +81,6 @@ void ConvolutionWrwOperationDescriptor::setAttribute(hipdnnBackendAttributeName_
         break;
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void ConvolutionWrwOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                      hipdnnBackendAttributeType_t attributeType,
@@ -140,10 +132,6 @@ void ConvolutionWrwOperationDescriptor::getAttribute(hipdnnBackendAttributeName_
         break;
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     ConvolutionWrwOperationDescriptor::getTensorDescriptors() const

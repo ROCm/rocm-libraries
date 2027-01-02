@@ -159,7 +159,6 @@ inline AutotuneResult makeBarredResult(int64_t engineId,
     return result;
 }
 
-// Failed result for a plan whose execution-plan descriptor could not be compiled.
 inline AutotuneResult makeCompileFailedResult(int64_t engineId,
                                               const std::vector<KnobSetting>& knobSettings,
                                               int64_t estimatedWorkspaceSize,
@@ -182,7 +181,6 @@ inline AutotuneResult makeCompileFailedResult(int64_t engineId,
                                     engineName);
 }
 
-// Failed result for a plan whose execution-plan descriptor could not be finalized.
 inline AutotuneResult makeFinalizeFailedResult(int64_t engineId,
                                                const std::vector<KnobSetting>& knobSettings,
                                                const AutotuneConfig& config,
@@ -374,18 +372,10 @@ inline SweepRecordPlan sweepRecordPlanFrom(const std::vector<AutotuneResult>& re
     return plan;
 }
 
-// Rank benchmark results and select the winning plan.
-//
-// Sorts succeeded results (custom config.rankingFn if provided, otherwise by
-// minTimeMs ascending), reassembles succeeded-then-failed, assigns 0-based
-// ranks to succeeded results and -1 to failed ones, then sets activePlanIndex
-// to the compiledPlanIndex of the first succeeded result. Returns a fatal error
-// if no winner is found.
 inline Error rankAndSelectWinner(std::vector<AutotuneResult>& allResults,
                                  const AutotuneConfig& config,
                                  size_t& activePlanIndex)
 {
-    // Separate succeeded and failed results
     std::vector<AutotuneResult> succeededResults;
     std::vector<AutotuneResult> failedResults;
     for(auto& r : allResults)
@@ -402,7 +392,6 @@ inline Error rankAndSelectWinner(std::vector<AutotuneResult>& allResults,
 
     if(config.rankingFn)
     {
-        // Pass only succeeded results to the user's ranking function
         try
         {
             config.rankingFn(succeededResults);
@@ -430,7 +419,6 @@ inline Error rankAndSelectWinner(std::vector<AutotuneResult>& allResults,
     }
     else
     {
-        // Default ranking: succeeded engines by minTimeMs ascending
         std::stable_sort(succeededResults.begin(),
                          succeededResults.end(),
                          [](const AutotuneResult& a, const AutotuneResult& b) {
@@ -441,17 +429,11 @@ inline Error rankAndSelectWinner(std::vector<AutotuneResult>& allResults,
     const size_t succeededCount = succeededResults.size();
     const size_t failedCount = failedResults.size();
 
-    // Reassemble succeeded-then-failed while assigning ranks and selecting the
-    // winner in a single pass. Succeeded results get 0-based ranks in sorted
-    // order; failed results get -1. The winner is the first succeeded result
-    // with a valid compiledPlanIndex, whose index sets the active plan directly
-    // (avoiding the fragile O(n*m) (engineId, knobSettings) search loop).
     allResults.clear();
     std::optional<AutotuneResult> winner;
     for(size_t i = 0; i < succeededResults.size(); ++i)
     {
         succeededResults[i].rank = static_cast<int>(i);
-        // Defensive check; a succeeded result implies valid index.
         if(!winner && succeededResults[i].compiledPlanIndex >= 0)
         {
             activePlanIndex = static_cast<size_t>(succeededResults[i].compiledPlanIndex);

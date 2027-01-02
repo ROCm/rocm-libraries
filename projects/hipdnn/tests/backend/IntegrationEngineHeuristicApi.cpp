@@ -14,7 +14,6 @@
 #include <string>
 #include <vector>
 
-// TODO - Once PluginManager is implemented, we will need to add a testing plugin for this API.
 namespace
 {
 constexpr hipdnnBackendHeurMode_t FALLBACK_MODE = HIPDNN_HEUR_MODE_FALLBACK;
@@ -449,7 +448,6 @@ TEST_F(IntegrationEngineHeuristicApi, GetEngineConfigs)
         HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(engineId, hipdnn_tests::plugin_constants::engineId<GoodPlugin>());
 
-    // Expecting to only need to clean-up 1 engine config, since we only created & requested 1.
     for(auto config : configs)
     {
         if(config != nullptr)

@@ -16,7 +16,6 @@ using namespace hipdnn_test_sdk::utilities;
 using hipdnn_data_sdk::types::bfloat16;
 using hipdnn_data_sdk::types::half;
 
-// =================================================================================================
 // TestComputeGamma — verifies computeGamma against hand-derived formulas
 //
 // computeGamma selects between two regimes based on nU = 2*k*epsilon:
@@ -24,9 +23,8 @@ using hipdnn_data_sdk::types::half;
 //   nU >= 0.01 → statistical: gamma = 6 * sqrt(2*k) * epsilon
 //
 // Tests below compute expected values from the raw formulas, NOT by calling computeGamma.
-// =================================================================================================
 
-// --- Linear regime (nU < 0.01) ---
+// Linear regime (nU < 0.01)
 
 TEST(TestComputeGamma, LinearRegimeFloatK1)
 {
@@ -78,7 +76,7 @@ TEST(TestComputeGamma, LinearRegimeDoubleK1000)
     EXPECT_NEAR(computeGamma(1000, u), expected, 1e-20);
 }
 
-// --- Statistical regime (nU >= 0.01) ---
+// Statistical regime (nU >= 0.01)
 
 TEST(TestComputeGamma, StatisticalRegimeBf16K1)
 {
@@ -127,7 +125,7 @@ TEST(TestComputeGamma, StatisticalRegimeHalfK10)
     EXPECT_NEAR(computeGamma(10, u), expected, 1e-10);
 }
 
-// --- Threshold boundary ---
+// Threshold boundary
 
 TEST(TestComputeGamma, ThresholdBoundaryExactlyAtThreshold)
 {
@@ -149,7 +147,7 @@ TEST(TestComputeGamma, ThresholdBoundaryJustBelowThreshold)
     EXPECT_NEAR(computeGamma(1, eps), expected, 1e-15);
 }
 
-// --- Edge cases ---
+// Edge cases
 
 TEST(TestComputeGamma, ZeroAccumulations)
 {
@@ -164,9 +162,7 @@ TEST(TestComputeGamma, ZeroEpsilon)
     EXPECT_DOUBLE_EQ(computeGamma(100, 0.0), 0.0);
 }
 
-// =================================================================================================
 // TestValidateGamma
-// =================================================================================================
 
 TEST(TestValidateGamma, DoesNotThrowBelowThreshold)
 {
@@ -193,9 +189,7 @@ TEST(TestValidateGamma, CustomThreshold)
     EXPECT_THROW(validateGamma(0.5, 0.1), std::overflow_error);
 }
 
-// =================================================================================================
 // TestComputeInputCastingError
-// =================================================================================================
 
 TEST(TestComputeInputCastingError, HigherPrecisionInputReturnsError)
 {
@@ -229,9 +223,7 @@ TEST(TestComputeInputCastingError, SingleInputFactor)
     EXPECT_NEAR((computeInputCastingError<double, float>(signal, 1)), expected, 1e-15);
 }
 
-// =================================================================================================
 // TestComputeOutputCastingError
-// =================================================================================================
 
 TEST(TestComputeOutputCastingError, LowerPrecisionOutputReturnsError)
 {
@@ -264,9 +256,7 @@ TEST(TestComputeOutputCastingError, Bf16OutputReturnsError)
     EXPECT_NEAR((computeOutputCastingError<bfloat16, float>(magnitude)), expected, 1e-15);
 }
 
-// =================================================================================================
 // TestValidateToleranceRange
-// =================================================================================================
 
 TEST(TestValidateToleranceRange, WithinRangeNoThrow)
 {
@@ -294,9 +284,7 @@ TEST(TestValidateToleranceRange, AtExactMaxNoThrow)
     EXPECT_NO_THROW((validateToleranceRange<half>(halfMax)));
 }
 
-// =================================================================================================
 // TestComputeMatrixInfNorm
-// =================================================================================================
 
 namespace
 {

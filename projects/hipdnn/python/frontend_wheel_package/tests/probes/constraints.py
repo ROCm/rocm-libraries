@@ -60,7 +60,6 @@ for config in graph.get_engine_configs():
             ).is_good()
         report["knobs"].append(entry)
 
-# The payoff: an axis generated from a constraint is accepted as a sweep.
 if sweep_source is not None:
     engine_id, knob_id, values = sweep_source
     axis = hipdnn.KnobSweepAxis()

@@ -42,7 +42,6 @@
 namespace hipdnn_tests
 {
 
-// Child exit statuses other than a crash.
 inline constexpr int PLUGIN_RELEASED_AT_EXIT = 3;
 inline constexpr int PROBE_FAILED_AT_EXIT = 4;
 inline constexpr int DESTROY_FAILED_AT_EXIT = 5;
@@ -214,7 +213,6 @@ protected:
         return hipdnn_test_sdk::utilities::isLibraryLoaded(plugin_constants::testGoodPluginPath());
     }
 
-    // Re-runs the current test in a child process and expects it to exit with status 0.
     static void expectChildExitsCleanly()
     {
         const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter child(CHILD_ENV, "1");

@@ -24,7 +24,6 @@ class EmptyNameHeuristicPlugin : public TestHeuristicPluginBase
 public:
     const char* getPolicyName() const override
     {
-        // Return empty policy name to trigger validation error
         return "";
     }
 
@@ -34,11 +33,9 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestHeuristicPluginBase::setInstance(std::make_unique<EmptyNameHeuristicPlugin>());
 }
 
-// Register all API functions using the macro
 REGISTER_HEURISTIC_PLUGIN_API()

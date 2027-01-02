@@ -29,10 +29,6 @@
 #include <hipdnn_frontend/Logging.hpp>
 #include <hipdnn_frontend/detail/BackendWrapper.hpp>
 
-// ===========================================================================
-// C-API types
-// ===========================================================================
-
 /// @brief hipDNN placeholder so signatures naming it compile; graph capture is unsupported.
 using cudaGraph_t = void*;
 
@@ -41,10 +37,6 @@ using cudaGraph_t = void*;
 
 // Needs cudnnStatus_t; used by the entry points below.
 #include <hipdnn_compatibility/cudnn/detail/status_translation.h>
-
-// ===========================================================================
-// C entry points — forward to the hipDNN backend
-// ===========================================================================
 
 extern "C" {
 

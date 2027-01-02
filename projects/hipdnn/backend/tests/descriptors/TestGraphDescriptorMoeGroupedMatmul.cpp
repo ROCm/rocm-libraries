@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized MoeGroupedMatmulOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedMoeGroupedMatmulOp(HipdnnBackendDescriptor* tokenDesc,
                                       HipdnnBackendDescriptor* weightDesc,
@@ -230,7 +229,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -243,7 +241,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 6);
 
-    // Verify tensor attributes
     verifyTensor(findTensorByUid(*graphT, K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID),
                  K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID,
                  toVec(K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_DIMS),
@@ -275,7 +272,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, BuildFromSingleOperation)
                  toVec(K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node attributes
     verifyMoeGroupedMatmulNode(*graphT->nodes[0],
                                DataType::FLOAT,
                                K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID,
@@ -287,7 +283,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, BuildFromSingleOperation)
                                MoeGroupedMatmulMode::SCATTER,
                                static_cast<int32_t>(2));
 
-    // Verify default node name is empty
     EXPECT_TRUE(graphT->nodes[0]->name.empty());
 }
 
@@ -375,7 +370,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, MoeGroupedMatmulAttributesPreserved)
                                                   toVec(K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_STRIDES),
                                                   HIPDNN_DATA_FLOAT);
 
-    // Create op with non-default parameters to test graph roundtrip
     const auto wrapper = createDescriptor<MoeGroupedMatmulOperationDescriptor>();
     const auto opDesc = wrapper->asDescriptor<MoeGroupedMatmulOperationDescriptor>();
 
@@ -424,7 +418,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, MoeGroupedMatmulAttributesPreserved)
     opDesc->setAttribute(
         HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_MATH_PREC, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
 
-    // Set operation name
     const std::string opName = "test_moegroupedmatmul";
     opDesc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
                          HIPDNN_TYPE_CHAR,
@@ -448,7 +441,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, MoeGroupedMatmulAttributesPreserved)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 6);
 
-    // Verify tensors
     verifyTensor(findTensorByUid(*graphT, K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID),
                  K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID,
                  toVec(K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_DIMS),
@@ -480,7 +472,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, MoeGroupedMatmulAttributesPreserved)
                  toVec(K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node with non-default attribute values
     verifyMoeGroupedMatmulNode(*graphT->nodes[0],
                                DataType::FLOAT,
                                K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID,
@@ -492,7 +483,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, MoeGroupedMatmulAttributesPreserved)
                                MoeGroupedMatmulMode::SCATTER,
                                static_cast<int32_t>(2));
 
-    // Verify operation name
     EXPECT_EQ(graphT->nodes[0]->name, "test_moegroupedmatmul");
 }
 
@@ -599,12 +589,10 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, OperationNameRoundTripThroughLifting
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -616,7 +604,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmul, OperationNameRoundTripThroughLifting
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 

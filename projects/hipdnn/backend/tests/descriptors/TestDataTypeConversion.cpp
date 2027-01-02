@@ -20,10 +20,6 @@ using hipdnn_flatbuffers_sdk::data_objects::PaddingMode;
 using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
 using hipdnn_flatbuffers_sdk::data_objects::ReductionMode;
 
-// =============================================================================
-// Parameterized Data Type Conversion Tests
-// =============================================================================
-
 struct DataTypeConversionParam
 {
     hipdnnDataType_t apiType;
@@ -70,10 +66,6 @@ INSTANTIATE_TEST_SUITE_P(
         DataTypeConversionParam{HIPDNN_DATA_INT64, DataType::INT64, 8, "Int64"},
         DataTypeConversionParam{HIPDNN_DATA_BOOLEAN, DataType::BOOLEAN, 1, "Boolean"}),
     [](const ::testing::TestParamInfo<DataTypeConversionParam>& info) { return info.param.name; });
-
-// =============================================================================
-// Low-precision type conversion tests (no byte size support)
-// =============================================================================
 
 TEST(TestDataTypeConversion, ToSdkDataTypeFp8E8M0)
 {
@@ -140,19 +132,11 @@ TEST(TestDataTypeConversion, GetDataTypeByteSizeThrowsForLowPrecisionTypes)
     ASSERT_THROW_HIPDNN_STATUS(getDataTypeByteSize(DataType::FP6_E3M2), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// toSdkDataType Edge Cases
-// =============================================================================
-
 TEST(TestDataTypeConversion, ToSdkDataTypeThrowsOnInvalidEnum)
 {
     ASSERT_THROW_HIPDNN_STATUS(toSdkDataType(static_cast<hipdnnDataType_t>(999)),
                                HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// fromSdkDataType Edge Cases
-// =============================================================================
 
 TEST(TestDataTypeConversion, FromSdkDataTypeThrowsOnUnset)
 {
@@ -165,18 +149,10 @@ TEST(TestDataTypeConversion, FromSdkDataTypeThrowsOnInvalidEnum)
                                HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// getDataTypeByteSize Edge Cases
-// =============================================================================
-
 TEST(TestDataTypeConversion, GetDataTypeByteSizeThrowsOnUnset)
 {
     ASSERT_THROW_HIPDNN_STATUS(getDataTypeByteSize(DataType::UNSET), HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// toSdkConvMode Tests
-// =============================================================================
 
 TEST(TestDataTypeConversion, ToSdkConvModeConvertsConvolution)
 {
@@ -194,10 +170,6 @@ TEST(TestDataTypeConversion, ToSdkConvModeThrowsOnInvalidEnum)
                                HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// fromSdkConvMode Tests
-// =============================================================================
-
 TEST(TestDataTypeConversion, FromSdkConvModeConvertsConvolution)
 {
     ASSERT_EQ(fromSdkConvMode(ConvMode::CONVOLUTION), HIPDNN_CONVOLUTION);
@@ -212,10 +184,6 @@ TEST(TestDataTypeConversion, FromSdkConvModeThrowsOnUnset)
 {
     ASSERT_THROW_HIPDNN_STATUS(fromSdkConvMode(ConvMode::UNSET), HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// Parameterized Pointwise Mode Conversion Tests
-// =============================================================================
 
 struct PointwiseModeConversionParam
 {
@@ -315,28 +283,16 @@ INSTANTIATE_TEST_SUITE_P(
         return info.param.name;
     });
 
-// =============================================================================
-// toSdkPointwiseMode Edge Cases
-// =============================================================================
-
 TEST(TestPointwiseModeConversionRoundTrip, InvalidEnumThrows)
 {
     ASSERT_THROW_HIPDNN_STATUS(toSdkPointwiseMode(static_cast<hipdnnPointwiseMode_t>(-1)),
                                HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// fromSdkPointwiseMode Edge Cases
-// =============================================================================
-
 TEST(TestPointwiseModeConversionRoundTrip, UnsetSdkModeThrows)
 {
     ASSERT_THROW_HIPDNN_STATUS(fromSdkPointwiseMode(PointwiseMode::UNSET), HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// Parameterized Reduction Mode Conversion Tests
-// =============================================================================
 
 struct ReductionModeConversionParam
 {
@@ -380,19 +336,11 @@ INSTANTIATE_TEST_SUITE_P(
         return info.param.name;
     });
 
-// =============================================================================
-// toSdkReductionMode Edge Cases
-// =============================================================================
-
 TEST(TestReductionModeConversionRoundTrip, InvalidEnumThrows)
 {
     ASSERT_THROW_HIPDNN_STATUS(toSdkReductionMode(static_cast<hipdnnReduceTensorOp_t>(-1)),
                                HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// fromSdkReductionMode Edge Cases
-// =============================================================================
 
 TEST(TestReductionModeConversionRoundTrip, NotSetSdkModeThrows)
 {

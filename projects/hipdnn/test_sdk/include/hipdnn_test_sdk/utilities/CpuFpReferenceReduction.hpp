@@ -33,7 +33,6 @@ public:
                        hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode)
     {
         validateInput(x, y);
-        // Validate mode is supported/set.
         initAccumulator<ComputeDataType>(mode);
 
         const auto& xDims = x.dims();
@@ -106,7 +105,6 @@ public:
             auto acc = initAccumulator<ComputeDataType>(mode);
             std::vector<int64_t> xIndices = yIndices;
 
-            // Iterate over linearized index for reduction domain.
             for(int64_t flatIdx = 0; flatIdx < reductionDomainSize; ++flatIdx)
             {
                 // De-linearize index
@@ -123,7 +121,6 @@ public:
                     remaining %= reductionDomainStride[r];
                 }
 
-                // Accumulate
                 const XDataType val = x.getHostValue(xIndices);
                 accumulate(acc, static_cast<ComputeDataType>(val), mode);
             }
@@ -134,7 +131,6 @@ public:
 
         const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(reduceFunc, y.dims());
-        // Run on all available CPU threads
         parallelFunc(std::thread::hardware_concurrency());
 
         y.memory().markHostModified();

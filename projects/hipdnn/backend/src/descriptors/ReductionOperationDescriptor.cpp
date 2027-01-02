@@ -29,10 +29,6 @@ void ReductionOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<ReductionOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void ReductionOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                 hipdnnBackendAttributeType_t attributeType,
                                                 int64_t elementCount,
@@ -95,10 +91,6 @@ void ReductionOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t att
                               "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void ReductionOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                 hipdnnBackendAttributeType_t attributeType,
@@ -175,10 +167,6 @@ void ReductionOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t att
                               "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     ReductionOperationDescriptor::getTensorDescriptors() const

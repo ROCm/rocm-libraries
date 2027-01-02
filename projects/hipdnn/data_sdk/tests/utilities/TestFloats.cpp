@@ -5,11 +5,9 @@
 
 #include <hipdnn_data_sdk/types.hpp>
 
-// Import the custom types for use in tests
 using hipdnn_data_sdk::types::bfloat16;
 using hipdnn_data_sdk::types::half;
 
-// Import user-defined literals for convenience
 using namespace hipdnn_data_sdk::types;
 
 TEST(TestUtilsFp16, BasicUsage)

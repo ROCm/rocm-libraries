@@ -81,11 +81,6 @@ def evaluate_all(df: pd.DataFrame, scorer, **kwargs):
     return evaluate_corpus(df, scorer, **kwargs)
 
 
-# ---------------------------------------------------------------------------------
-# The two ends of the scale
-# ---------------------------------------------------------------------------------
-
-
 def test_oracle_picking_model_has_exactly_zero_regret():
     df = make_corpus(
         [
@@ -192,11 +187,6 @@ def test_ranking_direction_follows_the_objective():
     assert higher_is_better.problems[0].regret == pytest.approx(0.0)
 
 
-# ---------------------------------------------------------------------------------
-# Rows that must never become the oracle
-# ---------------------------------------------------------------------------------
-
-
 def test_invalid_rows_are_never_the_oracle():
     """An is_valid=False row has no timing; blank-as-zero would win every argmin."""
     df = make_corpus(
@@ -285,11 +275,6 @@ def test_single_candidate_problems_are_excluded_and_counted():
     assert result.report["metrics"]["top1_regret"]["mean"] == pytest.approx(1.0)
 
 
-# ---------------------------------------------------------------------------------
-# Problem identity
-# ---------------------------------------------------------------------------------
-
-
 def test_two_devices_are_two_problems():
     """The same graph on a fast and a slow card has two oracles, not one."""
     df = make_corpus(
@@ -369,11 +354,6 @@ def test_partially_identified_device_column_warns_without_merging():
     assert result.report["grouping"]["degraded"] is False
     assert result.report["metrics"]["problems_scored"] == 2
     assert "PARTIAL DEVICE IDENTITY" in result.report["warnings"][0]
-
-
-# ---------------------------------------------------------------------------------
-# The split
-# ---------------------------------------------------------------------------------
 
 
 def test_a_problem_the_model_cannot_predict_is_scored_by_the_fallback_pick():
@@ -557,11 +537,6 @@ def test_full_corpus_evaluation_says_it_held_nothing_out():
     assert any("NO HELD-OUT SLICE" in warning for warning in result.report["warnings"])
 
 
-# ---------------------------------------------------------------------------------
-# Recall, ties and regimes
-# ---------------------------------------------------------------------------------
-
-
 def test_top_k_recall_counts_the_oracles_rank():
     """Six candidates, the oracle ranked fourth: a miss at 1 and 3, a hit at 5."""
     times = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
@@ -664,11 +639,6 @@ def test_a_corpus_without_stddev_names_the_missing_column_not_the_units():
     assert any(
         "NO MEASUREMENT NOISE" in warning for warning in result.report["warnings"]
     )
-
-
-# ---------------------------------------------------------------------------------
-# §11.4 references
-# ---------------------------------------------------------------------------------
 
 
 def test_the_report_carries_the_references_11_4_reads_the_model_against():
@@ -876,11 +846,6 @@ def test_absent_source_is_stated_not_omitted():
     assert metrics["per_regime"] == {"decode": {"problems": 1, "mean_regret": 0.0}}
 
 
-# ---------------------------------------------------------------------------------
-# Report shape
-# ---------------------------------------------------------------------------------
-
-
 def test_report_records_everything_needed_to_reproduce_it():
     df = make_corpus(
         [
@@ -927,11 +892,6 @@ def test_regret_tail_threshold_is_the_five_percent_of_the_spec():
     assert tail["threshold"] == 0.05
     assert tail["problems"] == 1
     assert tail["fraction"] == pytest.approx(0.5)
-
-
-# ---------------------------------------------------------------------------------
-# §11.2 calibration: the absolute value, which ranking metrics cannot see
-# ---------------------------------------------------------------------------------
 
 
 def _calibration_corpus() -> pd.DataFrame:

@@ -9,7 +9,6 @@
 namespace hipdnn_flatbuffers_sdk::utilities
 {
 
-// Bitset size based on the maximum PointwiseMode value + 1
 static constexpr size_t POINTWISE_MODE_COUNT
     = static_cast<size_t>(data_objects::PointwiseMode::MAX) + 1;
 
@@ -20,7 +19,6 @@ constexpr size_t toBitPosition(data_objects::PointwiseMode mode)
     return static_cast<size_t>(mode);
 }
 
-// Get operations that have implemented functors for unary operations
 inline const PointwiseModeBitset& getImplementedUnaryModesBitset()
 {
     static const PointwiseModeBitset s_implementedUnaryModes = []() {
@@ -55,7 +53,6 @@ inline const PointwiseModeBitset& getImplementedUnaryModesBitset()
     return s_implementedUnaryModes;
 }
 
-// Get operations that have implemented functors for binary operations
 inline const PointwiseModeBitset& getImplementedBinaryModesBitset()
 {
     static const PointwiseModeBitset s_implementedBinaryModes = []() {
@@ -89,7 +86,6 @@ inline const PointwiseModeBitset& getImplementedBinaryModesBitset()
     return s_implementedBinaryModes;
 }
 
-// Get operations that have implemented functors for ternary operations
 inline const PointwiseModeBitset& getImplementedTernaryModesBitset()
 {
     static const PointwiseModeBitset s_implementedTernaryModes = []() {
@@ -100,7 +96,6 @@ inline const PointwiseModeBitset& getImplementedTernaryModesBitset()
     return s_implementedTernaryModes;
 }
 
-// Get all unary operations (for frontend compatibility)
 inline const PointwiseModeBitset& getUnaryModesBitset()
 {
     static const PointwiseModeBitset s_unaryModes = []() {
@@ -133,7 +128,6 @@ inline const PointwiseModeBitset& getUnaryModesBitset()
     return s_unaryModes;
 }
 
-// Get all binary operations (for frontend compatibility)
 inline const PointwiseModeBitset& getBinaryModesBitset()
 {
     static const PointwiseModeBitset s_binaryModes = []() {
@@ -166,7 +160,6 @@ inline const PointwiseModeBitset& getBinaryModesBitset()
     return s_binaryModes;
 }
 
-// Get all ternary operations (for frontend compatibility)
 inline const PointwiseModeBitset& getTernaryModesBitset()
 {
     static const PointwiseModeBitset s_ternaryModes = []() {

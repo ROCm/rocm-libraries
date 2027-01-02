@@ -33,7 +33,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized ConvolutionWrwOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedConvolutionWrwOp(HipdnnBackendDescriptor* xDesc,
                                     HipdnnBackendDescriptor* dyDesc,
@@ -141,7 +140,6 @@ TEST_F(TestGraphDescriptorConvolutionWrw, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -154,13 +152,11 @@ TEST_F(TestGraphDescriptorConvolutionWrw, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::ConvolutionWrwAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsConvolutionWrwAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->x_tensor_uid, K_WGRAD_TENSOR_X_UID);
     EXPECT_EQ(attrs->dy_tensor_uid, K_WGRAD_TENSOR_DY_UID);
     EXPECT_EQ(attrs->dw_tensor_uid, K_WGRAD_TENSOR_DW_UID);
@@ -243,11 +239,9 @@ TEST_F(TestGraphDescriptorConvolutionWrw, OperationNameRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize and deserialize via FlatBuffer
     const auto serialized = desc->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
 
-    // Rebuild from the deserialized graph using NodeFactory
     const auto tensorMap = NodeFactory::buildTensorMap(graphT->tensors);
     ASSERT_EQ(graphT->nodes.size(), 1);
 

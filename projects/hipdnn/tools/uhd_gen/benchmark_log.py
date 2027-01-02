@@ -157,7 +157,6 @@ def convert(
         with open(log_path, encoding="utf-8", errors="replace") as handle:
             for record in iter_candidate_records(handle, stats):
                 row = row_from_record(record, provenance)
-                # A problem is (graph, device).
                 stats.problems.add((row["benchmark"], row["device"]))
                 stats.feature_keys.update(key for key, _ in feature_items(record))
                 if row["is_valid"] == "True":

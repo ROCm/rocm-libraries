@@ -38,7 +38,6 @@ inline Error assembleGraphDescriptor(const std::vector<ScopedHipdnnBackendDescri
         return {ErrorCode::HIPDNN_BACKEND_ERROR, "Failed to create GraphDescriptor"};
     }
 
-    // Set operations on graph
     std::vector<hipdnnBackendDescriptor_t> opDescPtrs;
     opDescPtrs.reserve(operations.size());
     for(const auto& desc : operations)
@@ -53,7 +52,6 @@ inline Error assembleGraphDescriptor(const std::vector<ScopedHipdnnBackendDescri
                                              static_cast<const void*>(opDescPtrs.data())),
         "Failed to set operations on GraphDescriptor");
 
-    // Set graph-level data types (skip if unset)
     if(computeDataType.has_value())
     {
         HIPDNN_CHECK_ERROR(setDescriptorAttrScalar(graphDesc.get(),
@@ -82,7 +80,6 @@ inline Error assembleGraphDescriptor(const std::vector<ScopedHipdnnBackendDescri
                                                    "io data type on GraphDescriptor"));
     }
 
-    // Set preferred engine ID if specified
     if(preferredEngineId.has_value())
     {
         const auto engineId = preferredEngineId.value();
@@ -101,7 +98,6 @@ inline Error assembleGraphDescriptor(const std::vector<ScopedHipdnnBackendDescri
                                 isOverrideShapeEnabled,
                                 "is_override_shape_enabled on GraphDescriptor"));
 
-    // Set graph name if non-empty
     if(!name.empty())
     {
         HIPDNN_CHECK_ERROR(setDescriptorAttrString(
@@ -133,7 +129,6 @@ inline Error assembleGraphDescriptor(const std::vector<ScopedHipdnnBackendDescri
                                                name,
                                                outGraphDesc));
 
-    // Set handle then finalize for full backend support
     HIPDNN_RETURN_ON_BACKEND_FAILURE(
         hipdnnBackend()->backendSetAttribute(outGraphDesc->get(),
                                              HIPDNN_ATTR_OPERATIONGRAPH_HANDLE,

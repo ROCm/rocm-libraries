@@ -34,16 +34,10 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationMatmulDescriptorLowering : public IntegrationTestFixture
 {
 };
 
-// Builds a matmul graph via the frontend API, lowers it to the backend
-// via build_operation_graph_via_descriptors, retrieves the serialized graph,
-// and verifies all tensor and operation attributes match the values set
-// in the frontend.
 TEST_F(IntegrationMatmulDescriptorLowering, MatmulGraphRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -68,17 +62,14 @@ TEST_F(IntegrationMatmulDescriptorLowering, MatmulGraphRoundTrip)
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors --
     ASSERT_EQ(graphT.tensors.size(), 3u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify A tensor
     ASSERT_NE(tensorMap.count(K_MATMUL_TENSOR_A_UID), 0u);
     auto* aT = tensorMap[K_MATMUL_TENSOR_A_UID];
     EXPECT_EQ(aT->name, "A");
@@ -87,7 +78,6 @@ TEST_F(IntegrationMatmulDescriptorLowering, MatmulGraphRoundTrip)
     EXPECT_EQ(aT->strides, toVec(K_MATMUL_TENSOR_A_STRIDES));
     EXPECT_FALSE(aT->virtual_);
 
-    // Verify B tensor
     ASSERT_NE(tensorMap.count(K_MATMUL_TENSOR_B_UID), 0u);
     auto* bT = tensorMap[K_MATMUL_TENSOR_B_UID];
     EXPECT_EQ(bT->name, "B");
@@ -96,7 +86,6 @@ TEST_F(IntegrationMatmulDescriptorLowering, MatmulGraphRoundTrip)
     EXPECT_EQ(bT->strides, toVec(K_MATMUL_TENSOR_B_STRIDES));
     EXPECT_FALSE(bT->virtual_);
 
-    // Verify C tensor (dims/strides inferred by frontend to match shared constants)
     ASSERT_NE(tensorMap.count(K_MATMUL_TENSOR_C_UID), 0u);
     auto* cT = tensorMap[K_MATMUL_TENSOR_C_UID];
     EXPECT_EQ(cT->name, "C");
@@ -105,7 +94,6 @@ TEST_F(IntegrationMatmulDescriptorLowering, MatmulGraphRoundTrip)
     EXPECT_EQ(cT->strides, toVec(K_MATMUL_TENSOR_C_STRIDES));
     EXPECT_FALSE(cT->virtual_);
 
-    // -- Verify matmul operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -119,8 +107,6 @@ TEST_F(IntegrationMatmulDescriptorLowering, MatmulGraphRoundTrip)
     EXPECT_EQ(matmul->c_tensor_uid, K_MATMUL_TENSOR_C_UID);
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationMatmulDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -144,7 +130,6 @@ TEST_F(IntegrationMatmulDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // All tensors should have been auto-assigned unique UIDs
     ASSERT_EQ(graphT.tensors.size(), 3u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -154,12 +139,10 @@ TEST_F(IntegrationMatmulDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip
     EXPECT_EQ(uids.size(), 3u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // The matmul operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* matmul = graphT.nodes[0]->attributes.AsMatmulAttributes();
     ASSERT_NE(matmul, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(matmul->a_tensor_uid) > 0)
         << "A tensor UID " << matmul->a_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -170,7 +153,6 @@ TEST_F(IntegrationMatmulDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip
         << "C tensor UID " << matmul->c_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All three tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids
         = {matmul->a_tensor_uid, matmul->b_tensor_uid, matmul->c_tensor_uid};
     EXPECT_EQ(nodeUids.size(), 3u)

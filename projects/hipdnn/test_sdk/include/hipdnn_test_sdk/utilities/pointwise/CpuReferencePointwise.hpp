@@ -29,7 +29,6 @@ public:
     }
 };
 
-// Generic N-ary type alias for CPU operations
 template <class OutputType, class ComputeType, class... InputTypes>
 using CpuReferencePointwiseImpl
     = ReferencePointwiseImpl<CpuDeviceExecutor<OutputType, InputTypes...>,

@@ -35,8 +35,6 @@ void expectGraphNotSupported(fe::graph::Graph& graph)
     EXPECT_NE(error.get_message().find("has no hipDNN equivalent yet"), std::string::npos);
 }
 
-// --- (a) Supported / Tier-1 nodes: a well-shaped graph validates good --------
-
 // Mirrors samples/cudnn_shim/ConvFprop.cpp.
 TEST(TestCudnnShimGraphNodes, ConvFpropValidGraphValidates)
 {
@@ -569,8 +567,6 @@ TEST(TestCudnnShimGraphNodes, MoeGroupedMatmulBwdValidGraphValidates)
     EXPECT_EQ(dweight->get_dim(), expectedDweightDims);
 }
 
-// --- (a2) Unhappy path: Tier-1 nodes still enforce constraints --------------
-//
 // The wrapper forwards to the real hipDNN engines, so a malformed Tier-1 graph
 // must fail validate() gracefully with a specific error code -- never crash and
 // never masquerade as GRAPH_NOT_SUPPORTED (which is reserved for fail-stubs).
@@ -662,8 +658,6 @@ TEST(TestCudnnShimGraphNodes, NonPositiveDimFailsValidation)
     expectValidateFails(graph, fe::error_code_t::INVALID_VALUE);
 }
 
-// --- (b) Tier-2 fail-stub nodes: recorded GRAPH_NOT_SUPPORTED ---------------
-//
 // The error is recorded before any tensor validation, so null inputs are fine.
 
 TEST(TestCudnnShimGraphNodes, ReshapeRecordsGraphNotSupported)
@@ -886,8 +880,6 @@ TEST(TestCudnnShimGraphNodes, SdpaFp8ReturnsChainablePlaceholders)
 
     expectGraphNotSupported(graph);
 }
-
-// --- (c) All 39 attribute classes construct and expose the universal surface -
 
 // Every cuDNN v9 *_attributes class — whether a 1:1 hipDNN alias, an SDPA alias,
 // or a fail-stub/attribute-only stub — must default-construct and expose the

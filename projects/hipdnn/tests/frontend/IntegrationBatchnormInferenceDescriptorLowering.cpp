@@ -32,8 +32,6 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// -- Test constants for BnInferenceGraphRoundTrip --
-
 constexpr int64_t K_TENSOR_X_UID = 70;
 constexpr int64_t K_TENSOR_MEAN_UID = 71;
 constexpr int64_t K_TENSOR_INV_VARIANCE_UID = 72;
@@ -46,23 +44,15 @@ constexpr std::array<int64_t, 4> K_TENSOR_X_STRIDES = {16384, 256, 16, 1};
 constexpr std::array<int64_t, 4> K_TENSOR_CHANNEL_DIMS = {1, 64, 1, 1};
 constexpr std::array<int64_t, 4> K_TENSOR_CHANNEL_STRIDES = {64, 1, 1, 1};
 
-// -- Test constants for AutoAssignedUidsPreservedInRoundTrip --
-
 constexpr std::array<int64_t, 4> K_AUTO_X_DIMS = {1, 32, 8, 8};
 constexpr std::array<int64_t, 4> K_AUTO_X_STRIDES = {2048, 64, 8, 1};
 constexpr std::array<int64_t, 4> K_AUTO_CHANNEL_DIMS = {1, 32, 1, 1};
 constexpr std::array<int64_t, 4> K_AUTO_CHANNEL_STRIDES = {32, 1, 1, 1};
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationBatchnormInferenceDescriptorLowering : public IntegrationTestFixture
 {
 };
 
-// Builds a batchnorm_inference graph via the frontend API, lowers it to the backend
-// via build_operation_graph_via_descriptors, retrieves the serialized graph,
-// and verifies all tensor and operation attributes match the values set
-// in the frontend.
 TEST_F(IntegrationBatchnormInferenceDescriptorLowering, BnInferenceGraphRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -101,17 +91,14 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, BnInferenceGraphRoundTri
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors --
     ASSERT_EQ(graphT.tensors.size(), 6u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -120,7 +107,6 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, BnInferenceGraphRoundTri
     EXPECT_EQ(xT->strides, toVec(K_TENSOR_X_STRIDES));
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify Mean tensor
     ASSERT_NE(tensorMap.count(K_TENSOR_MEAN_UID), 0u);
     auto* meanT = tensorMap[K_TENSOR_MEAN_UID];
     EXPECT_EQ(meanT->name, "Mean");
@@ -128,7 +114,6 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, BnInferenceGraphRoundTri
     EXPECT_EQ(meanT->dims, toVec(K_TENSOR_CHANNEL_DIMS));
     EXPECT_EQ(meanT->strides, toVec(K_TENSOR_CHANNEL_STRIDES));
 
-    // Verify InvVariance tensor
     ASSERT_NE(tensorMap.count(K_TENSOR_INV_VARIANCE_UID), 0u);
     auto* invVarT = tensorMap[K_TENSOR_INV_VARIANCE_UID];
     EXPECT_EQ(invVarT->name, "InvVariance");
@@ -136,7 +121,6 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, BnInferenceGraphRoundTri
     EXPECT_EQ(invVarT->dims, toVec(K_TENSOR_CHANNEL_DIMS));
     EXPECT_EQ(invVarT->strides, toVec(K_TENSOR_CHANNEL_STRIDES));
 
-    // Verify Scale tensor
     ASSERT_NE(tensorMap.count(K_TENSOR_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_TENSOR_SCALE_UID];
     EXPECT_EQ(scaleT->name, "Scale");
@@ -144,7 +128,6 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, BnInferenceGraphRoundTri
     EXPECT_EQ(scaleT->dims, toVec(K_TENSOR_CHANNEL_DIMS));
     EXPECT_EQ(scaleT->strides, toVec(K_TENSOR_CHANNEL_STRIDES));
 
-    // Verify Bias tensor
     ASSERT_NE(tensorMap.count(K_TENSOR_BIAS_UID), 0u);
     auto* biasT = tensorMap[K_TENSOR_BIAS_UID];
     EXPECT_EQ(biasT->name, "Bias");
@@ -152,14 +135,12 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, BnInferenceGraphRoundTri
     EXPECT_EQ(biasT->dims, toVec(K_TENSOR_CHANNEL_DIMS));
     EXPECT_EQ(biasT->strides, toVec(K_TENSOR_CHANNEL_STRIDES));
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_TENSOR_Y_UID), 0u);
     auto* yT = tensorMap[K_TENSOR_Y_UID];
     EXPECT_EQ(yT->name, "Y");
     EXPECT_EQ(yT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(yT->virtual_);
 
-    // -- Verify batchnorm inference operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -176,8 +157,6 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, BnInferenceGraphRoundTri
     EXPECT_EQ(bnInf->y_tensor_uid, K_TENSOR_Y_UID);
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationBatchnormInferenceDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -213,7 +192,6 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, AutoAssignedUidsPreserve
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // All tensors should have been auto-assigned unique UIDs
     ASSERT_EQ(graphT.tensors.size(), 6u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -223,12 +201,10 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, AutoAssignedUidsPreserve
     EXPECT_EQ(uids.size(), 6u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // The batchnorm inference operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* bnInf = graphT.nodes[0]->attributes.AsBatchnormInferenceAttributes();
     ASSERT_NE(bnInf, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(bnInf->x_tensor_uid) > 0)
         << "X tensor UID " << bnInf->x_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -249,7 +225,6 @@ TEST_F(IntegrationBatchnormInferenceDescriptorLowering, AutoAssignedUidsPreserve
         << "Y tensor UID " << bnInf->y_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All six tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids = {bnInf->x_tensor_uid,
                                                   bnInf->mean_tensor_uid,
                                                   bnInf->inv_variance_tensor_uid,

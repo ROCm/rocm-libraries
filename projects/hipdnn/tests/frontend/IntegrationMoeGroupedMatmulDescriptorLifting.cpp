@@ -30,8 +30,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Lifts a frontend graph via build_operation_graph(handle), then
-// reconstructs it with fromBackendDescriptor() for verification.
 class IntegrationMoeGroupedMatmulDescriptorLifting : public IntegrationTestFixture
 {
 protected:
@@ -111,9 +109,6 @@ protected:
     }
 };
 
-// Builds a standard MoeGroupedMatmul graph, lowers via build_operation_graph(handle),
-// lifts back with fromBackendDescriptor(), and performs comprehensive field-by-field
-// validation of graph data types, tensor attributes, and operation parameters.
 TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, BasicMoeGroupedMatmulRoundTrip)
 {
     const auto originalGraph = buildGraph(createAttributes());
@@ -121,16 +116,13 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, BasicMoeGroupedMatmulRoundT
     const auto liftedGraph = liftGraph(*originalGraph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 4u);
 
-    // Verify token tensor
     ASSERT_NE(tensorMap.count(K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID), 0u);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID]->get_uid(),
               K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID);
@@ -141,7 +133,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, BasicMoeGroupedMatmulRoundT
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID]->get_data_type(), DataType::FLOAT);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID]->get_name(), "token");
 
-    // Verify weight tensor
     ASSERT_NE(tensorMap.count(K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID), 0u);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID]->get_uid(),
               K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID);
@@ -152,7 +143,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, BasicMoeGroupedMatmulRoundT
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID]->get_data_type(), DataType::FLOAT);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID]->get_name(), "weight");
 
-    // Verify first_token_offset tensor
     ASSERT_NE(tensorMap.count(K_MOE_GROUPED_MATMUL_TENSOR_FIRST_TOKEN_OFFSET_UID), 0u);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_FIRST_TOKEN_OFFSET_UID]->get_uid(),
               K_MOE_GROUPED_MATMUL_TENSOR_FIRST_TOKEN_OFFSET_UID);
@@ -165,7 +155,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, BasicMoeGroupedMatmulRoundT
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_FIRST_TOKEN_OFFSET_UID]->get_name(),
               "first_token_offset");
 
-    // Verify output tensor
     ASSERT_NE(tensorMap.count(K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID), 0u);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID]->get_uid(),
               K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID);
@@ -176,7 +165,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, BasicMoeGroupedMatmulRoundT
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID]->get_data_type(), DataType::FLOAT);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID]->get_name(), "output");
 
-    // Verify sub-node count and type
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u)
         << "Expected 1 operation node in lifted graph"; // NOLINT(readability-implicit-bool-conversion)
@@ -185,16 +173,13 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, BasicMoeGroupedMatmulRoundT
     ASSERT_NE(opNode, nullptr)
         << "Expected a MoeGroupedMatmulNode"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify mode
     EXPECT_EQ(opNode->attributes.get_mode(), MoeGroupedMatmulMode::NONE);
 
     EXPECT_EQ(opNode->attributes.get_top_k(), 0);
 
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 }
 
-// Verifies an operation-level compute type survives descriptor lifting.
 TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, OperationComputeDataTypeSurvivesLifting)
 {
     const auto originalGraph = buildGraph(createAttributes(DataType::HALF));
@@ -298,8 +283,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, ModeScenarioScatterPreserve
     EXPECT_EQ(opNode->attributes.get_top_k(), 2);
 }
 
-// Exercises JSON serialization and deserialization for each mode, including
-// canonicalization of mode-irrelevant frontend attributes.
 TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, JsonRoundTripsAllModeScenarios)
 {
     {
@@ -397,8 +380,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, JsonRoundTripsAllModeScenar
     }
 }
 
-// After lifting, verifies tensor objects in the node attributes are the same
-// shared_ptr instances as in the tensor map (pointer equality).
 TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, MoeGroupedMatmulTensorSharingPreserved)
 {
     const auto originalGraph = buildGraph(createAttributes());
@@ -414,28 +395,21 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, MoeGroupedMatmulTensorShari
     auto* opNode = dynamic_cast<MoeGroupedMatmulNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify token tensor sharing
     EXPECT_EQ(opNode->attributes.get_token()->get_uid(), K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID].get(),
               opNode->attributes.get_token().get());
-    // Verify weight tensor sharing
     EXPECT_EQ(opNode->attributes.get_weight()->get_uid(), K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID].get(),
               opNode->attributes.get_weight().get());
-    // Verify first_token_offset tensor sharing
     EXPECT_EQ(opNode->attributes.get_first_token_offset()->get_uid(),
               K_MOE_GROUPED_MATMUL_TENSOR_FIRST_TOKEN_OFFSET_UID);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_FIRST_TOKEN_OFFSET_UID].get(),
               opNode->attributes.get_first_token_offset().get());
-    // Verify output tensor sharing
     EXPECT_EQ(opNode->attributes.get_output()->get_uid(), K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID);
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID].get(),
               opNode->attributes.get_output().get());
 }
 
-// Builds a MoeGroupedMatmul graph, serializes to binary, creates a backend descriptor
-// from bytes (no handle, no finalize), calls fromBackendDescriptor(), and verifies
-// all fields survive the backend C API serialization path.
 TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, MoeGroupedMatmulLiftWithoutFinalization)
 {
     const auto originalGraph = buildGraph(createAttributes());
@@ -443,26 +417,21 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, MoeGroupedMatmulLiftWithout
     const auto liftedGraph = liftGraphWithoutFinalization(*originalGraph);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* opNode = dynamic_cast<MoeGroupedMatmulNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify mode
     EXPECT_EQ(opNode->attributes.get_mode(), MoeGroupedMatmulMode::NONE);
 
     EXPECT_EQ(opNode->attributes.get_top_k(), 0);
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 
-    // Verify tensor dims and strides
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 4u);
 
@@ -493,9 +462,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, MoeGroupedMatmulLiftWithout
     EXPECT_EQ(tensorMap[K_MOE_GROUPED_MATMUL_TENSOR_OUTPUT_UID]->get_name(), "output");
 }
 
-// Builds a MoeGroupedMatmul graph without calling set_uid() on any tensor,
-// lowers to backend, lifts, and verifies all auto-assigned UIDs are
-// distinct and survive the round-trip.
 TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, AutoAssignedUidsPreservedInLiftingRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -535,11 +501,9 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, AutoAssignedUidsPreservedIn
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify the tensor map has the expected number of tensors
     const auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 4u);
 
-    // Verify all UIDs are positive and distinct
     std::vector<int64_t> uids;
     uids.reserve(tensorMap.size());
     for(const auto& [uid, tensor] : tensorMap)
@@ -552,7 +516,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, AutoAssignedUidsPreservedIn
     ASSERT_EQ(std::adjacent_find(uids.begin(), uids.end()), uids.end())
         << "Found duplicate auto-assigned UIDs"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify sub-node tensor UIDs are distinct via the node attributes
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -571,7 +534,6 @@ TEST_F(IntegrationMoeGroupedMatmulDescriptorLifting, AutoAssignedUidsPreservedIn
     ASSERT_EQ(nodeUids.size(), 4u)
         << "Node tensor UIDs are not all distinct"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify tensor dims survived the round trip
     EXPECT_EQ(opNode->attributes.get_token()->get_dim(),
               toVec(K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_DIMS));
     EXPECT_EQ(opNode->attributes.get_token()->get_stride(),

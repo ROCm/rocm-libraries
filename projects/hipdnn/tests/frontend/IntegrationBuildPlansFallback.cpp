@@ -1,16 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// Engine fallback in Graph::build_plans(HEURISTICS_CHOICE) when the top-ranked engine
-// accepts a graph (it is returned by GetApplicableEngineIds) but cannot build an execution
-// plan for it.
-//
-// Any failure to finalize the active plan falls back to another ranked engine (scanning from the top) and is
-// logged at WARN. Here the failure is either a plain plan-creation failure ("no solver")
-// or an out-of-memory status, and the failing engine is the user's soft preferred engine.
-// When no plan finalizes, build_plans() returns GRAPH_EXECUTION_PLAN_CREATION_FAILED with
-// every attempted engine's failure. BuildPlanPolicy::ALL skips every failing plan.
-
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 
@@ -33,8 +23,6 @@ namespace
 
 const std::vector<int64_t> K_DIMS = {1, 3, 4, 4};
 
-// Shared scenario for a failing engine that is the soft preferred engine. Concrete suites
-// choose which fake plugin fails and whether a healthy engine is also loaded.
 class IntegrationBuildPlansFallbackBase : public hipdnn_tests::IntegrationTestFixture
 {
 protected:
@@ -42,7 +30,6 @@ protected:
     // tests do not depend on heuristic order.
     virtual int64_t failingEngineId() const = 0;
 
-    // The plugin's own failure text, which the reported error must carry.
     virtual const char* failureText() const = 0;
 
     static int64_t noSolverEngineId()
@@ -101,8 +88,6 @@ protected:
         return engineNameOrIdToId(planName);
     }
 
-    // The plan that served the graph must be finalized and usable, not merely
-    // named: its engine is reported, it answers a workspace query, and it executes.
     void expectPlanIsFinalizedOnEngine(Graph& graph, int64_t expectedEngineId)
     {
         EXPECT_EQ(activeEngineId(graph), expectedEngineId);
@@ -127,8 +112,6 @@ protected:
         EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     }
 
-    // Both engines are offered; the preferred one fails to finalize. build_plans() must
-    // move on to the engine that works.
     void expectBuildPlansFallsBack(const std::string& name)
     {
         const auto graph = createBuiltGraph(name);
@@ -149,7 +132,6 @@ protected:
         expectPlanIsFinalizedOnEngine(*graph, goodEngineId());
     }
 
-    // Same scenario through the one-call build().
     void expectOneCallBuildFallsBack(const std::string& name)
     {
         const auto graph = createBuiltGraph(name);
@@ -159,7 +141,6 @@ protected:
         expectPlanIsFinalizedOnEngine(*graph, goodEngineId());
     }
 
-    // Control: BuildPlanPolicy::ALL skips a plan that fails to finalize.
     void expectPolicyAllSkipsFailingEngine(const std::string& name)
     {
         const auto graph = createBuiltGraph(name);
@@ -172,8 +153,6 @@ protected:
         expectPlanIsFinalizedOnEngine(*graph, goodEngineId());
     }
 
-    // With no healthy engine to fall back to, build_plans() reports that no plan finalized
-    // together with the failing engine's own error, and leaves the active plan unchanged.
     void expectBuildPlansReportsAggregatedError(const std::string& name)
     {
         const auto graph = createBuiltGraph(name);
@@ -193,7 +172,6 @@ protected:
         EXPECT_EQ(activeEngineId(*graph), failingEngineId());
     }
 
-    // Same scenario through the one-call build().
     void expectOneCallBuildReportsAggregatedError(const std::string& name)
     {
         const auto graph = createBuiltGraph(name);
@@ -206,7 +184,6 @@ protected:
     }
 };
 
-// The preferred engine fails plan creation with a plain failure; a healthy engine is loaded.
 class IntegrationBuildPlansNoSolver : public IntegrationBuildPlansFallbackBase
 {
 protected:
@@ -242,8 +219,6 @@ TEST_F(IntegrationBuildPlansNoSolver, PolicyAllSkipsEngineWithNoSolver)
     expectPolicyAllSkipsFailingEngine("PolicyAllSkipsEngineWithNoSolver");
 }
 
-// The preferred engine fails plan creation with an out-of-memory status; a healthy engine
-// is loaded. Any failure falls back, whatever its kind.
 class IntegrationBuildPlansResourceFailure : public IntegrationBuildPlansFallbackBase
 {
 protected:
@@ -279,7 +254,6 @@ TEST_F(IntegrationBuildPlansResourceFailure, PolicyAllSkipsEngineWithResourceFai
     expectPolicyAllSkipsFailingEngine("PolicyAllSkipsEngineWithResourceFailure");
 }
 
-// Only the plain-failure engine is loaded: nothing to fall back to.
 class IntegrationBuildPlansNoSolverOnly : public IntegrationBuildPlansNoSolver
 {
 protected:
@@ -299,7 +273,6 @@ TEST_F(IntegrationBuildPlansNoSolverOnly, OneCallBuildReportsErrorWhenNoEngineFi
     expectOneCallBuildReportsAggregatedError("OneCallBuildReportsErrorWhenNoEngineFinalizes");
 }
 
-// Only the out-of-memory engine is loaded: nothing to fall back to.
 class IntegrationBuildPlansResourceFailureOnly : public IntegrationBuildPlansResourceFailure
 {
 protected:

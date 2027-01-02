@@ -1,9 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// This file is part of the test plugin implementation.
-// It contains the API functions for the test plugin.
-
 #include <hipdnn_plugin_sdk/PluginApi.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginHelpers.hpp>
@@ -22,8 +19,6 @@ static hipdnnSeverity_t pluginLogLevel = HIPDNN_SEV_OFF;
 #endif
 #define THROW_IF_NULL(value) \
     PLUGIN_THROW_IF_NULL(value, HIPDNN_PLUGIN_STATUS_BAD_PARAM, #value " is null")
-
-// Exported functions:
 
 extern "C" hipdnnPluginStatus_t hipdnnPluginGetName(const char** name)
 {

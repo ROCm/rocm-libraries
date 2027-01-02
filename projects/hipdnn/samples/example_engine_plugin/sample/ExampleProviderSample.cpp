@@ -69,11 +69,6 @@ using namespace hipdnn_frontend;
         }                                                                     \
     } while(0)
 
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
-// HIP error checking helper
 static bool checkHip(hipError_t err, const char* msg)
 {
     if(err != hipSuccess)
@@ -84,9 +79,6 @@ static bool checkHip(hipError_t err, const char* msg)
     return true;
 }
 
-// Check a hipDNN graph operation result and print an error message on failure.
-// Returns true if the result is OK, false otherwise. The caller decides how
-// to handle the failure (cleanup, early return, etc.).
 static bool checkGraphResult(const hipdnn_frontend::error_t& result, const char* stepName)
 {
     if(result.code != ErrorCode::OK)
@@ -97,7 +89,6 @@ static bool checkGraphResult(const hipdnn_frontend::error_t& result, const char*
     return true;
 }
 
-// Result of createReluGraph: the graph plus input/output tensor attributes.
 struct ReluGraph
 {
     std::shared_ptr<hipdnn_frontend::graph::Graph> graph;
@@ -105,7 +96,6 @@ struct ReluGraph
     std::shared_ptr<hipdnn_frontend::graph::TensorAttributes> y;
 };
 
-// Build a pointwise ReLU forward graph with the given tensor dimensions.
 static ReluGraph createReluGraph(const std::string& name, const std::vector<int64_t>& dims)
 {
     const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
@@ -131,8 +121,6 @@ static ReluGraph createReluGraph(const std::string& name, const std::vector<int6
     return {graph, x, y};
 }
 
-// Run the full build/execute sequence for a ReLU graph using GPU device memory.
-// Returns true on success.
 static bool runReluGraph(hipdnnHandle_t handle,
                          const std::string& graphName,
                          const std::vector<float>& input,
@@ -168,7 +156,6 @@ static bool runReluGraph(hipdnnHandle_t handle,
         return false;
     }
 
-    // Transfer output from device to host via Tensor's managed memory
     yTensor.memory().markDeviceModified();
     auto yHostPtr = yTensor.memory().hostData();
     output.assign(yHostPtr, yHostPtr + input.size());
@@ -176,7 +163,6 @@ static bool runReluGraph(hipdnnHandle_t handle,
     return true;
 }
 
-// Print knob value
 static std::string knobValueToString(const KnobValueVariant& value)
 {
     if(std::holds_alternative<int64_t>(value))
@@ -196,7 +182,6 @@ static std::string knobValueToString(const KnobValueVariant& value)
     return "(unknown)";
 }
 
-// Print a float vector.
 static void printVector(const std::string& label, const std::vector<float>& v)
 {
     std::cout << "  " << label << ": [";
@@ -211,7 +196,6 @@ static void printVector(const std::string& label, const std::vector<float>& v)
     std::cout << "]\n";
 }
 
-// Print a 2D matrix stored row-major.
 static void printMatrix(const std::string& label, const float* m, int rows, int cols)
 {
     std::cout << "  " << label << " (" << rows << "x" << cols << "):\n";
@@ -231,7 +215,6 @@ static void printMatrix(const std::string& label, const float* m, int rows, int 
     std::cout << "\n";
 }
 
-// Query and print loaded plugin paths via the frontend API.
 static void printLoadedPlugins(hipdnnHandle_t handle)
 {
     std::vector<std::filesystem::path> paths;
@@ -248,8 +231,6 @@ static void printLoadedPlugins(hipdnnHandle_t handle)
     }
 }
 
-// Check whether the example_provider_plugin is present among loaded plugins.
-// Returns true if found, false otherwise.
 static bool verifyPluginPresence(hipdnnHandle_t handle, const std::string& modeLabel)
 {
     std::vector<std::filesystem::path> paths;
@@ -281,9 +262,6 @@ static bool verifyPluginPresence(hipdnnHandle_t handle, const std::string& modeL
     return true;
 }
 
-// ============================================================================
-// Scenario 1: ReLU Forward with Engine Selection and Knob Modification
-// ============================================================================
 static bool scenario1ReluForward(const std::vector<std::string>& pluginPaths)
 {
     std::cout << "\n=== Scenario 1: ReLU Forward with Engine Selection and Knob Modification ===\n";
@@ -324,7 +302,6 @@ static bool scenario1ReluForward(const std::vector<std::string>& pluginPaths)
     const auto y = graph->pointwise(x, attrs);
     y->set_uid(2).set_data_type(DataType::FLOAT).set_output(true);
 
-    // Select the example plugin's GPU ReLU engine by name
     std::cout << "  Selecting engine: EXAMPLE_PROVIDER_RELU_ENGINE\n\n";
     graph->set_preferred_engine_id_ext("EXAMPLE_PROVIDER_RELU_ENGINE");
 
@@ -340,7 +317,6 @@ static bool scenario1ReluForward(const std::vector<std::string>& pluginPaths)
         return false;
     }
 
-    // Query available engines and their knobs
     std::vector<int64_t> rankedEngineIds;
     result = graph->get_ranked_engine_ids(rankedEngineIds);
     if(!checkGraphResult(result, "get_ranked_engine_ids"))
@@ -370,7 +346,6 @@ static bool scenario1ReluForward(const std::vector<std::string>& pluginPaths)
                   << " (default=" << knobValueToString(knob.defaultValue()) << ")\n";
     }
 
-    // Set negative_slope = 0.1
     std::vector<KnobSetting> settings;
     settings.emplace_back("example.relu.negative_slope", 0.1);
     std::cout << "  Setting example.relu.negative_slope = 0.1\n\n";
@@ -395,7 +370,6 @@ static bool scenario1ReluForward(const std::vector<std::string>& pluginPaths)
 
     std::cout << "  Graph built successfully.\n";
 
-    // GPU execution and verification
     std::vector<float> input = {-1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 1.5f};
     std::vector<float> output(input.size(), -999.0f);
 
@@ -435,7 +409,6 @@ static bool scenario1ReluForward(const std::vector<std::string>& pluginPaths)
     printVector("Input ", input);
     printVector("Output", output);
 
-    // Verify correctness: ReLU(x) = x >= 0 ? x : 0.1 * x
     bool correct = true;
     for(size_t i = 0; i < input.size(); ++i)
     {
@@ -464,9 +437,6 @@ static bool scenario1ReluForward(const std::vector<std::string>& pluginPaths)
     return true;
 }
 
-// ============================================================================
-// Scenario 2: Convolution Forward with Engine Selection
-// ============================================================================
 static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
 {
     std::cout << "\n=== Scenario 2: Convolution Forward with Engine Selection ===\n";
@@ -486,8 +456,6 @@ static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
         return false;
     }
 
-    // Dimensions: N=1, C=1, H=4, W=4, K=1, R=3, S=3
-    // No padding, stride=1, dilation=1 => output 1x1x2x2
     // NOLINTBEGIN(readability-identifier-naming)
     const int64_t N = 1;
     const int64_t C = 1;
@@ -497,8 +465,8 @@ static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
     const int64_t R = 3;
     const int64_t S = 3;
     // NOLINTEND(readability-identifier-naming)
-    const int64_t outH = H - R + 1; // 2
-    const int64_t outW = W - S + 1; // 2
+    const int64_t outH = H - R + 1;
+    const int64_t outW = W - S + 1;
 
     const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
     graph->set_name("Scenario2_ConvFwd")
@@ -506,7 +474,6 @@ static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    // Input tensor X: NCHW layout (using makeTensorAttributes + generateStrides)
     const auto xAttr = std::make_shared<hipdnn_frontend::graph::TensorAttributes>(
         hipdnn_frontend::graph::makeTensorAttributes(
             "X",
@@ -514,7 +481,6 @@ static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
             {N, C, H, W},
             hipdnn_data_sdk::utilities::generateStrides({N, C, H, W})));
 
-    // Weight tensor W: KCRS layout (using makeTensorAttributes + generateStrides)
     const auto wAttr = std::make_shared<hipdnn_frontend::graph::TensorAttributes>(
         hipdnn_frontend::graph::makeTensorAttributes(
             "W",
@@ -525,11 +491,9 @@ static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
     hipdnn_frontend::graph::ConvFpropAttributes convAttrs;
     convAttrs.set_padding({0, 0}).set_stride({1, 1}).set_dilation({1, 1});
 
-    // Output tensor Y (attributes derived from conv_fprop)
     const auto yOut = graph->conv_fprop(xAttr, wAttr, convAttrs);
     yOut->set_data_type(DataType::FLOAT).set_output(true);
 
-    // Select the example plugin's ConvFwd engine by name
     std::cout << "  Selecting engine: EXAMPLE_PROVIDER_CONV_FWD_ENGINE\n\n";
     graph->set_preferred_engine_id_ext("EXAMPLE_PROVIDER_CONV_FWD_ENGINE");
 
@@ -543,7 +507,6 @@ static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
 
     std::cout << "  Graph built successfully.\n";
 
-    // 4x4 input matrix (values 1..16), managed by Tensor class
     // clang-format off
     std::vector<float> inputData = {
          1.0f,  2.0f,  3.0f,  4.0f,
@@ -553,7 +516,6 @@ static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
     };
     // clang-format on
 
-    // 3x3 all-ones filter for easy verification
     std::vector<float> weightData(static_cast<size_t>(R * S), 1.0f);
 
     // Use Tensor class for GPU memory management (host+device allocation,
@@ -578,7 +540,6 @@ static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
         return false;
     }
 
-    // Transfer output from device to host via Tensor's managed memory
     yTensor.memory().markDeviceModified();
     auto yHostPtr = yTensor.memory().hostData();
 
@@ -618,16 +579,12 @@ static bool scenario2ConvForward(const std::vector<std::string>& pluginPaths)
     return true;
 }
 
-// ============================================================================
-// Scenario 3: Plugin Loading Modes
-// ============================================================================
 static bool scenario3PluginLoadingModes(const std::vector<std::string>& pluginPaths)
 {
     std::cout << "\n=== Scenario 3: Plugin Loading Modes ===\n";
     std::cout << "Demonstrates ADDITIVE and ABSOLUTE loading modes with presence verification "
                  "after each mode.\n\n";
 
-    // ---- ADDITIVE mode ----
     std::cout << "  --- ADDITIVE mode ---\n";
     std::cout << "  ADDITIVE mode loads the specified plugin directories alongside\n"
               << "  any system-installed plugins. This is the default mode.\n\n";
@@ -656,7 +613,6 @@ static bool scenario3PluginLoadingModes(const std::vector<std::string>& pluginPa
         }
     }
 
-    // ---- ABSOLUTE mode ----
     std::cout << "\n  --- ABSOLUTE mode ---\n";
     std::cout << "  ABSOLUTE mode replaces all plugin search paths with only the\n"
               << "  specified directories. System-installed plugins are ignored.\n\n";
@@ -684,7 +640,6 @@ static bool scenario3PluginLoadingModes(const std::vector<std::string>& pluginPa
             return false;
         }
 
-        // Run a quick ReLU execution to confirm the loaded plugin is functional
         std::cout << "\n  Running quick ReLU to confirm plugin functionality...\n";
         std::vector<float> input = {-2.0f, 0.0f, 3.0f};
         std::vector<float> output;
@@ -693,7 +648,6 @@ static bool scenario3PluginLoadingModes(const std::vector<std::string>& pluginPa
             return false;
         }
 
-        // Verify the output
         bool correct = true;
         for(size_t i = 0; i < input.size(); ++i)
         {
@@ -715,7 +669,6 @@ static bool scenario3PluginLoadingModes(const std::vector<std::string>& pluginPa
         }
     }
 
-    // ---- Optional: HIPDNN_PLUGIN_DIR environment variable ----
     const std::string envPluginDir = hipdnn_data_sdk::utilities::getEnv("HIPDNN_PLUGIN_DIR");
     if(!envPluginDir.empty())
     {
@@ -744,9 +697,6 @@ static bool scenario3PluginLoadingModes(const std::vector<std::string>& pluginPa
     return true;
 }
 
-// ============================================================================
-// Main
-// ============================================================================
 int main(int argc, char* argv[])
 {
     try
@@ -759,7 +709,6 @@ int main(int argc, char* argv[])
         static_cast<void>(hipGetDeviceProperties(&props, 0));
         std::cout << "GPU: " << props.name << " (" << props.gcnArchName << ")\n";
 
-        // Determine plugin path: CLI argument > HIPDNN_PLUGIN_DIR > executable directory.
 #ifdef _WIN32
         const std::string pluginFilename = "example_provider_plugin.dll";
 #else
@@ -787,8 +736,6 @@ int main(int argc, char* argv[])
             }
         }
 
-        // To assist in debugging issues when running this sample, determine whether
-        // the plugin exists before running the scenarios.
         std::vector<std::string> pluginPaths;
         const auto fsPath = std::filesystem::path(pluginPath);
         if(std::filesystem::is_regular_file(fsPath))

@@ -27,10 +27,6 @@ using namespace hipdnn_tests::constants;
 using hipdnn_backend::test_utilities::verifyTensorDescriptor;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// LayernormBackwardOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestLayernormBackwardOperationFromNode : public ::testing::Test
 {
 protected:
@@ -150,12 +146,9 @@ TEST_F(TestLayernormBackwardOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -164,7 +157,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<LayernormBackwardOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().dy_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DY_UID);
     EXPECT_EQ(desc->getData().x_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_X_UID);
     EXPECT_EQ(desc->getData().scale_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_SCALE_UID);
@@ -367,14 +359,12 @@ TEST_F(TestLayernormBackwardOperationFromNode, SucceedsWithOnlyRequiredTensors)
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Required tensor getters are non-null
     EXPECT_NE(desc->getDyDesc(), nullptr);
     EXPECT_NE(desc->getXDesc(), nullptr);
     EXPECT_NE(desc->getScaleDesc(), nullptr);
     EXPECT_NE(desc->getDxDesc(), nullptr);
     EXPECT_NE(desc->getDscaleDesc(), nullptr);
     EXPECT_NE(desc->getDbiasDesc(), nullptr);
-    // Optional tensor getters are null
     EXPECT_EQ(desc->getMeanDesc(), nullptr);
     EXPECT_EQ(desc->getInvVarianceDesc(), nullptr);
     EXPECT_EQ(desc->getEpsilonDesc(), nullptr);
@@ -453,7 +443,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = LayernormBackwardOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(HIPDNN_ATTR_LAYERNORM_BACKWARD_COMP_TYPE_EXT,
@@ -463,7 +452,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                        &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify dy tensor
     hipdnn_backend::ScopedDescriptor dyScoped;
     int64_t dyCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_DY_EXT,
@@ -479,7 +467,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                            {16, 64, 32, 32},
                            {65536, 1024, 32, 1});
 
-    // Verify x tensor
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_X_EXT,
@@ -495,7 +482,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                            {16, 64, 32, 32},
                            {65536, 1024, 32, 1});
 
-    // Verify scale tensor
     hipdnn_backend::ScopedDescriptor scaleScoped;
     int64_t scaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_SCALE_EXT,
@@ -511,7 +497,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 64, 32, 32},
                            {65536, 1024, 32, 1});
 
-    // Verify dx tensor
     hipdnn_backend::ScopedDescriptor dxScoped;
     int64_t dxCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_DX_EXT,
@@ -527,7 +512,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                            {16, 64, 32, 32},
                            {65536, 1024, 32, 1});
 
-    // Verify dscale tensor
     hipdnn_backend::ScopedDescriptor dscaleScoped;
     int64_t dscaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_DSCALE_EXT,
@@ -543,7 +527,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 64, 32, 32},
                            {65536, 1024, 32, 1});
 
-    // Verify dbias tensor
     hipdnn_backend::ScopedDescriptor dbiasScoped;
     int64_t dbiasCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_DBIAS_EXT,
@@ -559,7 +542,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 64, 32, 32},
                            {65536, 1024, 32, 1});
 
-    // Verify mean tensor (optional)
     hipdnn_backend::ScopedDescriptor meanScoped;
     int64_t meanCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_MEAN_EXT,
@@ -575,7 +557,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                            {16, 1, 1, 1},
                            {1, 1, 1, 1});
 
-    // Verify inv_variance tensor (optional)
     hipdnn_backend::ScopedDescriptor invVarianceScoped;
     int64_t invVarianceCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_INV_VARIANCE_EXT,
@@ -591,7 +572,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                            {16, 1, 1, 1},
                            {1, 1, 1, 1});
 
-    // Verify epsilon tensor (optional)
     hipdnn_backend::ScopedDescriptor epsilonScoped;
     int64_t epsilonCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_EPSILON_EXT,
@@ -604,7 +584,6 @@ TEST_F(TestLayernormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
     verifyTensorDescriptor(
         epsilonScoped.get(), K_LAYERNORMBACKWARD_TENSOR_EPSILON_UID, HIPDNN_DATA_FLOAT, {1}, {1});
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

@@ -101,7 +101,6 @@ protected:
         return reinterpret_cast<hipdnnEnginePluginExecutionContext_t>(0xC0FFEE);
     }
 
-    // Finalizes _planWrapper from a graph whose handle is _buildHandle.
     void finalizePlan()
     {
         const auto graph

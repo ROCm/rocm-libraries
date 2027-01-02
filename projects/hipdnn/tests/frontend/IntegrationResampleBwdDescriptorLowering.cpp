@@ -33,8 +33,6 @@ using PaddingModeSdk = hipdnn_flatbuffers_sdk::data_objects::PaddingMode;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationResampleBwdDescriptorLowering : public IntegrationTestFixture
 {
 protected:
@@ -85,8 +83,6 @@ protected:
     }
 };
 
-// Lowering round-trip: builds a graph, lowers via descriptors, and verifies
-// the deserialized FlatBuffer attributes match.
 TEST_F(IntegrationResampleBwdDescriptorLowering, ResampleBwdLoweringRoundTrip)
 {
     ResampleBwdAttributes attrs;
@@ -99,10 +95,8 @@ TEST_F(IntegrationResampleBwdDescriptorLowering, ResampleBwdLoweringRoundTrip)
 
     auto graphT = buildAndDeserialize(attrs);
 
-    // Verify tensors
     ASSERT_EQ(graphT.tensors.size(), 2u);
 
-    // Verify tensor attributes
     auto tensorMap = buildTensorMap(graphT);
     ASSERT_NE(tensorMap.count(K_TENSOR_DY_UID), 0u);
     EXPECT_EQ(tensorMap[K_TENSOR_DY_UID]->dims, toVec(K_TENSOR_DY_DIMS));
@@ -115,7 +109,6 @@ TEST_F(IntegrationResampleBwdDescriptorLowering, ResampleBwdLoweringRoundTrip)
     EXPECT_EQ(tensorMap[K_TENSOR_DX_UID]->data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(tensorMap[K_TENSOR_DX_UID]->name, "dx");
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -124,23 +117,16 @@ TEST_F(IntegrationResampleBwdDescriptorLowering, ResampleBwdLoweringRoundTrip)
     auto* opNode = node->attributes.AsResampleBwdAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Verify required tensor UIDs
     EXPECT_EQ(opNode->dy_tensor_uid, K_TENSOR_DY_UID);
     EXPECT_EQ(opNode->dx_tensor_uid, K_TENSOR_DX_UID);
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "test_op");
 
-    // Verify mode
     EXPECT_EQ(opNode->resample_mode, ResampleModeSdk::AVGPOOL_EXCLUDE_PADDING);
 
-    // Verify pre_padding
     EXPECT_EQ(opNode->pre_padding, toVec(K_PRE_PADDING));
-    // Verify post_padding
     EXPECT_EQ(opNode->post_padding, toVec(K_POST_PADDING));
-    // Verify stride
     EXPECT_EQ(opNode->stride, toVec(K_STRIDE));
-    // Verify window
     EXPECT_EQ(opNode->window, toVec(K_WINDOW));
 }
 

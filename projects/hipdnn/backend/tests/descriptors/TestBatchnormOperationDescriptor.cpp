@@ -99,7 +99,6 @@ public:
                            &_nextRunningVarianceDesc);
     }
 
-    // Sets all required attrs + mean + inv_variance, then finalizes
     void makeFinalized() const
     {
         setAllAttributesExcept();
@@ -107,7 +106,6 @@ public:
         getDescriptor()->finalize();
     }
 
-    // Sets all required attrs only, then finalizes
     void makeFinalizedMinimal() const
     {
         setAllAttributesExcept();
@@ -205,10 +203,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestBatchnormOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -239,10 +233,6 @@ TEST_F(TestBatchnormOperationDescriptor, FinalizeSucceedsWithAllOptionalTensors)
     ASSERT_TRUE(getDescriptor()->isFinalized());
 }
 
-// =============================================================================
-// Parameterized Finalize-fails-without Tests
-// =============================================================================
-
 class TestBatchnormOperationDescriptorFinalizeFailsWithout
     : public TestBatchnormOperationDescriptor,
       public ::testing::WithParamInterface<hipdnnBackendAttributeName_t>
@@ -263,10 +253,6 @@ INSTANTIATE_TEST_SUITE_P(RequiredAttributes,
                                            HIPDNN_ATTR_OPERATION_BATCHNORM_EPSILON_EXT,
                                            HIPDNN_ATTR_OPERATION_BATCHNORM_Y_EXT,
                                            HIPDNN_ATTR_BATCHNORM_COMP_TYPE_EXT));
-
-// =============================================================================
-// Finalize Failure Tests - Optional Tensor Pairing (mean + inv_variance)
-// =============================================================================
 
 TEST_F(TestBatchnormOperationDescriptor, FinalizeFailsWithOnlyMean)
 {
@@ -295,10 +281,6 @@ TEST_F(TestBatchnormOperationDescriptor, FinalizeSucceedsWithoutMeanAndInvVarian
     ASSERT_EQ(getDescriptor()->getMeanDesc(), nullptr);
     ASSERT_EQ(getDescriptor()->getInvVarianceDesc(), nullptr);
 }
-
-// =============================================================================
-// Finalize Failure Tests - Running Stats All-or-None
-// =============================================================================
 
 TEST_F(TestBatchnormOperationDescriptor, FinalizeFailsWithPartialRunningStatsOnlyPrevMean)
 {
@@ -340,10 +322,6 @@ TEST_F(TestBatchnormOperationDescriptor, FinalizeSucceedsWithAllRunningStats)
     setRunningStats();
     ASSERT_NO_THROW(getDescriptor()->finalize());
 }
-
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
 
 TEST_F(TestBatchnormOperationDescriptor, SetTensorDescriptorX)
 {
@@ -494,10 +472,6 @@ TEST_F(TestBatchnormOperationDescriptor, SetMathPrec)
     ASSERT_EQ(desc->getComputeDataType(), DataType::FLOAT);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestBatchnormOperationDescriptor, SetTensorFailsWrongElementCount)
 {
     const auto desc = getDescriptor();
@@ -551,10 +525,6 @@ TEST_F(TestBatchnormOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors (parameterized)
-// =============================================================================
-
 struct TensorAttrCase
 {
     hipdnnBackendAttributeName_t attr;
@@ -578,8 +548,6 @@ TEST_P(TestBatchnormOperationDescriptorGetTensor, GetAttributeTensorDescriptorRe
     const auto desc = getDescriptor();
     const auto& tc = GetParam();
 
-    // getAttribute packs the stored TensorDescriptor into a fresh HipdnnBackendDescriptor*.
-    // Ownership is transferred to the caller - delete after use.
     HipdnnBackendDescriptor* retrieved = nullptr;
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -646,10 +614,6 @@ INSTANTIATE_TEST_SUITE_P(
                        K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_UID}),
     [](const ::testing::TestParamInfo<TensorAttrCase>& info) { return info.param.name; });
 
-// =============================================================================
-// GetAttribute Tests - Compute Data Type
-// =============================================================================
-
 TEST_F(TestBatchnormOperationDescriptor, GetAttributeComputeType)
 {
     setAllAttributesExcept();
@@ -666,11 +630,6 @@ TEST_F(TestBatchnormOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Query Mode (elementCount=0) Tests
-// Tensor query mode is covered by TestBatchnormOperationDescriptorGetTensor::QueryModeReturnsOne
-// =============================================================================
 
 TEST_F(TestBatchnormOperationDescriptor, GetAttributeMathPrecQueryReturnsOne)
 {
@@ -694,10 +653,6 @@ TEST_F(TestBatchnormOperationDescriptor, GetAttributeTensorQueryFailsNullElement
                                                   nullptr),
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestBatchnormOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -733,10 +688,6 @@ TEST_F(TestBatchnormOperationDescriptor, GetAttributeUnsupported)
             HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// Accessor Tests
-// =============================================================================
 
 TEST_F(TestBatchnormOperationDescriptor, FinalizePreservesTensorReferences)
 {
@@ -785,10 +736,6 @@ TEST_F(TestBatchnormOperationDescriptor, FinalizePreservesTensorReferencesWithRu
               K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_UID);
 }
 
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
-
 TEST_F(TestBatchnormOperationDescriptor, GetTensorDescriptorsRequiredOnly)
 {
     makeFinalizedMinimal();
@@ -819,7 +766,6 @@ TEST_F(TestBatchnormOperationDescriptor, GetTensorDescriptorsWithAllOptionals)
     desc->finalize();
 
     auto tensors = desc->getTensorDescriptors();
-    // 5 required + 2 (mean, inv_var) + 5 (running stats)
     ASSERT_EQ(tensors.size(), 12u);
     EXPECT_EQ(tensors[0].get(), desc->getXDesc().get());
     EXPECT_EQ(tensors[1].get(), desc->getScaleDesc().get());
@@ -904,10 +850,6 @@ TEST_F(TestBatchnormOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
     EXPECT_EQ(graphOp, nullptr);
 }
 
-// =============================================================================
-// Tensor Array Tests - PeerStats
-// =============================================================================
-
 TEST_F(TestBatchnormOperationDescriptor, SetPeerStatsTensorArray)
 {
     const auto desc = getDescriptor();
@@ -958,10 +900,6 @@ TEST_F(TestBatchnormOperationDescriptor, GetPeerStatsTensorArray)
     EXPECT_EQ(peerDesc0->getData().uid, K_BATCHNORM_TENSOR_PEER_STAT_0_UID);
     EXPECT_EQ(peerDesc1->getData().uid, K_BATCHNORM_TENSOR_PEER_STAT_1_UID);
 }
-
-// =============================================================================
-// ToString Test
-// =============================================================================
 
 TEST_F(TestBatchnormOperationDescriptor, ToStringContainsExpectedInfo)
 {

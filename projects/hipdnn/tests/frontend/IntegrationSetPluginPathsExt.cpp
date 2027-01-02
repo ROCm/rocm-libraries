@@ -17,8 +17,6 @@ using namespace hipdnn_frontend;
 using namespace hipdnn_tests::plugin_constants;
 namespace fs = std::filesystem;
 
-// Check if any loaded path has a filename matching the expected path's filename.
-// Sufficient for these tests since all test plugins have unique filenames.
 static bool containsPluginByFilename(const std::vector<fs::path>& loadedPaths,
                                      const std::string& expectedPath)
 {
@@ -29,7 +27,6 @@ static bool containsPluginByFilename(const std::vector<fs::path>& loadedPaths,
         });
 }
 
-// Check if any loaded path resides in the same folder as expectedPath.
 static bool containsPluginByFolder(const std::vector<fs::path>& loadedPaths,
                                    const std::string& expectedPath)
 {
@@ -42,7 +39,6 @@ static bool containsPluginByFolder(const std::vector<fs::path>& loadedPaths,
 
 TEST(IntegrationFrontendSetPluginPathsExt, EmptyPathsAdditive)
 {
-    // Reset plugin paths from any prior test to ensure clean state
     const std::vector<fs::path> emptyPaths = {};
     setEnginePluginPaths(emptyPaths, PluginLoadingMode::MODE_ABSOLUTE);
 
@@ -97,7 +93,6 @@ TEST(IntegrationFrontendSetPluginPathsExt, AbsoluteLoadsOnlyCustom)
 
 TEST(IntegrationFrontendSetPluginPathsExt, AdditiveLoadsBothDefaultAndCustom)
 {
-    // Reset plugin paths from any prior test to ensure clean state
     setEnginePluginPaths(std::vector<fs::path>{}, PluginLoadingMode::MODE_ABSOLUTE);
 
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter envSetter(

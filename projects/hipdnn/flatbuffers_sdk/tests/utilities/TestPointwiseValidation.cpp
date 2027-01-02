@@ -10,7 +10,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 
 TEST(TestPointwiseValidation, UnaryModesClassifiedCorrectly)
 {
-    // Test known unary operations
     EXPECT_TRUE(isUnaryPointwiseMode(PointwiseMode::RELU_FWD));
     EXPECT_TRUE(isUnaryPointwiseMode(PointwiseMode::SIGMOID_FWD));
     EXPECT_TRUE(isUnaryPointwiseMode(PointwiseMode::TANH_FWD));
@@ -32,7 +31,6 @@ TEST(TestPointwiseValidation, UnaryModesClassifiedCorrectly)
     EXPECT_TRUE(isUnaryPointwiseMode(PointwiseMode::LOGICAL_NOT));
     EXPECT_TRUE(isUnaryPointwiseMode(PointwiseMode::GEN_INDEX));
 
-    // Test that binary operations are NOT unary
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::ADD));
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::SUB));
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::MUL));
@@ -45,7 +43,6 @@ TEST(TestPointwiseValidation, UnaryModesClassifiedCorrectly)
 
 TEST(TestPointwiseValidation, BinaryModesClassifiedCorrectly)
 {
-    // Test known binary operations
     EXPECT_TRUE(isBinaryPointwiseMode(PointwiseMode::ADD));
     EXPECT_TRUE(isBinaryPointwiseMode(PointwiseMode::SUB));
     EXPECT_TRUE(isBinaryPointwiseMode(PointwiseMode::MUL));
@@ -70,7 +67,6 @@ TEST(TestPointwiseValidation, BinaryModesClassifiedCorrectly)
     EXPECT_TRUE(isBinaryPointwiseMode(PointwiseMode::ELU_BWD));
     EXPECT_TRUE(isBinaryPointwiseMode(PointwiseMode::SOFTPLUS_BWD));
 
-    // Test that unary operations are NOT binary
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::RELU_FWD));
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::SIGMOID_FWD));
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::TANH_FWD));
@@ -81,10 +77,8 @@ TEST(TestPointwiseValidation, BinaryModesClassifiedCorrectly)
 
 TEST(TestPointwiseValidation, TernaryModesClassifiedCorrectly)
 {
-    // Test known ternary operations
     EXPECT_TRUE(isTernaryPointwiseMode(PointwiseMode::BINARY_SELECT));
 
-    // Test that unary and binary operations are NOT ternary
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::RELU_FWD));
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::ADD));
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::CMP_EQ));
@@ -94,7 +88,6 @@ TEST(TestPointwiseValidation, TernaryModesClassifiedCorrectly)
 
 TEST(TestPointwiseValidation, MutualExclusivityOfCategories)
 {
-    // Iterate through all pointwise modes and verify mutual exclusivity
     for(int i = static_cast<int>(PointwiseMode::UNSET);
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
@@ -105,10 +98,8 @@ TEST(TestPointwiseValidation, MutualExclusivityOfCategories)
         const bool isBinary = isBinaryPointwiseMode(mode);
         const bool isTernary = isTernaryPointwiseMode(mode);
 
-        // Count how many categories this mode belongs to
         const int categoryCount = (isUnary ? 1 : 0) + (isBinary ? 1 : 0) + (isTernary ? 1 : 0);
 
-        // Each mode should belong to exactly one category
         EXPECT_LE(categoryCount, 1)
             << "Mode " << static_cast<int>(mode) << " belongs to multiple categories";
     }
@@ -116,7 +107,6 @@ TEST(TestPointwiseValidation, MutualExclusivityOfCategories)
 
 TEST(TestPointwiseValidation, ImplementedUnaryModesAreSubset)
 {
-    // All implemented unary modes must be classified as unary
     for(int i = static_cast<int>(PointwiseMode::UNSET);
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
@@ -134,7 +124,6 @@ TEST(TestPointwiseValidation, ImplementedUnaryModesAreSubset)
 
 TEST(TestPointwiseValidation, ImplementedBinaryModesAreSubset)
 {
-    // All implemented binary modes must be classified as binary
     for(int i = static_cast<int>(PointwiseMode::UNSET);
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
@@ -152,7 +141,6 @@ TEST(TestPointwiseValidation, ImplementedBinaryModesAreSubset)
 
 TEST(TestPointwiseValidation, ImplementedTernaryModesAreSubset)
 {
-    // All implemented ternary modes must be classified as ternary
     for(int i = static_cast<int>(PointwiseMode::UNSET);
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
@@ -170,7 +158,6 @@ TEST(TestPointwiseValidation, ImplementedTernaryModesAreSubset)
 
 TEST(TestPointwiseValidation, KnownImplementedUnaryOperations)
 {
-    // Define which unary operations are currently implemented
     const std::set<PointwiseMode> expectedImplementedUnary
         = {PointwiseMode::IDENTITY,    PointwiseMode::RELU_FWD,
            PointwiseMode::SIGMOID_FWD, PointwiseMode::TANH_FWD,
@@ -185,12 +172,10 @@ TEST(TestPointwiseValidation, KnownImplementedUnaryOperations)
            PointwiseMode::ELU_FWD,     PointwiseMode::SOFTPLUS_FWD,
            PointwiseMode::LOGICAL_NOT, PointwiseMode::GEN_INDEX};
 
-    // Check all unary modes
     for(size_t i = 0; i < POINTWISE_MODE_COUNT; ++i)
     {
         const auto mode = static_cast<PointwiseMode>(i);
 
-        // Only check modes that are classified as unary
         if(!isUnaryPointwiseMode(mode))
         {
             continue;
@@ -206,7 +191,6 @@ TEST(TestPointwiseValidation, KnownImplementedUnaryOperations)
 
 TEST(TestPointwiseValidation, KnownImplementedBinaryOperations)
 {
-    // Define which binary operations are currently implemented
     const std::set<PointwiseMode> expectedImplementedBinary = {
         PointwiseMode::ADD,        PointwiseMode::SUB,        PointwiseMode::MUL,
         PointwiseMode::CMP_GT,     PointwiseMode::CMP_EQ,     PointwiseMode::CMP_NEQ,
@@ -217,12 +201,10 @@ TEST(TestPointwiseValidation, KnownImplementedBinaryOperations)
         PointwiseMode::SWISH_BWD,  PointwiseMode::ELU_BWD,    PointwiseMode::SOFTPLUS_BWD,
         PointwiseMode::MAX_OP,     PointwiseMode::MIN_OP};
 
-    // Check all binary modes
     for(size_t i = 0; i < POINTWISE_MODE_COUNT; ++i)
     {
         const auto mode = static_cast<PointwiseMode>(i);
 
-        // Only check modes that are classified as binary
         if(!isBinaryPointwiseMode(mode))
         {
             continue;
@@ -249,7 +231,6 @@ TEST(TestPointwiseValidation, KnownImplementedTernaryOperations)
 
 TEST(TestPointwiseValidation, BitsetConsistencyUnary)
 {
-    // Verify bitset-based helpers match individual function results
     for(int i = static_cast<int>(PointwiseMode::UNSET);
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
@@ -259,7 +240,6 @@ TEST(TestPointwiseValidation, BitsetConsistencyUnary)
         const bool isUnaryFromFunction = isUnaryPointwiseMode(mode);
         const bool isImplementedFromFunction = isImplementedUnaryPointwiseMode(mode);
 
-        // If implemented, must be classified as unary
         if(isImplementedFromFunction)
         {
             EXPECT_TRUE(isUnaryFromFunction) << "Mode " << static_cast<int>(mode)
@@ -270,7 +250,6 @@ TEST(TestPointwiseValidation, BitsetConsistencyUnary)
 
 TEST(TestPointwiseValidation, BitsetConsistencyBinary)
 {
-    // Verify bitset-based helpers match individual function results
     for(int i = static_cast<int>(PointwiseMode::UNSET);
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
@@ -280,7 +259,6 @@ TEST(TestPointwiseValidation, BitsetConsistencyBinary)
         const bool isBinaryFromFunction = isBinaryPointwiseMode(mode);
         const bool isImplementedFromFunction = isImplementedBinaryPointwiseMode(mode);
 
-        // If implemented, must be classified as binary
         if(isImplementedFromFunction)
         {
             EXPECT_TRUE(isBinaryFromFunction) << "Mode " << static_cast<int>(mode)
@@ -291,13 +269,11 @@ TEST(TestPointwiseValidation, BitsetConsistencyBinary)
 
 TEST(TestPointwiseValidation, AllModesAccountedFor)
 {
-    // UNSET is a special case - it should NOT be classified
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::UNSET));
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::UNSET));
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::UNSET));
 
-    // All other modes MUST be classified as unary, binary, or ternary
-    for(size_t i = 1; i < POINTWISE_MODE_COUNT; ++i) // Start from 1 to skip UNSET
+    for(size_t i = 1; i < POINTWISE_MODE_COUNT; ++i)
     {
         const auto mode = static_cast<PointwiseMode>(i);
 

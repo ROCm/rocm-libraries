@@ -56,7 +56,7 @@ class TestValidationErrors:
         """A pointwise input tensor with unset dims fails validation."""
         graph = create_float_graph()
 
-        a = hipdnn.Tensor()  # no dims/data type configured
+        a = hipdnn.Tensor()
         a.set_name("a")
         b = hipdnn.Tensor.create([8, 16], hipdnn.DataType.FLOAT)
         b.set_name("b")
@@ -114,7 +114,6 @@ class TestExecutionErrors:
         x_buf = hipdnn.DeviceBuffer(x_data.nbytes)
         x_buf.copy_from_host(x_data.tobytes())
 
-        # Variant pack only provides x; weight and y are missing.
         variant_pack = {x.get_uid(): x_buf.ptr()}
 
         result = graph.execute(handle, variant_pack, 0)
@@ -135,6 +134,6 @@ class TestBufferErrors:
     def test_copy_from_host_size_mismatch_raises(self):
         """copy_from_host() with the wrong byte count raises RuntimeError."""
         buf = hipdnn.DeviceBuffer(16)
-        too_big = np.zeros(8, dtype=np.float32)  # 32 bytes
+        too_big = np.zeros(8, dtype=np.float32)
         with pytest.raises(RuntimeError):
             buf.copy_from_host(too_big.tobytes())

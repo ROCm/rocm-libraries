@@ -1,9 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// This file is part of the test plugin implementation.
-// It contains the API functions for the test engine plugin.
-
 #include <hipdnn_plugin_sdk/EnginePluginApi.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginHelpers.hpp>
@@ -34,8 +31,6 @@ void checkHandleValidity(hipdnnEnginePluginHandle_t handle)
 }
 
 } // namespace
-
-// Exported functions:
 
 extern "C" hipdnnPluginStatus_t
     hipdnnEnginePluginGetAllEngineIds(int64_t* engineIds, uint32_t maxEngines, uint32_t* numEngines)

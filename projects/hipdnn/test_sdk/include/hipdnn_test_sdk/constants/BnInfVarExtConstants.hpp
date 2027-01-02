@@ -9,7 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Batchnorm inference variance ext constants for descriptor unit tests and graph tests.
 // UIDs and tensor shapes match the DescriptorGenerator YAML config.
 
 constexpr int64_t K_BN_INF_VAR_EXT_X_UID = 80;

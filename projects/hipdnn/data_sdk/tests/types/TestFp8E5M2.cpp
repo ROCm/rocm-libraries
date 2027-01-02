@@ -20,13 +20,8 @@
 
 using namespace hipdnn_data_sdk::types;
 
-// ============================================================================
-// fp8_e5m2 Type-Specific Tests
-// ============================================================================
-
 TEST(TestFp8E5M2, RoundTripExactValues)
 {
-    // These values are exactly representable in fp8_e5m2 (OCP E5M2 format)
     const std::vector<float> exactValues = {
         0.0f,
         1.0f,
@@ -55,10 +50,6 @@ TEST(TestFp8E5M2, RoundTripExactValues)
         EXPECT_EQ(static_cast<float>(v), val) << "Round-trip failed for " << val;
     }
 }
-
-// ============================================================================
-// Rounding Tests
-// ============================================================================
 
 namespace
 {
@@ -167,10 +158,6 @@ INSTANTIATE_TEST_SUITE_P(
         // Negative counterpart for saturation
         RoundingTestCase{-61440.0f, -57344.0f}));
 
-// ============================================================================
-// Saturation Tests
-// ============================================================================
-
 TEST(TestFp8E5M2, SaturationPositive)
 {
     const fp8_e5m2 val1(1e10f);
@@ -215,10 +202,6 @@ TEST(TestFp8E5M2, SaturationInfinity)
     EXPECT_EQ(static_cast<float>(negInf), -57344.0f);
 }
 
-// ============================================================================
-// Underflow Tests
-// ============================================================================
-
 TEST(TestFp8E5M2, Underflow)
 {
     const fp8_e5m2 val1(1e-10f);
@@ -250,10 +233,6 @@ TEST(TestFp8E5M2, Underflow)
     EXPECT_EQ(val8.data, static_cast<uint8_t>(0x81));
     EXPECT_EQ(static_cast<float>(val8), -1.52587890625e-5f);
 }
-
-// ============================================================================
-// E5M2-OCP-Specific: Infinity, NaN, Signed Zero, Bit-Pattern Round-Trip
-// ============================================================================
 
 TEST(TestFp8E5M2, RoundTripAllPatterns)
 {
@@ -292,7 +271,6 @@ TEST(TestFp8E5M2, RoundTripAllPatterns)
             continue;
         }
 
-        // All finite, non-NaN patterns must survive the round-trip exactly.
         const fp8_e5m2 reencoded(f);
         EXPECT_EQ(reencoded.data, pattern) << "Round-trip failed for bit pattern 0x" << std::hex
                                            << bits << " (float value " << std::dec << f << ")";
@@ -374,14 +352,12 @@ TEST(TestFp8E5M2, NanTruthTable)
 
 TEST(TestFp8E5M2, MathFunctions)
 {
-    // isfinite: finite for all non-Inf, non-NaN
     EXPECT_TRUE(isfinite(fp8_e5m2(1.0f)));
     EXPECT_TRUE(isfinite(fp8_e5m2(0.0f)));
     EXPECT_TRUE(isfinite(fp8_e5m2(57344.0f)));
     EXPECT_FALSE(isfinite(fp8_e5m2::from_bits(0x7C))); // +Inf
     EXPECT_FALSE(isfinite(fp8_e5m2::from_bits(0x7F))); // NaN
 
-    // isinf: true only for 0x7C and 0xFC
     EXPECT_TRUE(isinf(fp8_e5m2::from_bits(0x7C)));
     EXPECT_TRUE(isinf(fp8_e5m2::from_bits(0xFC)));
     EXPECT_FALSE(isinf(fp8_e5m2(1.0f)));
@@ -393,7 +369,6 @@ TEST(TestFp8E5M2, MathFunctions)
     EXPECT_FALSE(isnan(fp8_e5m2(1.0f)));
     EXPECT_FALSE(isnan(fp8_e5m2::from_bits(0x7C))); // Inf, not NaN
 
-    // signbit
     EXPECT_FALSE(signbit(fp8_e5m2(1.0f)));
     EXPECT_TRUE(signbit(fp8_e5m2(-1.0f)));
     EXPECT_FALSE(signbit(fp8_e5m2(0.0f)));
@@ -402,15 +377,10 @@ TEST(TestFp8E5M2, MathFunctions)
     EXPECT_TRUE(signbit(fp8_e5m2::from_bits(0xFC))); // -Inf
 }
 
-// ============================================================================
-// Specific numeric_limits Value Tests
-// ============================================================================
-
 TEST(TestFp8E5M2, NumericLimitsSpecificValues)
 {
     using L = std::numeric_limits<fp8_e5m2>;
 
-    // max() = 57344.0
     EXPECT_EQ(static_cast<float>(L::max()), 57344.0f);
     EXPECT_EQ(L::max().data, static_cast<uint8_t>(0x7B));
 
@@ -418,7 +388,6 @@ TEST(TestFp8E5M2, NumericLimitsSpecificValues)
     EXPECT_EQ(static_cast<float>(L::min()), 6.103515625e-5f);
     EXPECT_EQ(L::min().data, static_cast<uint8_t>(0x04));
 
-    // lowest() = -57344.0
     EXPECT_EQ(static_cast<float>(L::lowest()), -57344.0f);
     EXPECT_EQ(L::lowest().data, static_cast<uint8_t>(0xFB));
 
@@ -426,7 +395,6 @@ TEST(TestFp8E5M2, NumericLimitsSpecificValues)
     EXPECT_EQ(static_cast<float>(L::epsilon()), 0.25f);
     EXPECT_EQ(L::epsilon().data, static_cast<uint8_t>(0x34));
 
-    // round_error() = 0.5
     EXPECT_EQ(static_cast<float>(L::round_error()), 0.5f);
     EXPECT_EQ(L::round_error().data, static_cast<uint8_t>(0x38));
 
@@ -447,20 +415,14 @@ TEST(TestFp8E5M2, NumericLimitsSpecificValues)
     EXPECT_TRUE(isnan(L::quiet_NaN()));
     EXPECT_TRUE(isnan(L::signaling_NaN()));
 
-    // has_infinity = true
     EXPECT_TRUE(L::has_infinity);
 
     // has_quiet_NaN = true; has_signaling_NaN = false (OCP E5M2 has no SNaN distinction).
     EXPECT_TRUE(L::has_quiet_NaN);
     EXPECT_FALSE(L::has_signaling_NaN);
 
-    // has_denorm = denorm_present (OCP E5M2 supports subnormals).
     EXPECT_EQ(L::has_denorm, std::denorm_present);
 }
-
-// ============================================================================
-// Named Constants Tests (via std::numeric_limits)
-// ============================================================================
 
 TEST(TestFp8E5M2, NamedConstants)
 {
@@ -478,6 +440,5 @@ TEST(TestFp8E5M2, NamedConstants)
     EXPECT_TRUE(L::has_quiet_NaN);
     EXPECT_FALSE(L::has_signaling_NaN);
 
-    // OCP E5M2 supports -0; denorm_min is the smallest positive subnormal.
     EXPECT_EQ(L::has_denorm, std::denorm_present);
 }

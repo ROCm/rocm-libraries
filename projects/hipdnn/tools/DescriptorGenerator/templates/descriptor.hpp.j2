@@ -31,13 +31,11 @@ public:
                       int64_t elementCount,
                       const void* arrayOfElements) override;
 
-    // Direct access to the underlying T struct for OperationGraphBuilder
     const {{ op.fbs_namespace }}::{{ op.fbs_t_type }}& getData() const
     {
         return _data;
     }
 
-    // Access to tensor descriptor references for graph building
 {% for tf in op.tensor_fields %}
     std::shared_ptr<TensorDescriptor> {{ tf.getter_name }}() const
     {
@@ -46,14 +44,12 @@ public:
 {% endfor %}
 {% if op.has_compute_data_type %}
 
-    // Get compute data type for the operation (used when building graph nodes)
     {{ op.fbs_namespace }}::DataType getComputeDataType() const
     {
         return _computeDataType;
     }
 {% endif %}
 
-    // IGraphOperation interface
     std::vector<std::shared_ptr<TensorDescriptor>> getTensorDescriptors() const override;
     std::unique_ptr<{{ op.fbs_namespace }}::NodeT> buildNode() const override;
 
@@ -71,18 +67,15 @@ public:
 private:
     {{ op.fbs_namespace }}::{{ op.fbs_t_type }} _data;
 
-    // Store tensor descriptor references for validation and graph building
 {% for tf in op.tensor_fields %}
     std::shared_ptr<TensorDescriptor> {{ tf.member_name }};
 {% endfor %}
 {% for taf in op.tensor_array_fields %}
 
-    // Tensor array: {{ taf.name }}
     std::vector<std::shared_ptr<TensorDescriptor>> _{{ taf.camel_name }}Descs;
 {% endfor %}
 {% if op.has_compute_data_type %}
 
-    // Compute data type for this operation (stored at node level in graph)
     {{ op.fbs_namespace }}::DataType _computeDataType
         = {{ op.fbs_namespace }}::DataType::UNSET;
 {% endif %}
@@ -90,14 +83,12 @@ private:
     std::string _name;
 {% if op.enum_fields %}
 
-    // Private setAttribute helpers
 {% for ef in op.enum_fields %}
     void {{ ef.setter_helper_name }}(hipdnnBackendAttributeType_t attributeType,
                      int64_t elementCount,
                      const void* arrayOfElements);
 {% endfor %}
 
-    // Private getAttribute helpers
 {% for ef in op.enum_fields %}
     void {{ ef.getter_helper_name }}(hipdnnBackendAttributeType_t attributeType,
                      int64_t requestedElementCount,

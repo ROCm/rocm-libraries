@@ -48,10 +48,6 @@ void LayernormOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<LayernormOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void LayernormOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                 hipdnnBackendAttributeType_t attributeType,
                                                 int64_t elementCount,
@@ -154,10 +150,6 @@ void LayernormOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t att
                               "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void LayernormOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                 hipdnnBackendAttributeType_t attributeType,
@@ -275,10 +267,6 @@ void LayernormOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t att
     }
 }
 
-// ============================================================================
-// Other methods
-// ============================================================================
-
 std::vector<std::shared_ptr<TensorDescriptor>>
     LayernormOperationDescriptor::getTensorDescriptors() const
 {
@@ -316,7 +304,6 @@ std::shared_ptr<LayernormOperationDescriptor> LayernormOperationDescriptor::from
     desc->_computeDataType = nodeT.compute_data_type;
     desc->_name = nodeT.name;
 
-    // Required tensors
     desc->_xDesc = findTensorInMap(
         tensorMap, attrs->x_tensor_uid, "LayernormOperationDescriptor::fromNode: X");
     desc->_scaleDesc = findTensorInMap(
@@ -328,7 +315,6 @@ std::shared_ptr<LayernormOperationDescriptor> LayernormOperationDescriptor::from
     desc->_yDesc = findTensorInMap(
         tensorMap, attrs->y_tensor_uid, "LayernormOperationDescriptor::fromNode: Y");
 
-    // Optional tensors
     if(attrs->mean_tensor_uid.has_value())
     {
         desc->_meanDesc = findTensorInMap(tensorMap,

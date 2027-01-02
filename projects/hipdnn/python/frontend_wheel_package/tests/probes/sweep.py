@@ -69,7 +69,6 @@ report["results"] = [
     for r in results
 ]
 
-# A second sweep pins one knob through fixed_settings instead of sweeping it.
 fixed_graph, fixed_handle, fixed_tensors = build()
 single = hipdnn.KnobSweepAxis()
 single.knob_id = int_knob

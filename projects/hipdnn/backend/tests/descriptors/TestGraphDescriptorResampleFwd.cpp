@@ -35,7 +35,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized ResampleFwdOperationDescriptor from tensor descriptors
 std::shared_ptr<HipdnnBackendDescriptor>
     createFinalizedResampleFwdOp(HipdnnBackendDescriptor* xDesc,
                                  HipdnnBackendDescriptor* yDesc,
@@ -221,7 +220,6 @@ TEST_F(TestGraphDescriptorResampleFwd, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -234,7 +232,6 @@ TEST_F(TestGraphDescriptorResampleFwd, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify tensor attributes
     verifyTensor(findTensorByUid(*graphT, K_RESAMPLE_FWD_TENSOR_X_UID),
                  K_RESAMPLE_FWD_TENSOR_X_UID,
                  toVec(K_RESAMPLE_FWD_TENSOR_X_DIMS),
@@ -251,7 +248,6 @@ TEST_F(TestGraphDescriptorResampleFwd, BuildFromSingleOperation)
                  toVec(K_RESAMPLE_FWD_TENSOR_INDEX_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node attributes
     verifyResampleFwdNode(*graphT->nodes[0],
                           K_RESAMPLE_FWD_TENSOR_X_UID,
                           K_RESAMPLE_FWD_TENSOR_Y_UID,
@@ -263,7 +259,6 @@ TEST_F(TestGraphDescriptorResampleFwd, BuildFromSingleOperation)
                           ResampleMode::MAXPOOL,
                           PaddingMode::ZERO_PAD);
 
-    // Verify default node name is empty
     EXPECT_TRUE(graphT->nodes[0]->name.empty());
 }
 
@@ -279,7 +274,6 @@ TEST_F(TestGraphDescriptorResampleFwd, ResampleFwdAttributesPreserved)
                                                  toVec(K_RESAMPLE_FWD_TENSOR_INDEX_DIMS),
                                                  toVec(K_RESAMPLE_FWD_TENSOR_INDEX_STRIDES));
 
-    // Create op with non-default parameters to test graph roundtrip
     const auto wrapper = createDescriptor<ResampleFwdOperationDescriptor>();
     const auto opDesc = wrapper->asDescriptor<ResampleFwdOperationDescriptor>();
 
@@ -324,7 +318,6 @@ TEST_F(TestGraphDescriptorResampleFwd, ResampleFwdAttributesPreserved)
     auto compType = HIPDNN_DATA_FLOAT;
     opDesc->setAttribute(HIPDNN_ATTR_RESAMPLE_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &compType);
 
-    // Set operation name
     const std::string opName = "test_resamplefwd";
     opDesc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
                          HIPDNN_TYPE_CHAR,
@@ -348,7 +341,6 @@ TEST_F(TestGraphDescriptorResampleFwd, ResampleFwdAttributesPreserved)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify tensors
     verifyTensor(findTensorByUid(*graphT, K_RESAMPLE_FWD_TENSOR_X_UID),
                  K_RESAMPLE_FWD_TENSOR_X_UID,
                  toVec(K_RESAMPLE_FWD_TENSOR_X_DIMS),
@@ -365,7 +357,6 @@ TEST_F(TestGraphDescriptorResampleFwd, ResampleFwdAttributesPreserved)
                  toVec(K_RESAMPLE_FWD_TENSOR_INDEX_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node with non-default attribute values
     verifyResampleFwdNode(*graphT->nodes[0],
                           K_RESAMPLE_FWD_TENSOR_X_UID,
                           K_RESAMPLE_FWD_TENSOR_Y_UID,
@@ -377,7 +368,6 @@ TEST_F(TestGraphDescriptorResampleFwd, ResampleFwdAttributesPreserved)
                           ResampleMode::MAXPOOL,
                           PaddingMode::ZERO_PAD);
 
-    // Verify operation name
     EXPECT_EQ(graphT->nodes[0]->name, "test_resamplefwd");
 }
 
@@ -419,7 +409,6 @@ TEST_F(TestGraphDescriptorResampleFwd, BuildFromOperationWithoutOptionalTensors)
                                              toVec(K_RESAMPLE_FWD_TENSOR_Y_DIMS),
                                              toVec(K_RESAMPLE_FWD_TENSOR_Y_STRIDES));
 
-    // Create op WITHOUT index tensor
     const auto wrapper = createDescriptor<ResampleFwdOperationDescriptor>();
     const auto op = wrapper->asDescriptor<ResampleFwdOperationDescriptor>();
 

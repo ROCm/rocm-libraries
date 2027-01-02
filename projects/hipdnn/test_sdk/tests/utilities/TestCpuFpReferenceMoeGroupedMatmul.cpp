@@ -68,9 +68,6 @@ void expectTensorValues(const Tensor<Type>& tensor, const std::vector<float>& ex
     }
 }
 
-// E=2, K=2, N=2, with W[0] = identity and W[1] = swap, row-major {K*N, N, 1}.
-// Both matrices are symmetric, so this helper says nothing about weight layout -
-// ColumnMajorWeightMatchesRowMajor uses an asymmetric weight for that.
 template <typename Type>
 Tensor<Type> makeIdentitySwapWeight()
 {
@@ -97,8 +94,6 @@ void runNoneModeGroupsTokensByOffset()
 
 } // namespace
 
-/* ============================= Exact-value tests ============================= */
-
 TEST(TestCpuFpReferenceMoeGroupedMatmul, NoneModeGroupsTokensByOffset)
 {
     runNoneModeGroupsTokensByOffset<float>();
@@ -122,8 +117,6 @@ TEST(TestCpuFpReferenceMoeGroupedMatmul, NoneModeZeroFillsRowsBeforeFirstOffset)
     auto offsets = createTensor<int32_t>({2, 1, 1});
     setValues(offsets, {1, 3});
     auto output = createTensor<float>({1, 4, 2});
-    // Row 0 is never routed to, so the zeros asserted below must come from the
-    // kernel's zero-fill, not from whatever the allocator happened to hand back.
     output.fillWithSentinelValue();
 
     CpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
@@ -198,11 +191,6 @@ TEST(TestCpuFpReferenceMoeGroupedMatmul, BatchedOffsetsCycleExperts)
     expectTensorValues(output, {1.0F, 2.0F, 4.0F, 3.0F, 5.0F, 6.0F, 8.0F, 7.0F});
 }
 
-// W = [[1, 2], [3, 4]] for one expert: asymmetric, so the two layouts have
-// genuinely different flat contents ({1,2,3,4} row-major vs {1,3,2,4}
-// column-major) and the expected values below only hold if the kernel honours
-// the stride split. Forcing the row-major branch for both makes the
-// column-major case yield {31, 23} instead of {31, 42}.
 TEST(TestCpuFpReferenceMoeGroupedMatmul, ColumnMajorWeightMatchesRowMajor)
 {
     auto token = createTensor<float>({1, 1, 2});
@@ -225,8 +213,6 @@ TEST(TestCpuFpReferenceMoeGroupedMatmul, ColumnMajorWeightMatchesRowMajor)
     expectTensorValues(rowMajorOutput, {31.0F, 42.0F});
     expectTensorValues(columnMajorOutput, {31.0F, 42.0F});
 }
-
-/* ============================= Rejection tests ============================= */
 
 TEST(TestCpuFpReferenceMoeGroupedMatmul, DecreasingOffsetsThrows)
 {
@@ -572,8 +558,6 @@ TEST(TestCpuFpReferenceMoeGroupedMatmul, NonGatherOutputRowsMustMatchTokenRows)
     }
 }
 
-// SCATTER indexes both routing tensors by token row, so a shorter routing tensor
-// is an out-of-bounds read, not a smaller workload.
 TEST(TestCpuFpReferenceMoeGroupedMatmul, ScatterRoutingShorterThanTokenRowsThrows)
 {
     auto token = createTensor<float>({1, 4, 2});
@@ -596,8 +580,6 @@ TEST(TestCpuFpReferenceMoeGroupedMatmul, ScatterRoutingShorterThanTokenRowsThrow
         "routed row count");
 }
 
-// A group's end offset is consumed by the inner loop before the next iteration
-// would range-check it, so it must be validated up front.
 TEST(TestCpuFpReferenceMoeGroupedMatmul, GatherOffsetPastRoutedRowsThrows)
 {
     auto token = createTensor<float>({1, 4, 2});
@@ -617,8 +599,6 @@ TEST(TestCpuFpReferenceMoeGroupedMatmul, GatherOffsetPastRoutedRowsThrows)
         "FirstTokenOffset[1]");
 }
 
-/* ============================= Randomized cross-check ============================= */
-
 TEST(TestCpuFpReferenceMoeGroupedMatmul, LargeRandomScatterPermutationMatchesNaiveLoop)
 {
     constexpr int64_t EXPERTS = 4;
@@ -629,7 +609,7 @@ TEST(TestCpuFpReferenceMoeGroupedMatmul, LargeRandomScatterPermutationMatchesNai
     constexpr int32_t TOP_K = 2;
     constexpr int64_t GROUP_COUNT = BATCH * EXPERTS;
     constexpr int64_t ROWS_PER_GROUP = TOKEN_ROWS / GROUP_COUNT;
-    constexpr int64_t PERMUTATION_MULTIPLIER = 13; // Coprime with TOKEN_ROWS.
+    constexpr int64_t PERMUTATION_MULTIPLIER = 13;
     constexpr int64_t PERMUTATION_OFFSET = 7;
 
     auto token = createTensor<float>({1, TOKEN_ROWS, HIDDEN_K});

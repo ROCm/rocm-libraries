@@ -98,7 +98,6 @@ TEST_F(IntegrationConvolutionWgradDescriptorLowering, ConvWgradGraphRoundTrip)
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_WGRAD_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_WGRAD_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -107,7 +106,6 @@ TEST_F(IntegrationConvolutionWgradDescriptorLowering, ConvWgradGraphRoundTrip)
     EXPECT_EQ(xT->strides, toVec(K_WGRAD_TENSOR_X_STRIDES));
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify DY tensor
     ASSERT_NE(tensorMap.count(K_WGRAD_TENSOR_DY_UID), 0u);
     auto* dyT = tensorMap[K_WGRAD_TENSOR_DY_UID];
     EXPECT_EQ(dyT->name, "DY");
@@ -116,7 +114,6 @@ TEST_F(IntegrationConvolutionWgradDescriptorLowering, ConvWgradGraphRoundTrip)
     EXPECT_EQ(dyT->strides, toVec(K_WGRAD_TENSOR_DY_STRIDES));
     EXPECT_FALSE(dyT->virtual_);
 
-    // Verify DW tensor
     ASSERT_NE(tensorMap.count(K_WGRAD_TENSOR_DW_UID), 0u);
     auto* dwT = tensorMap[K_WGRAD_TENSOR_DW_UID];
     EXPECT_EQ(dwT->name, "DW");

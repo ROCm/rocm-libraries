@@ -24,10 +24,6 @@ struct TypeTriple
     using ComputeType = Comp;
 };
 
-// =================================================================================================
-// TestCalculateRMSNormFwdTolerance
-// =================================================================================================
-
 struct RMSNormFwdToleranceTestCase
 {
     double xMin;
@@ -281,10 +277,8 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::ValuesIn(
         getRMSNormFwdToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// Test that calculateRMSNormFwdTolerance catches simulated wrong outputs
 TEST(TestCalculateRMSNormFwdTolerance, DetectsFailure)
 {
-    // C=100, x=[-1,1], scale=[-1,1]
     const std::vector<int64_t> dims = {1, 1, 10, 10};
     const std::vector<int64_t> strides = {100, 100, 10, 1};
 
@@ -312,7 +306,6 @@ TEST(TestCalculateRMSNormFwdTolerance, DetectsFailure)
     EXPECT_FALSE(valid);
 }
 
-// Test that calculateRMSNormFwdTolerance throws when gamma >= 0.5
 TEST(TestCalculateRMSNormFwdTolerance, ThrowsOnSingularity)
 {
     // For float, epsilon = 2^-23 ~ 1.19e-7.
@@ -342,7 +335,6 @@ TEST(TestCalculateRMSNormFwdTolerance, ThrowsOnSingularity)
         std::overflow_error);
 }
 
-// Test that calculateRMSNormFwdTolerance throws when tolerance exceeds OutputType max
 TEST(TestCalculateRMSNormFwdTolerance, ThrowsOnOutputOverflow)
 {
     // OutputType = half (max approx 65504)
@@ -359,7 +351,6 @@ TEST(TestCalculateRMSNormFwdTolerance, ThrowsOnOutputOverflow)
                  std::overflow_error);
 }
 
-// Test zero input (x=0) produces a valid small tolerance
 TEST(TestCalculateRMSNormFwdTolerance, ZeroInput)
 {
     // When x=0, maxAbsX=0, sumAbsProductBound=0, accTol=0

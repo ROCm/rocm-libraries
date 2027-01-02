@@ -232,11 +232,6 @@ def test_an_unpaired_column_is_not_checked():
     assert len(build_dataset(rows())) == 2
 
 
-# ---------------------------------------------------------------------------------------
-# Configuration expansion and duplicate resolution
-# ---------------------------------------------------------------------------------------
-
-
 def test_expansion_makes_two_configurations_of_one_kernel_distinguishable():
     """Unexpanded, a model sees one feature row for every configuration of a kernel."""
     frame = rows(**{"kernel.descriptor": ["t,64,4", "t,128,4"]})

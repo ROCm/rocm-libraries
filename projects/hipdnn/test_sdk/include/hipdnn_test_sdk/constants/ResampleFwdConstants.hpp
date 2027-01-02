@@ -9,9 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard 2D resample forward constants for testing.
-// Represents: X(1,3,32,32) -> Y(1,3,16,16) with 3x3 window, stride 2, padding 1.
-
 constexpr int64_t K_RESAMPLE_FWD_TENSOR_X_UID = 40;
 constexpr std::array<int64_t, 4> K_RESAMPLE_FWD_TENSOR_X_DIMS = {1, 3, 32, 32};
 constexpr std::array<int64_t, 4> K_RESAMPLE_FWD_TENSOR_X_STRIDES = {3072, 1024, 32, 1};

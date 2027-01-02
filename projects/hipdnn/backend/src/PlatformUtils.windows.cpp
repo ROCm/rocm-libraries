@@ -85,7 +85,6 @@ std::string getSystemInfo()
         }
     }
 
-    // Get computer name
     std::array<char, MAX_COMPUTERNAME_LENGTH + 1> computerName;
     auto size = static_cast<DWORD>(computerName.size());
     if(GetComputerNameA(computerName.data(), &size) == FALSE)
@@ -93,7 +92,6 @@ std::string getSystemInfo()
         strcpy_s(computerName.data(), computerName.size(), "Unknown");
     }
 
-    // Get system architecture
     SYSTEM_INFO sysInfo;
     GetNativeSystemInfo(&sysInfo);
 

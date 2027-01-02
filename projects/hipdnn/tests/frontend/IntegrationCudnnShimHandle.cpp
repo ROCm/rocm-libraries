@@ -33,9 +33,7 @@ namespace
 {
 using hipdnn_tests::IntegrationTestFixture;
 
-// ---------------------------------------------------------------------------
 // Device-independent entry points (no SKIP_IF_NO_DEVICES needed).
-// ---------------------------------------------------------------------------
 
 TEST(IntegrationCudnnShimVersion, ReportsClaimedRuntimeAndFrontendVersions)
 {
@@ -46,16 +44,13 @@ TEST(IntegrationCudnnShimVersion, ReportsClaimedRuntimeAndFrontendVersions)
 
 TEST(IntegrationCudnnShimError, GetErrorStringForwardsToRealBackend)
 {
-    // Forwards to the live backend's status->string lookup; no device required.
     const char* message = cudnnGetErrorString(CUDNN_STATUS_SUCCESS);
     ASSERT_NE(message, nullptr);
     EXPECT_FALSE(std::string(message).empty());
 }
 
-// ---------------------------------------------------------------------------
 // Device-dependent handle/stream lifecycle. IntegrationTestFixture::SetUp()
 // runs SKIP_IF_NO_DEVICES() + hipInit(), so these skip without a GPU.
-// ---------------------------------------------------------------------------
 
 class IntegrationCudnnShimHandle : public IntegrationTestFixture
 {

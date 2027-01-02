@@ -13,7 +13,6 @@ using namespace hipdnn_data_sdk::utilities;
 
 TEST(TestLoggingUtils, IsValidLogLevelWithValidLevels)
 {
-    // Test all valid log levels
     EXPECT_TRUE(isValidLogLevel("off"));
     EXPECT_TRUE(isValidLogLevel("info"));
     EXPECT_TRUE(isValidLogLevel("warn"));
@@ -23,7 +22,6 @@ TEST(TestLoggingUtils, IsValidLogLevelWithValidLevels)
 
 TEST(TestLoggingUtils, IsValidLogLevelWithInvalidLevels)
 {
-    // Test invalid log levels
     EXPECT_FALSE(isValidLogLevel(""));
     EXPECT_FALSE(isValidLogLevel("debug"));
     EXPECT_FALSE(isValidLogLevel("trace"));
@@ -34,7 +32,6 @@ TEST(TestLoggingUtils, IsValidLogLevelWithInvalidLevels)
 
 TEST(TestLoggingUtils, IsValidLogLevelCaseInsensitive)
 {
-    // Log levels should be case-insensitive
     EXPECT_TRUE(isValidLogLevel("INFO"));
     EXPECT_TRUE(isValidLogLevel("Off"));
     EXPECT_TRUE(isValidLogLevel("ERROR"));
@@ -44,7 +41,6 @@ TEST(TestLoggingUtils, IsValidLogLevelCaseInsensitive)
 
 TEST(TestLoggingUtils, IsValidLogLevelTrimsWhitespace)
 {
-    // Log levels should trim leading/trailing whitespace
     EXPECT_TRUE(isValidLogLevel(" info"));
     EXPECT_TRUE(isValidLogLevel("info "));
     EXPECT_TRUE(isValidLogLevel("  warn  "));
@@ -75,10 +71,6 @@ TEST(TestLoggingUtils, IsLoggingEnabledWithInvalidOrUnsetLevels)
     hipdnn_data_sdk::utilities::unsetEnv("HIPDNN_LOG_LEVEL");
     EXPECT_FALSE(isLoggingEnabled());
 }
-
-// ============================================================================
-// Tests for stringToSeverity() - returns std::optional<hipdnnSeverity_t>
-// ============================================================================
 
 TEST(TestStringToSeverity, ValidOffReturnsOptionalWithOff)
 {
@@ -131,7 +123,6 @@ TEST(TestStringToSeverity, EmptyStringReturnsNullopt)
 
 TEST(TestStringToSeverity, CaseInsensitiveMatching)
 {
-    // Uppercase
     ASSERT_TRUE(hipdnn_data_sdk::logging::detail::stringToSeverity("OFF").has_value());
     EXPECT_EQ(hipdnn_data_sdk::logging::detail::stringToSeverity("OFF").value(), HIPDNN_SEV_OFF);
 
@@ -149,7 +140,6 @@ TEST(TestStringToSeverity, CaseInsensitiveMatching)
     EXPECT_EQ(hipdnn_data_sdk::logging::detail::stringToSeverity("FATAL").value(),
               HIPDNN_SEV_FATAL);
 
-    // Mixed case
     ASSERT_TRUE(hipdnn_data_sdk::logging::detail::stringToSeverity("Info").has_value());
     EXPECT_EQ(hipdnn_data_sdk::logging::detail::stringToSeverity("Info").value(), HIPDNN_SEV_INFO);
 
@@ -159,33 +149,24 @@ TEST(TestStringToSeverity, CaseInsensitiveMatching)
 
 TEST(TestStringToSeverity, TrimsWhitespace)
 {
-    // Leading whitespace
     ASSERT_TRUE(hipdnn_data_sdk::logging::detail::stringToSeverity("  info").has_value());
     EXPECT_EQ(hipdnn_data_sdk::logging::detail::stringToSeverity("  info").value(),
               HIPDNN_SEV_INFO);
 
-    // Trailing whitespace
     ASSERT_TRUE(hipdnn_data_sdk::logging::detail::stringToSeverity("warn  ").has_value());
     EXPECT_EQ(hipdnn_data_sdk::logging::detail::stringToSeverity("warn  ").value(),
               HIPDNN_SEV_WARN);
 
-    // Both ends
     ASSERT_TRUE(hipdnn_data_sdk::logging::detail::stringToSeverity("  error  ").has_value());
     EXPECT_EQ(hipdnn_data_sdk::logging::detail::stringToSeverity("  error  ").value(),
               HIPDNN_SEV_ERROR);
 
-    // Tabs and newlines
     ASSERT_TRUE(hipdnn_data_sdk::logging::detail::stringToSeverity("\tfatal\n").has_value());
     EXPECT_EQ(hipdnn_data_sdk::logging::detail::stringToSeverity("\tfatal\n").value(),
               HIPDNN_SEV_FATAL);
 
-    // Whitespace-only still invalid
     EXPECT_FALSE(hipdnn_data_sdk::logging::detail::stringToSeverity("   ").has_value());
 }
-
-// ============================================================================
-// Tests for stringToSeverityOrOff() - returns hipdnnSeverity_t (OFF on invalid)
-// ============================================================================
 
 TEST(TestStringToSeverityOrOff, ValidInputsReturnCorrectEnum)
 {

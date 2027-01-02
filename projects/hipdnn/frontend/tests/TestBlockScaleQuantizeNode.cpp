@@ -75,7 +75,6 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeMissingScale)
 
 TEST(TestBlockScaleQuantizeNode, PreValidateNodeBlockSizeNotSet)
 {
-    // block_size is required for quantize
     BlockScaleQuantizeAttributes attrs;
 
     attrs.set_x(std::make_shared<TensorAttributes>());
@@ -136,7 +135,7 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeYShapeMismatch)
     attrs.set_x(xTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
-    yTensor->set_dim({2, 64, 16, 16}); // Mismatched dims
+    yTensor->set_dim({2, 64, 16, 16});
     attrs.set_y(yTensor);
 
     attrs.set_scale(std::make_shared<TensorAttributes>());
@@ -158,7 +157,7 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeYRankMismatch)
     attrs.set_x(xTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
-    yTensor->set_dim({2, 64, 32}); // Different rank
+    yTensor->set_dim({2, 64, 32});
     attrs.set_y(yTensor);
 
     attrs.set_scale(std::make_shared<TensorAttributes>());
@@ -173,14 +172,13 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeYRankMismatch)
 
 TEST(TestBlockScaleQuantizeNode, PreValidateNodeYDimsNotSetPassesValidation)
 {
-    // When Y dims are not set, shape match is skipped (will be inferred later)
     BlockScaleQuantizeAttributes attrs;
 
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({2, 64, 32, 32});
     attrs.set_x(xTensor);
 
-    attrs.set_y(std::make_shared<TensorAttributes>()); // No dims set
+    attrs.set_y(std::make_shared<TensorAttributes>());
     attrs.set_scale(std::make_shared<TensorAttributes>());
     attrs.set_block_size(32);
 
@@ -193,10 +191,9 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeYDimsNotSetPassesValidation)
 
 TEST(TestBlockScaleQuantizeNode, PreValidateNodeXDimsNotSetSkipsDimChecks)
 {
-    // When X dims are not set, dimension-dependent checks are skipped
     BlockScaleQuantizeAttributes attrs;
 
-    attrs.set_x(std::make_shared<TensorAttributes>()); // No dims
+    attrs.set_x(std::make_shared<TensorAttributes>());
     attrs.set_y(std::make_shared<TensorAttributes>());
     attrs.set_scale(std::make_shared<TensorAttributes>());
     attrs.set_block_size(32);
@@ -239,7 +236,7 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeAxisExceedsRank)
     attrs.set_y(std::make_shared<TensorAttributes>());
     attrs.set_scale(std::make_shared<TensorAttributes>());
     attrs.set_block_size(32);
-    attrs.set_axis(4); // rank is 4, so axis=4 is out of bounds
+    attrs.set_axis(4);
 
     const GraphAttributes graphAttributes;
     const BlockScaleQuantizeNode node(std::move(attrs), graphAttributes);
@@ -270,14 +267,13 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeAxisValid)
 
 TEST(TestBlockScaleQuantizeNode, PreValidateNodeAxisWithoutXDimsSkipsCheck)
 {
-    // When X dims are not set, axis validation is deferred
     BlockScaleQuantizeAttributes attrs;
 
-    attrs.set_x(std::make_shared<TensorAttributes>()); // No dims
+    attrs.set_x(std::make_shared<TensorAttributes>());
     attrs.set_y(std::make_shared<TensorAttributes>());
     attrs.set_scale(std::make_shared<TensorAttributes>());
     attrs.set_block_size(32);
-    attrs.set_axis(100); // Would be invalid if dims were set
+    attrs.set_axis(100);
 
     const GraphAttributes graphAttributes;
     const BlockScaleQuantizeNode node(std::move(attrs), graphAttributes);
@@ -288,7 +284,6 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeAxisWithoutXDimsSkipsCheck)
 
 TEST(TestBlockScaleQuantizeNode, PreValidateNodeDimNotDivisibleByBlockSize)
 {
-    // axis dim must be divisible by block_size
     BlockScaleQuantizeAttributes attrs;
 
     const auto xTensor = std::make_shared<TensorAttributes>();
@@ -297,7 +292,7 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeDimNotDivisibleByBlockSize)
 
     attrs.set_y(std::make_shared<TensorAttributes>());
     attrs.set_scale(std::make_shared<TensorAttributes>());
-    attrs.set_block_size(30); // 64 is not divisible by 30
+    attrs.set_block_size(30);
     attrs.set_axis(1);
 
     const GraphAttributes graphAttributes;
@@ -309,7 +304,6 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeDimNotDivisibleByBlockSize)
 
 TEST(TestBlockScaleQuantizeNode, PreValidateNodeDefaultAxisDivisibility)
 {
-    // When axis is not set, default is last dim. Last dim 32 is divisible by 8.
     BlockScaleQuantizeAttributes attrs;
 
     const auto xTensor = std::make_shared<TensorAttributes>();
@@ -318,7 +312,7 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeDefaultAxisDivisibility)
 
     attrs.set_y(std::make_shared<TensorAttributes>());
     attrs.set_scale(std::make_shared<TensorAttributes>());
-    attrs.set_block_size(8); // 32 % 8 == 0
+    attrs.set_block_size(8);
 
     const GraphAttributes graphAttributes;
     const BlockScaleQuantizeNode node(std::move(attrs), graphAttributes);
@@ -329,7 +323,6 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeDefaultAxisDivisibility)
 
 TEST(TestBlockScaleQuantizeNode, PreValidateNodeDefaultAxisNotDivisible)
 {
-    // When axis is not set, default is last dim. Last dim 32 is not divisible by 7.
     BlockScaleQuantizeAttributes attrs;
 
     const auto xTensor = std::make_shared<TensorAttributes>();
@@ -338,7 +331,7 @@ TEST(TestBlockScaleQuantizeNode, PreValidateNodeDefaultAxisNotDivisible)
 
     attrs.set_y(std::make_shared<TensorAttributes>());
     attrs.set_scale(std::make_shared<TensorAttributes>());
-    attrs.set_block_size(7); // 32 % 7 != 0
+    attrs.set_block_size(7);
 
     const GraphAttributes graphAttributes;
     const BlockScaleQuantizeNode node(std::move(attrs), graphAttributes);
@@ -518,7 +511,6 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesTransposedDefaultAxis)
 {
     BlockScaleQuantizeAttributes attrs;
     attrs.set_block_size(32);
-    // No axis set
     attrs.set_transpose(true);
 
     const auto xTensor = std::make_shared<TensorAttributes>();
@@ -543,9 +535,7 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesTransposedDefaultAxis)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, ErrorCode::OK);
 
-    // Without axis, transpose produces same stride ordering as X
     EXPECT_EQ(yTensor->get_stride(), (std::vector<int64_t>{65536, 1024, 32, 1}));
-    // Scale dims: last dim divided by block_size
     EXPECT_EQ(scaleTensor->get_dim(), (std::vector<int64_t>{2, 64, 32, 1}));
     EXPECT_EQ(scaleTensor->get_stride(), (std::vector<int64_t>{2048, 32, 1, 1}));
 }
@@ -562,7 +552,7 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesTransposedNhwcInput)
         .set_name("X")
         .set_data_type(DataType::FLOAT)
         .set_dim({2, 64, 32, 32})
-        .set_stride({65536, 1, 2048, 64}); // NHWC layout
+        .set_stride({65536, 1, 2048, 64});
     attrs.set_x(xTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
@@ -597,10 +587,7 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesTransposePreservesExistingStride
     attrs.set_x(xTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
-    yTensor->set_uid(2)
-        .set_name("Y")
-        .set_dim({2, 64, 32, 32})
-        .set_stride({65536, 1024, 32, 1}); // User-set strides
+    yTensor->set_uid(2).set_name("Y").set_dim({2, 64, 32, 32}).set_stride({65536, 1024, 32, 1});
     attrs.set_y(yTensor);
 
     attrs.set_scale(std::make_shared<TensorAttributes>());
@@ -611,7 +598,6 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesTransposePreservesExistingStride
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, ErrorCode::OK);
 
-    // Existing strides should not be overwritten
     EXPECT_EQ(yTensor->get_stride(), (std::vector<int64_t>{65536, 1024, 32, 1}));
 }
 
@@ -620,7 +606,6 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesNonTransposeScaleStrides)
     BlockScaleQuantizeAttributes attrs;
     attrs.set_block_size(32);
     attrs.set_axis(1);
-    // transpose is false by default
 
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_uid(1)
@@ -644,7 +629,6 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesNonTransposeScaleStrides)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, ErrorCode::OK);
 
-    // Non-transpose: Y gets X strides, scale gets stride order from extractStrideOrder
     EXPECT_EQ(yTensor->get_stride(), (std::vector<int64_t>{65536, 1024, 32, 1}));
     EXPECT_EQ(scaleTensor->get_dim(), (std::vector<int64_t>{2, 2, 32, 32}));
     EXPECT_EQ(scaleTensor->get_stride(), (std::vector<int64_t>{2048, 1024, 32, 1}));
@@ -652,15 +636,11 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesNonTransposeScaleStrides)
 
 TEST(TestBlockScaleQuantizeNode, InferPropertiesYStridesFallbackNoXStrides)
 {
-    // When X has dims but no strides, Y strides fall back to generateStrides(y->get_dim())
     BlockScaleQuantizeAttributes attrs;
     attrs.set_block_size(32);
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_uid(1)
-        .set_name("X")
-        .set_data_type(DataType::FLOAT)
-        .set_dim({2, 64, 32, 32}); // No strides set
+    xTensor->set_uid(1).set_name("X").set_data_type(DataType::FLOAT).set_dim({2, 64, 32, 32});
     attrs.set_x(xTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
@@ -676,22 +656,17 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesYStridesFallbackNoXStrides)
     EXPECT_EQ(error.code, ErrorCode::OK);
 
     EXPECT_EQ(yTensor->get_dim(), (std::vector<int64_t>{2, 64, 32, 32}));
-    // Default generateStrides produces row-major strides
     EXPECT_EQ(yTensor->get_stride(), (std::vector<int64_t>{65536, 1024, 32, 1}));
 }
 
 TEST(TestBlockScaleQuantizeNode, InferPropertiesScaleStridesFallbackNoXStrides)
 {
-    // When X has dims but no strides, scale strides fall back to generateStrides(scale->get_dim())
     BlockScaleQuantizeAttributes attrs;
     attrs.set_block_size(32);
     attrs.set_axis(1);
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_uid(1)
-        .set_name("X")
-        .set_data_type(DataType::FLOAT)
-        .set_dim({2, 64, 32, 32}); // No strides set
+    xTensor->set_uid(1).set_name("X").set_data_type(DataType::FLOAT).set_dim({2, 64, 32, 32});
     attrs.set_x(xTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
@@ -708,9 +683,7 @@ TEST(TestBlockScaleQuantizeNode, InferPropertiesScaleStridesFallbackNoXStrides)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, ErrorCode::OK);
 
-    // Scale dims inferred: axis=1 → dim[1]/32 = 64/32 = 2
     EXPECT_EQ(scaleTensor->get_dim(), (std::vector<int64_t>{2, 2, 32, 32}));
-    // Default generateStrides produces row-major strides
     EXPECT_EQ(scaleTensor->get_stride(), (std::vector<int64_t>{2048, 1024, 32, 1}));
 }
 

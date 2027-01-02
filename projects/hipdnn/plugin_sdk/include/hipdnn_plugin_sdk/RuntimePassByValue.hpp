@@ -45,13 +45,13 @@ namespace hipdnn_plugin_sdk
 /// `double` is first so a default-constructed ScalarValue holds 0.0. Narrower than the
 /// frontend/flatbuffer TensorValue union (no UINT8/INT8/FP8/FP6/FP4); makeScalarOperand()
 /// throws HIPDNN_PLUGIN_STATUS_BAD_PARAM at plan-build time for any dtype outside this set.
-using ScalarValue = std::variant<double, // DataType::DOUBLE
-                                 float, // DataType::FLOAT
-                                 hipdnn_data_sdk::types::half, // DataType::HALF
-                                 hipdnn_data_sdk::types::bfloat16, // DataType::BFLOAT16
-                                 int32_t, // DataType::INT32
-                                 int64_t, // DataType::INT64
-                                 bool>; // DataType::BOOLEAN
+using ScalarValue = std::variant<double,
+                                 float,
+                                 hipdnn_data_sdk::types::half,
+                                 hipdnn_data_sdk::types::bfloat16,
+                                 int32_t,
+                                 int64_t,
+                                 bool>;
 
 /// Collapses a ScalarValue to double for floating-point consumers (epsilon/momentum).
 /// Widening is explicit here rather than hidden in the SDK. Integer arms are checked

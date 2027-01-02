@@ -19,7 +19,6 @@ TEST(TestGraphMoeGroupedMatmulBwd, BuildGraph)
         .set_io_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    // Create input tensors
     const auto dOutput = std::make_shared<TensorAttributes>();
     dOutput->set_dim({1, 8, 32}).set_stride({256, 32, 1}).set_data_type(DataType::FLOAT);
 
@@ -29,19 +28,15 @@ TEST(TestGraphMoeGroupedMatmulBwd, BuildGraph)
     const auto firstTokenOffset = std::make_shared<TensorAttributes>();
     firstTokenOffset->set_dim({2, 1, 1}).set_stride({1, 1, 1}).set_data_type(DataType::INT32);
 
-    // Create attributes
     MoeGroupedMatmulBwdAttributes attributes;
     attributes.set_name("MoeGroupedMatmulBwdNode");
 
-    // Call graph method
     const auto dweight = graph.moe_grouped_matmul_bwd(dOutput, token, firstTokenOffset, attributes);
 
-    // Verify returned tensor is non-null
     ASSERT_NE(dweight, nullptr);
     EXPECT_EQ(dweight->get_name(), "MoeGroupedMatmulBwdNode::DWEIGHT");
     EXPECT_TRUE(dweight->get_is_virtual());
 
-    // Verify graph validates successfully
     const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 
@@ -110,7 +105,6 @@ TEST_P(TestGraphMoeGroupedMatmulBwdNullInput, ReportsMissingInput)
     MoeGroupedMatmulBwdAttributes attributes;
     attributes.set_name("MoeGroupedMatmulBwdNullInput");
 
-    // Must not crash even though one input is null.
     const auto dweight = graph.moe_grouped_matmul_bwd(dOutput, token, firstTokenOffset, attributes);
     ASSERT_NE(dweight, nullptr);
 

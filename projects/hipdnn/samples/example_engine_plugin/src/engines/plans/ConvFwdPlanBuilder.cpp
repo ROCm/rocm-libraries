@@ -29,19 +29,16 @@ bool ConvFwdPlanBuilder::isApplicable(
     using ConvMode = hipdnn_flatbuffers_sdk::data_objects::ConvMode;
     using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
 
-    // Must contain only convolution forward attributes
     if(!opGraph.hasOnlySupportedAttributes({NodeAttributes::ConvolutionFwdAttributes}))
     {
         return false;
     }
 
-    // Must be a single-node graph
     if(opGraph.nodeCount() != 1)
     {
         return false;
     }
 
-    // The single node must be a ConvolutionFwd with CROSS_CORRELATION mode
     const auto& node = opGraph.getNode(0);
     const auto* attrs = node.attributes_as_ConvolutionFwdAttributes();
     if(attrs == nullptr)
@@ -54,7 +51,6 @@ bool ConvFwdPlanBuilder::isApplicable(
         return false;
     }
 
-    // Only unit dilation is supported
     if(attrs->dilation() != nullptr)
     {
         for(flatbuffers::uoffset_t i = 0; i < attrs->dilation()->size(); ++i)
@@ -67,7 +63,6 @@ bool ConvFwdPlanBuilder::isApplicable(
         }
     }
 
-    // Only FLOAT data type is supported
     const auto& nodeWrapper = opGraph.getNodeWrapper(0);
     return nodeWrapper.computeDataType() == DataType::FLOAT;
 }
@@ -77,7 +72,6 @@ size_t ConvFwdPlanBuilder::getMaxWorkspaceSize(
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& /*opGraph*/,
     const ExampleProviderSettings& /*executionSettings*/) const
 {
-    // The convolution kernel in this engine does not require a workspace.
     return 0;
 }
 
@@ -87,7 +81,6 @@ void ConvFwdPlanBuilder::initializeExecutionSettings(
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IEngineConfig& engineConfig,
     ExampleProviderSettings& executionSettings) const
 {
-    // Read block size knob from engine config if present
     if(engineConfig.hasKnobSetting("BLOCK_SIZE"))
     {
         const auto& knobSetting = engineConfig.getKnobSettingByName("BLOCK_SIZE");
@@ -116,14 +109,11 @@ void ConvFwdPlanBuilder::buildPlan(
     const auto weightUid = attrs->w_tensor_uid();
     const auto outputUid = attrs->y_tensor_uid();
 
-    // Get block size from execution settings
     const auto& settings = executionContext.executionSettings();
     const int64_t blockSize = settings.blockSize;
 
-    // Extract tensor dimensions from the graph tensor map
     const auto& tensorMap = opGraph.getTensorMap();
 
-    // Input tensor (N, C, H, W)
     const auto inputIt = tensorMap.find(inputUid);
     if(inputIt == tensorMap.end())
     {
@@ -137,7 +127,6 @@ void ConvFwdPlanBuilder::buildPlan(
                                                        "Input tensor must have >= 4 dimensions");
     }
 
-    // Weight tensor (K, C, R, S)
     const auto weightIt = tensorMap.find(weightUid);
     if(weightIt == tensorMap.end())
     {
@@ -151,7 +140,6 @@ void ConvFwdPlanBuilder::buildPlan(
                                                        "Weight tensor must have >= 4 dimensions");
     }
 
-    // Output tensor (N, K, outH, outW)
     const auto outputIt = tensorMap.find(outputUid);
     if(outputIt == tensorMap.end())
     {
@@ -165,7 +153,6 @@ void ConvFwdPlanBuilder::buildPlan(
                                                        "Output tensor must have >= 4 dimensions");
     }
 
-    // NCHW layout: dims[0]=N, dims[1]=C, dims[2]=H, dims[3]=W
     const auto n = inputDims->Get(0);
     const auto c = inputDims->Get(1);
     const auto h = inputDims->Get(2);
@@ -174,7 +161,6 @@ void ConvFwdPlanBuilder::buildPlan(
     const auto r = weightDims->Get(2);
     const auto s = weightDims->Get(3);
 
-    // Padding and stride from convolution attributes
     int64_t padH = 0;
     int64_t padW = 0;
     int64_t strideH = 1;
@@ -228,12 +214,10 @@ std::vector<hipdnn_flatbuffers_sdk::data_objects::KnobT> ConvFwdPlanBuilder::get
     knob.knob_id = "BLOCK_SIZE";
     knob.description = "Thread block size for convolution kernel";
 
-    // Default value: 256
     hipdnn_flatbuffers_sdk::data_objects::IntValueT defaultValue;
     defaultValue.value = DEFAULT_BLOCK_SIZE;
     knob.default_value.Set(defaultValue);
 
-    // Constraint: valid values are 64, 128, 256
     hipdnn_flatbuffers_sdk::data_objects::IntConstraintT constraint;
     constraint.min_value = 64;
     constraint.max_value = 256;

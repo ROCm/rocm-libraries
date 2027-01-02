@@ -9,7 +9,6 @@
 
 namespace hipdnn_backend::plugin_constants
 {
-// Test plugin directory constants relative to backend library location
 inline const std::string& getTestPluginDefaultDir()
 {
 
@@ -22,7 +21,6 @@ inline const std::string& getTestPluginDefaultDir()
     return s_defaultDir;
 }
 
-// Helper to get full path to a heuristic test plugin in the custom directory
 inline std::filesystem::path getHeuristicPluginPath(const char* pluginName)
 {
     const auto moduleDir

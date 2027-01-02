@@ -136,10 +136,6 @@ void {{ op.class_name }}::finalize()
     HipdnnBackendDescriptorImpl<{{ op.class_name }}>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void {{ op.class_name }}::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                      hipdnnBackendAttributeType_t attributeType,
                                                      int64_t elementCount,
@@ -281,10 +277,6 @@ void {{ op.class_name }}::setTensorArrayDesc(hipdnnBackendAttributeName_t attrib
     }
 }
 {% endif %}
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void {{ op.class_name }}::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                      hipdnnBackendAttributeType_t attributeType,
@@ -454,10 +446,6 @@ void {{ op.class_name }}::getTensorArrayDesc(hipdnnBackendAttributeName_t attrib
     }
 }
 {%- endif %}
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     {{ op.class_name }}::getTensorDescriptors() const

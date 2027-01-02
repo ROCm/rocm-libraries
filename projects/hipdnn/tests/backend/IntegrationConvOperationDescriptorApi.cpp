@@ -60,7 +60,6 @@ TEST_F(IntegrationConvOperationDescriptorApi, CreateAndFinalizeConvOperation)
               HIPDNN_STATUS_SUCCESS);
     _descriptors.push_back(opDesc);
 
-    // Set tensor references
     EXPECT_EQ(hipdnnBackendSetAttribute(opDesc,
                                         HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                                         HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -80,7 +79,6 @@ TEST_F(IntegrationConvOperationDescriptorApi, CreateAndFinalizeConvOperation)
                                         static_cast<const void*>(&yDesc)),
               HIPDNN_STATUS_SUCCESS);
 
-    // Set convolution parameters
     auto padding = toVec(K_FPROP_CONV_PADDING);
     auto stride = toVec(K_FPROP_CONV_STRIDE);
     auto dilation = toVec(K_FPROP_CONV_DILATION);
@@ -140,7 +138,6 @@ TEST_F(IntegrationConvOperationDescriptorApi, GetAfterSetVerifiesAllAttributes)
               HIPDNN_STATUS_SUCCESS);
     _descriptors.push_back(opDesc);
 
-    // Set tensor references
     EXPECT_EQ(hipdnnBackendSetAttribute(opDesc,
                                         HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                                         HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -160,7 +157,6 @@ TEST_F(IntegrationConvOperationDescriptorApi, GetAfterSetVerifiesAllAttributes)
                                         static_cast<const void*>(&yDesc)),
               HIPDNN_STATUS_SUCCESS);
 
-    // Set convolution parameters
     auto padding = toVec(K_FPROP_CONV_PADDING);
     auto stride = toVec(K_FPROP_CONV_STRIDE);
     auto dilation = toVec(K_FPROP_CONV_DILATION);
@@ -204,7 +200,6 @@ TEST_F(IntegrationConvOperationDescriptorApi, GetAfterSetVerifiesAllAttributes)
 
     ASSERT_EQ(hipdnnBackendFinalize(opDesc), HIPDNN_STATUS_SUCCESS);
 
-    // Verify tensor descriptor references via getAttribute
     int64_t elementCount = 0;
     hipdnnBackendDescriptor_t retrievedDesc = nullptr;
 
@@ -245,7 +240,6 @@ TEST_F(IntegrationConvOperationDescriptorApi, GetAfterSetVerifiesAllAttributes)
     EXPECT_NE(retrievedDesc, nullptr);
     _descriptors.push_back(retrievedDesc);
 
-    // Verify convolution parameter arrays
     std::vector<int64_t> retrievedPadding(2, 0);
     elementCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(opDesc,
@@ -294,7 +288,6 @@ TEST_F(IntegrationConvOperationDescriptorApi, GetAfterSetVerifiesAllAttributes)
     EXPECT_EQ(elementCount, 2);
     EXPECT_EQ(retrievedDilation, dilation);
 
-    // Verify conv mode
     hipdnnConvolutionMode_t retrievedConvMode = {};
     elementCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(opDesc,
@@ -307,7 +300,6 @@ TEST_F(IntegrationConvOperationDescriptorApi, GetAfterSetVerifiesAllAttributes)
     EXPECT_EQ(elementCount, 1);
     EXPECT_EQ(retrievedConvMode, HIPDNN_CROSS_CORRELATION);
 
-    // Verify compute type
     hipdnnDataType_t retrievedCompType = {};
     elementCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(opDesc,

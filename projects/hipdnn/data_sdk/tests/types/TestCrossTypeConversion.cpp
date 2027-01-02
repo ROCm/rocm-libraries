@@ -22,10 +22,6 @@ protected:
     }
 };
 
-// ============================================================================
-// bfloat16 -> other types
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, Bfloat16ToHalf)
 {
     const bfloat16 a(2.5f);
@@ -102,10 +98,6 @@ TEST_F(TestCrossTypeConversion, Bfloat16ToDouble)
     const auto b = static_cast<double>(a);
     EXPECT_TRUE(nearEqual(static_cast<float>(b), 2.71828f, 0.02f));
 }
-
-// ============================================================================
-// half -> other types
-// ============================================================================
 
 TEST_F(TestCrossTypeConversion, HalfToBfloat16)
 {
@@ -184,10 +176,6 @@ TEST_F(TestCrossTypeConversion, HalfToDouble)
     EXPECT_TRUE(nearEqual(static_cast<float>(b), 2.71828f, 0.002f));
 }
 
-// ============================================================================
-// fp4_e2m1 -> other types
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, Fp4E2M1ToBfloat16)
 {
     const fp4_e2m1 a(3.0f);
@@ -215,10 +203,6 @@ TEST_F(TestCrossTypeConversion, Fp4E2M1ToDouble)
     const auto b = static_cast<double>(a);
     EXPECT_EQ(b, 4.0);
 }
-
-// ============================================================================
-// fp6_e2m3 -> other types
-// ============================================================================
 
 TEST_F(TestCrossTypeConversion, Fp6E2M3ToBfloat16)
 {
@@ -248,10 +232,6 @@ TEST_F(TestCrossTypeConversion, Fp6E2M3ToDouble)
     EXPECT_EQ(b, 4.5);
 }
 
-// ============================================================================
-// fp6_e3m2 -> other types
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, Fp6E3M2ToBfloat16)
 {
     const fp6_e3m2 a(4.0f);
@@ -279,10 +259,6 @@ TEST_F(TestCrossTypeConversion, Fp6E3M2ToDouble)
     const auto b = static_cast<double>(a);
     EXPECT_EQ(b, 16.0);
 }
-
-// ============================================================================
-// fp8_e4m3 -> other types
-// ============================================================================
 
 TEST_F(TestCrossTypeConversion, Fp8E4M3ToBfloat16)
 {
@@ -319,10 +295,6 @@ TEST_F(TestCrossTypeConversion, Fp8E4M3ToDouble)
     EXPECT_EQ(b, 16.0);
 }
 
-// ============================================================================
-// fp8_e4m3_fnuz -> other types
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, Fp8E4M3FnuzToBfloat16)
 {
     const fp8_e4m3_fnuz a(4.0f);
@@ -357,10 +329,6 @@ TEST_F(TestCrossTypeConversion, Fp8E4M3FnuzToDouble)
     const auto b = static_cast<double>(a);
     EXPECT_EQ(b, 16.0);
 }
-
-// ============================================================================
-// fp8_e5m2 -> other types
-// ============================================================================
 
 TEST_F(TestCrossTypeConversion, Fp8E5M2ToBfloat16)
 {
@@ -397,10 +365,6 @@ TEST_F(TestCrossTypeConversion, Fp8E5M2ToDouble)
     EXPECT_EQ(b, 16.0);
 }
 
-// ============================================================================
-// fp8_e5m2_fnuz -> other types
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, Fp8E5M2FnuzToBfloat16)
 {
     const fp8_e5m2_fnuz a(4.0f);
@@ -436,10 +400,6 @@ TEST_F(TestCrossTypeConversion, Fp8E5M2FnuzToDouble)
     EXPECT_EQ(b, 16.0);
 }
 
-// ============================================================================
-// fp8_e8m0 -> other types
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, Fp8E8M0ToBfloat16)
 {
     const fp8_e8m0 a(4.0f);
@@ -467,10 +427,6 @@ TEST_F(TestCrossTypeConversion, Fp8E8M0ToDouble)
     const auto b = static_cast<double>(a);
     EXPECT_EQ(b, 32.0);
 }
-
-// ============================================================================
-// float -> custom types
-// ============================================================================
 
 TEST_F(TestCrossTypeConversion, FloatToBfloat16)
 {
@@ -542,10 +498,6 @@ TEST_F(TestCrossTypeConversion, FloatToFp8E8M0)
     EXPECT_EQ(static_cast<float>(b), 16.0f);
 }
 
-// ============================================================================
-// double -> custom types
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, DoubleToBfloat16)
 {
     const double a = 2.5;
@@ -616,10 +568,6 @@ TEST_F(TestCrossTypeConversion, DoubleToFp8E8M0)
     EXPECT_EQ(static_cast<float>(b), 64.0f);
 }
 
-// ============================================================================
-// Roundtrip conversion tests
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, Bfloat16RoundtripViaFloat)
 {
     const bfloat16 a(3.5f);
@@ -684,18 +632,12 @@ TEST_F(TestCrossTypeConversion, Fp8E8M0RoundtripViaFloat)
     EXPECT_EQ(a.data, b.data);
 }
 
-// ============================================================================
-// Special values conversion tests
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, InfinityConversion)
 {
-    // half infinity -> bfloat16
     const half hInf = std::numeric_limits<half>::infinity();
     const bfloat16 bfInf(hInf);
     EXPECT_TRUE(isinf(bfInf));
 
-    // bfloat16 infinity -> half
     const bfloat16 bfInf2 = std::numeric_limits<bfloat16>::infinity();
     const half hInf2(bfInf2);
     EXPECT_TRUE(isinf(hInf2));
@@ -703,12 +645,10 @@ TEST_F(TestCrossTypeConversion, InfinityConversion)
 
 TEST_F(TestCrossTypeConversion, NaNConversion)
 {
-    // half NaN -> bfloat16
     const half hNan = std::numeric_limits<half>::quiet_NaN();
     const bfloat16 bfNan(hNan);
     EXPECT_TRUE(isnan(bfNan));
 
-    // bfloat16 NaN -> half
     const bfloat16 bfNan2 = std::numeric_limits<bfloat16>::quiet_NaN();
     const half hNan2(bfNan2);
     EXPECT_TRUE(isnan(hNan2));
@@ -716,26 +656,19 @@ TEST_F(TestCrossTypeConversion, NaNConversion)
 
 TEST_F(TestCrossTypeConversion, ZeroConversion)
 {
-    // Positive zero
     const half hZero(0.0f);
     const bfloat16 bfZero(hZero);
     EXPECT_EQ(static_cast<float>(bfZero), 0.0f);
     EXPECT_FALSE(signbit(bfZero));
 
-    // Negative zero
     const half hNegZero = half::from_bits(0x8000);
     const bfloat16 bfNegZero(hNegZero);
     EXPECT_EQ(static_cast<float>(bfNegZero), -0.0f);
     EXPECT_TRUE(signbit(bfNegZero));
 }
 
-// ============================================================================
-// Type trait verification
-// ============================================================================
-
 TEST_F(TestCrossTypeConversion, TypeTraitsVerification)
 {
-    // Verify all types are trivially copyable (important for GPU usage)
     EXPECT_TRUE(std::is_trivially_copyable_v<bfloat16>);
     EXPECT_TRUE(std::is_trivially_copyable_v<half>);
     EXPECT_TRUE(std::is_trivially_copyable_v<fp4_e2m1>);
@@ -747,7 +680,6 @@ TEST_F(TestCrossTypeConversion, TypeTraitsVerification)
     EXPECT_TRUE(std::is_trivially_copyable_v<fp8_e5m2_fnuz>);
     EXPECT_TRUE(std::is_trivially_copyable_v<fp8_e8m0>);
 
-    // Verify standard layout
     EXPECT_TRUE(std::is_standard_layout_v<bfloat16>);
     EXPECT_TRUE(std::is_standard_layout_v<half>);
     EXPECT_TRUE(std::is_standard_layout_v<fp4_e2m1>);

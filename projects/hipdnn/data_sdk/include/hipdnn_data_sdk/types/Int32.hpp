@@ -19,10 +19,6 @@
 namespace hipdnn_data_sdk::types
 {
 
-// ============================================================================
-// Forwarding functions for int32_t
-// ============================================================================
-
 /// Returns the absolute value of x.
 /// @note abs(INT32_MIN) returns INT32_MIN (the input unchanged), since its magnitude
 /// (2^31) cannot be represented in int32_t. The negation is computed in unsigned

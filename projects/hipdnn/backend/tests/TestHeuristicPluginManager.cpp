@@ -30,14 +30,10 @@ using hipdnn_backend::test_utilities::registeredPolicyIds;
 class TestHeuristicPluginManager : public ::testing::Test
 {
 protected:
-    void SetUp() override
-    {
-        // Most tests use validation logic, not actual plugin loading
-    }
+    void SetUp() override {}
 
     void TearDown() override {}
 
-    // Helper to create a valid policy name/ID pair
     static std::pair<std::string, int64_t> makeValidPolicyPair(const std::string& baseName)
     {
         const int64_t policyId = hipdnn_data_sdk::utilities::policyNameToId(baseName);
@@ -45,14 +41,10 @@ protected:
     }
 };
 
-// ========== Construction Tests ==========
-
 TEST_F(TestHeuristicPluginManager, ConstructorSucceeds)
 {
     EXPECT_NO_THROW(const HeuristicPluginManager manager);
 }
-
-// ========== Plugin Loading Tests ==========
 
 TEST_F(TestHeuristicPluginManager, LoadPluginsFromEmptyDirectorySucceeds)
 {
@@ -73,7 +65,6 @@ TEST_F(TestHeuristicPluginManager, LoadPluginsFromNonexistentDirectorySucceeds)
     const std::filesystem::path nonexistentDir
         = std::filesystem::temp_directory_path() / "nonexistent_path_to_plugins";
 
-    // Should not throw - just logs warning and continues
     EXPECT_NO_THROW(manager.loadPlugins({nonexistentDir}, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 }
 
@@ -86,15 +77,12 @@ TEST_F(TestHeuristicPluginManager, LoadPluginsWithMultiplePathsSucceeds)
            std::filesystem::temp_directory_path() / "path2",
            std::filesystem::temp_directory_path() / "path3"};
 
-    // Should not throw
     EXPECT_NO_THROW(manager.loadPlugins(paths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 }
 
 // Note: Actual validation happens inside validateBeforeAdding() which is protected.
 // It is exercised end-to-end in TestHeuristicPluginManagerValidationPaths.cpp using
 // real test plugins.
-
-// ========== Multiple Load Cycles Tests ==========
 
 TEST_F(TestHeuristicPluginManager, MultipleLoadCyclesSucceed)
 {
@@ -103,7 +91,6 @@ TEST_F(TestHeuristicPluginManager, MultipleLoadCyclesSucceed)
     const std::set<std::filesystem::path> paths
         = {std::filesystem::temp_directory_path() / "test_plugins"};
 
-    // Load multiple times
     for(int i = 0; i < 5; ++i)
     {
         EXPECT_NO_THROW(manager.loadPlugins(paths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
@@ -114,23 +101,18 @@ TEST_F(TestHeuristicPluginManager, LoadingDifferentPathsSucceeds)
 {
     HeuristicPluginManager manager;
 
-    // Load from path 1
     EXPECT_NO_THROW(manager.loadPlugins({std::filesystem::temp_directory_path() / "path1"},
                                         HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 
-    // Load from path 2
     EXPECT_NO_THROW(manager.loadPlugins({std::filesystem::temp_directory_path() / "path2"},
                                         HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 }
-
-// ========== Thread Safety Tests ==========
 
 TEST_F(TestHeuristicPluginManager, MultipleInstancesAreIndependent)
 {
     HeuristicPluginManager manager1;
     HeuristicPluginManager manager2;
 
-    // Load different paths
     manager1.loadPlugins({std::filesystem::temp_directory_path() / "path1"},
                          HIPDNN_PLUGIN_LOADING_ABSOLUTE);
     manager2.loadPlugins({std::filesystem::temp_directory_path() / "path2"},
@@ -142,15 +124,12 @@ TEST_F(TestHeuristicPluginManager, MultipleInstancesAreIndependent)
     EXPECT_EQ(registeredPolicyIds(manager2), builtInPolicyIds());
 }
 
-// ========== Edge Cases Tests ==========
-
 TEST_F(TestHeuristicPluginManager, LoadPluginsWithEmptyPathListSucceeds)
 {
     HeuristicPluginManager manager;
 
     const std::set<std::filesystem::path> emptyPaths;
 
-    // Should not throw
     EXPECT_NO_THROW(manager.loadPlugins(emptyPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 }
 
@@ -160,12 +139,9 @@ TEST_F(TestHeuristicPluginManager, LoadPluginsWithSamePathTwiceSucceeds)
 
     const std::set<std::filesystem::path> paths = {std::filesystem::temp_directory_path() / "test"};
 
-    // Set automatically handles duplicates, but test that loading twice works
     manager.loadPlugins(paths, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
     EXPECT_NO_THROW(manager.loadPlugins(paths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 }
-
-// ========== Plugin Loading Mode Tests ==========
 
 TEST_F(TestHeuristicPluginManager, LoadPluginsWithAbsoluteModeResets)
 {
@@ -182,7 +158,6 @@ TEST_F(TestHeuristicPluginManager, LoadPluginsWithAbsoluteModeResets)
     manager.loadPlugins(paths2, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
     const size_t count2 = manager.getPlugins().size();
 
-    // Both should be 0 since paths don't exist, but operation should succeed
     EXPECT_EQ(count1, count2);
 }
 
@@ -205,8 +180,6 @@ TEST_F(TestHeuristicPluginManager, LoadPluginsWithAdditiveModeAdds)
 // Destructor coverage with real loaded plugins lives in
 // TestHeuristicPluginManagerValidationPaths.cpp::DestructorUnloadsLoadedPluginLibraries,
 // where _testPluginPath provides actual shared libraries to exercise the unload path.
-
-// ========== Policy ID/Name Validation Tests ==========
 
 TEST_F(TestHeuristicPluginManager, PolicyNameToIdIsConsistent)
 {
@@ -241,11 +214,8 @@ TEST_F(TestHeuristicPluginManager, EmptyPolicyNameProducesZeroId)
     const std::string emptyName;
     const int64_t id = hipdnn_data_sdk::utilities::policyNameToId(emptyName);
 
-    // Empty string should produce a specific ID (FNV-1a hash of empty string)
     EXPECT_EQ(id, 0);
 }
-
-// ========== State Verification Tests ==========
 
 TEST_F(TestHeuristicPluginManager, GetPluginsAfterEmptyLoadReturnsEmpty)
 {

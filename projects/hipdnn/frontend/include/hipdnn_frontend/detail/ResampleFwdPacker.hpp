@@ -9,14 +9,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a resample forward operation descriptor from ResampleFwdAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createResampleFwdOperation(
     const graph::ResampleFwdAttributes& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(HIPDNN_BACKEND_OPERATION_RESAMPLE_FWD_DESCRIPTOR);
     if(!opDesc.valid())
     {
@@ -24,7 +21,6 @@ inline Error createResampleFwdOperation(
                 "Failed to create resample forward operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_XDESC,
                                              attributes.get_x(),
@@ -41,7 +37,6 @@ inline Error createResampleFwdOperation(
                                                      tensorDescs,
                                                      "resample INDEX"));
 
-    // Set resample parameters
     HIPDNN_CHECK_ERROR(setDescriptorAttrVec(opDesc.get(),
                                             HIPDNN_ATTR_RESAMPLE_PRE_PADDINGS,
                                             HIPDNN_TYPE_INT64,
@@ -63,7 +58,6 @@ inline Error createResampleFwdOperation(
                                             attributes.get_window(),
                                             "resample window"));
 
-    // Set resample mode
     auto resampleMode = hipdnn_frontend::toBackendResampleMode(attributes.get_resample_mode());
     if(!resampleMode.has_value())
     {
@@ -75,7 +69,6 @@ inline Error createResampleFwdOperation(
                                                *resampleMode,
                                                "resample mode"));
 
-    // Set padding mode (optional)
     if(attributes.get_padding_mode() != PaddingMode::NOT_SET)
     {
         auto paddingMode = hipdnn_frontend::toBackendPaddingMode(attributes.get_padding_mode());
@@ -103,7 +96,6 @@ inline Error createResampleFwdOperation(
                                                  attributes.compute_data_type,
                                                  "resample compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -111,7 +103,6 @@ inline Error createResampleFwdOperation(
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "resample operation descriptor"));
 
     operations.push_back(std::move(opDesc));

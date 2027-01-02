@@ -38,10 +38,6 @@ protected:
     }
 };
 
-// ============================================================================
-// Specific numeric_limits Value Tests
-// ============================================================================
-
 TEST_F(TestHalf, NumericLimitsSpecificValues)
 {
     // half max is 0x7BFF = (2 - 2^-10) * 2^15 = 65504.0 exactly
@@ -69,17 +65,11 @@ TEST_F(TestHalf, NumericLimitsSpecificValues)
     EXPECT_TRUE(nearEqual(epsFloat, 0.0009765625f, 0.0001f));
     EXPECT_EQ(eps.data, 0x1400);
 
-    // half round_error is 0.5
     EXPECT_EQ(static_cast<float>(std::numeric_limits<half>::round_error()), 0.5f);
 }
 
-// ============================================================================
-// Named Constants Tests (via std::numeric_limits)
-// ============================================================================
-
 TEST_F(TestHalf, NamedConstants)
 {
-    // Access named constants via numeric_limits
     EXPECT_TRUE(isinf(std::numeric_limits<half>::infinity()));
     EXPECT_FALSE(signbit(std::numeric_limits<half>::infinity()));
     EXPECT_TRUE(isnan(std::numeric_limits<half>::quiet_NaN()));
@@ -90,10 +80,6 @@ TEST_F(TestHalf, NamedConstants)
     EXPECT_TRUE(isfinite(std::numeric_limits<half>::epsilon()));
     EXPECT_TRUE(isfinite(std::numeric_limits<half>::denorm_min()));
 }
-
-// ============================================================================
-// Large Value Construction Tests
-// ============================================================================
 
 TEST_F(TestHalf, ConstructLargeValues)
 {
@@ -109,10 +95,6 @@ TEST_F(TestHalf, ConstructFromInt64)
     const half d(int64_t{1000});
     EXPECT_TRUE(nearEqual(static_cast<float>(d), 1000.0f, 1.0f));
 }
-
-// ============================================================================
-// Additional Math Function Tests
-// ============================================================================
 
 TEST_F(TestHalf, Pow)
 {
@@ -149,20 +131,12 @@ TEST_F(TestHalf, Fma)
     EXPECT_TRUE(nearEqual(fma(a, b, c), half(7.0f)));
 }
 
-// ============================================================================
-// Signaling NaN Test
-// ============================================================================
-
 TEST_F(TestHalf, SignalingNaN)
 {
     const half snan = half::from_bits(0x7C01);
     EXPECT_TRUE(isnan(snan));
 }
 
-// ============================================================================
-// Subnormal (denormal) Conversion Tests
-// ============================================================================
-//
 // Half subnormals are the 1023 values k * 2^-24 for k in [1, 1023]. Every float in
 // (2^-25, 2^-14) must convert to one of them; a conversion that returns zero instead
 // silently destroys small-magnitude data (regression guard for the double-shifted
@@ -193,13 +167,11 @@ float floatFromBits(uint32_t bits)
 
 TEST_F(TestHalf, SubnormalIsNotFlushedToZero)
 {
-    // Values well inside the subnormal range must not collapse to zero.
     EXPECT_NE(half(1e-5f).data & 0x7FFFU, 0U);
     EXPECT_NE(half(5e-5f).data & 0x7FFFU, 0U);
     EXPECT_NE(half(6e-5f).data & 0x7FFFU, 0U);
     EXPECT_NE(half(-1e-5f).data & 0x7FFFU, 0U);
 
-    // ... and must still be classified as finite, non-zero, and correctly signed.
     EXPECT_TRUE(isfinite(half(1e-5f)));
     EXPECT_NE(static_cast<float>(half(1e-5f)), 0.0f);
     EXPECT_LT(static_cast<float>(half(-1e-5f)), 0.0f);
@@ -207,17 +179,14 @@ TEST_F(TestHalf, SubnormalIsNotFlushedToZero)
 
 TEST_F(TestHalf, SubnormalExactBitPatterns)
 {
-    // Round-to-nearest-even results, in units of 2^-24.
-    EXPECT_EQ(half(1e-5f).data, 0x00A8); // 168 units
-    EXPECT_EQ(half(5e-5f).data, 0x0347); // 839 units
-    EXPECT_EQ(half(6e-5f).data, 0x03EF); // 1007 units
-    EXPECT_EQ(half(1e-7f).data, 0x0002); // 2 units
+    EXPECT_EQ(half(1e-5f).data, 0x00A8);
+    EXPECT_EQ(half(5e-5f).data, 0x0347);
+    EXPECT_EQ(half(6e-5f).data, 0x03EF);
+    EXPECT_EQ(half(1e-7f).data, 0x0002);
 
-    // Sign is carried through unchanged.
     EXPECT_EQ(half(-1e-5f).data, 0x80A8);
     EXPECT_EQ(half(-5e-5f).data, 0x8347);
 
-    // Decoding the result reproduces the encoded multiple of 2^-24 exactly.
     EXPECT_EQ(static_cast<float>(half(1e-5f)), subnormalUnits(168));
     EXPECT_EQ(static_cast<float>(half(5e-5f)), subnormalUnits(839));
     EXPECT_EQ(static_cast<float>(half(6e-5f)), subnormalUnits(1007));
@@ -247,11 +216,9 @@ TEST_F(TestHalf, SubnormalRoundToNearestEven)
         const auto lower = static_cast<uint16_t>(k);
         const auto upper = static_cast<uint16_t>(k + 1);
 
-        // Just below the midpoint rounds down, just above rounds up.
         EXPECT_EQ(half(std::nextafter(midpoint, 0.0f)).data, lower) << "k = " << k;
         EXPECT_EQ(half(std::nextafter(midpoint, 1.0f)).data, upper) << "k = " << k;
 
-        // Exact midpoint is a tie: round to the even significand.
         const uint16_t tie = ((k % 2) == 0) ? lower : upper;
         EXPECT_EQ(half(midpoint).data, tie) << "k = " << k;
         EXPECT_EQ(half(-midpoint).data, static_cast<uint16_t>(0x8000U | tie)) << "k = " << k;
@@ -260,7 +227,6 @@ TEST_F(TestHalf, SubnormalRoundToNearestEven)
 
 TEST_F(TestHalf, SubnormalRoundsUpIntoSmallestNormal)
 {
-    // Anything above 1023.5 * 2^-24 rounds up to 2^-14, the smallest normal.
     const float justBelowNormal = std::nextafter(subnormalUnits(1024), 0.0f);
     EXPECT_EQ(half(justBelowNormal).data, 0x0400);
     EXPECT_EQ(half(justBelowNormal).data, std::numeric_limits<half>::min().data);
@@ -269,16 +235,13 @@ TEST_F(TestHalf, SubnormalRoundsUpIntoSmallestNormal)
 
 TEST_F(TestHalf, SubnormalUnderflowToSignedZero)
 {
-    // Strictly below half the smallest subnormal: rounds to zero, sign preserved.
     const float belowHalfUlp = std::nextafter(subnormalMidpoint(0), 0.0f);
     EXPECT_EQ(half(belowHalfUlp).data, 0x0000);
     EXPECT_EQ(half(-belowHalfUlp).data, 0x8000);
     EXPECT_TRUE(signbit(half(-belowHalfUlp)));
 
-    // Exactly half the smallest subnormal is a tie to even, i.e. zero.
     EXPECT_EQ(half(subnormalMidpoint(0)).data, 0x0000);
 
-    // Just above it is the smallest subnormal.
     EXPECT_EQ(half(std::nextafter(subnormalMidpoint(0), 1.0f)).data, 0x0001);
 }
 
@@ -312,10 +275,6 @@ TEST_F(TestHalf, DenormMinIsRepresentableFromFloat)
     EXPECT_GT(asFloat, 0.0f);
 }
 
-// ============================================================================
-// NaN Conversion Tests
-// ============================================================================
-//
 // float -> half discards the low 13 payload bits. A NaN whose payload lives entirely in
 // those bits must still convert to a NaN, not to the infinity encoding, and IEEE 754
 // requires the result to be quiet. Both properties match HIP's __float2half.

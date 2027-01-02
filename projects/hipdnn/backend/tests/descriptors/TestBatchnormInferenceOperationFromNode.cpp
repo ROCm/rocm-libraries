@@ -25,10 +25,6 @@ using namespace hipdnn_backend;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 
-// =============================================================================
-// BatchnormInferenceOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestBatchnormInferenceOperationFromNode : public ::testing::Test
 {
 protected:
@@ -154,12 +150,9 @@ TEST_F(TestBatchnormInferenceOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -168,7 +161,6 @@ TEST_F(TestBatchnormInferenceOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<BatchnormInferenceOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().x_tensor_uid, K_BN_INF_TENSOR_X_UID);
     EXPECT_EQ(desc->getData().mean_tensor_uid, K_BN_INF_TENSOR_MEAN_UID);
     EXPECT_EQ(desc->getData().inv_variance_tensor_uid, K_BN_INF_TENSOR_INV_VARIANCE_UID);
@@ -408,14 +400,12 @@ TEST_F(TestBatchnormInferenceOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = BatchnormInferenceOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_BATCHNORM_INF_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify x tensor
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_X_EXT,
@@ -437,7 +427,6 @@ TEST_F(TestBatchnormInferenceOperationFromNode, GetAttributeWorksAfterFromNode)
                                                             K_BN_INF_SPATIAL_STRIDES[2],
                                                             K_BN_INF_SPATIAL_STRIDES[3]});
 
-    // Verify mean tensor
     hipdnn_backend::ScopedDescriptor meanScoped;
     int64_t meanCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_MEAN_EXT,
@@ -459,7 +448,6 @@ TEST_F(TestBatchnormInferenceOperationFromNode, GetAttributeWorksAfterFromNode)
                                                             K_BN_INF_CHANNEL_STRIDES[2],
                                                             K_BN_INF_CHANNEL_STRIDES[3]});
 
-    // Verify inv_variance tensor
     hipdnn_backend::ScopedDescriptor invVarianceScoped;
     int64_t invVarianceCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_INV_VARIANCE_EXT,
@@ -481,7 +469,6 @@ TEST_F(TestBatchnormInferenceOperationFromNode, GetAttributeWorksAfterFromNode)
                                                             K_BN_INF_CHANNEL_STRIDES[2],
                                                             K_BN_INF_CHANNEL_STRIDES[3]});
 
-    // Verify scale tensor
     hipdnn_backend::ScopedDescriptor scaleScoped;
     int64_t scaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_SCALE_EXT,
@@ -503,7 +490,6 @@ TEST_F(TestBatchnormInferenceOperationFromNode, GetAttributeWorksAfterFromNode)
                                                             K_BN_INF_CHANNEL_STRIDES[2],
                                                             K_BN_INF_CHANNEL_STRIDES[3]});
 
-    // Verify bias tensor
     hipdnn_backend::ScopedDescriptor biasScoped;
     int64_t biasCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_BIAS_EXT,
@@ -525,7 +511,6 @@ TEST_F(TestBatchnormInferenceOperationFromNode, GetAttributeWorksAfterFromNode)
                                                             K_BN_INF_CHANNEL_STRIDES[2],
                                                             K_BN_INF_CHANNEL_STRIDES[3]});
 
-    // Verify y tensor
     hipdnn_backend::ScopedDescriptor yScoped;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_Y_EXT,
@@ -547,7 +532,6 @@ TEST_F(TestBatchnormInferenceOperationFromNode, GetAttributeWorksAfterFromNode)
                                                             K_BN_INF_SPATIAL_STRIDES[2],
                                                             K_BN_INF_SPATIAL_STRIDES[3]});
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

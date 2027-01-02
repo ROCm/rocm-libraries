@@ -9,22 +9,17 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a rmsnorm operation descriptor from RMSNormAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error
     createRMSNormOperation(const graph::RMSNormAttributes& attributes,
                            std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
                            std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(HIPDNN_BACKEND_OPERATION_RMSNORM_DESCRIPTOR_EXT);
     if(!opDesc.valid())
     {
         return {ErrorCode::HIPDNN_BACKEND_ERROR, "Failed to create rmsnorm operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
-    // Required tensors
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_RMSNORM_X_EXT,
                                              attributes.get_x(),
@@ -46,7 +41,6 @@ inline Error
                                              tensorDescs,
                                              "rmsnorm Y"));
 
-    // Optional tensors — only set if present
     if(attributes.get_bias())
     {
         HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
@@ -64,7 +58,6 @@ inline Error
                                                  "rmsnorm INV_RMS"));
     }
 
-    // Set forward phase
     auto forwardPhase = toBackendNormFwdPhase(attributes.get_forward_phase());
     if(!forwardPhase.has_value())
     {
@@ -76,13 +69,11 @@ inline Error
                                                *forwardPhase,
                                                "rmsnorm forward phase"));
 
-    // Set compute data type
     HIPDNN_CHECK_ERROR(setDescriptorAttrDataType(opDesc.get(),
                                                  HIPDNN_ATTR_RMSNORM_COMP_TYPE_EXT,
                                                  attributes.compute_data_type,
                                                  "rmsnorm compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -90,7 +81,6 @@ inline Error
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "rmsnorm operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "rmsnorm operation descriptor"));
 
     operations.push_back(std::move(opDesc));

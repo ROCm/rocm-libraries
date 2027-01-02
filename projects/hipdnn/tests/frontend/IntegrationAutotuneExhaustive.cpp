@@ -1,10 +1,6 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Integration test for EXHAUSTIVE autotune mode.
-// Verifies that EXHAUSTIVE mode primes engine caches via the global.benchmarking
-// knob and that STANDARD mode does not.
-
 #include <algorithm>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -70,10 +66,8 @@ TEST_F(IntegrationAutotuneExhaustive, ExhaustiveModeWithBenchmarkUnprimedPolicy)
         _handle, bundle.variantPack, workspace.get(), maxWs, config, {}, &results);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify we have results
     ASSERT_FALSE(results.empty()) << "Expected at least one autotune result";
 
-    // Engine ID constants
     constexpr int64_t ENGINE_A_ID = hipdnn_tests::plugin_constants::engineId<AutotunePlugin>();
     constexpr int64_t ENGINE_B_ID
         = hipdnn_tests::plugin_constants::engineId<AutotunePluginEngineB>();
@@ -84,7 +78,6 @@ TEST_F(IntegrationAutotuneExhaustive, ExhaustiveModeWithBenchmarkUnprimedPolicy)
     constexpr int64_t ENGINE_PRIMING_ONLY_FAILS_ID
         = hipdnn_tests::plugin_constants::engineId<AutotunePluginEnginePrimingOnlyFails>();
 
-    // Track which engines we found
     bool foundEngineA = false;
     bool foundEngineFails = false;
     bool foundEnginePrimingOnlyFails = false;
@@ -105,7 +98,6 @@ TEST_F(IntegrationAutotuneExhaustive, ExhaustiveModeWithBenchmarkUnprimedPolicy)
         if(r.engineId == ENGINE_A_ID)
         {
             foundEngineA = true;
-            // Engine A: has benchmarking knob, priming succeeds, benchmark succeeds
             EXPECT_TRUE(r.succeeded) << "Engine A should succeed";
             EXPECT_TRUE(r.ranExhaustive) << "Engine A should have run exhaustive priming";
             EXPECT_TRUE(r.supportsExhaustive)
@@ -113,7 +105,6 @@ TEST_F(IntegrationAutotuneExhaustive, ExhaustiveModeWithBenchmarkUnprimedPolicy)
         }
         else if(r.engineId == ENGINE_B_ID || r.engineId == ENGINE_C_ID)
         {
-            // Engines B and C: no benchmarking knob, priming skipped
             EXPECT_TRUE(r.succeeded) << "Engines B/C should succeed";
             EXPECT_FALSE(r.ranExhaustive)
                 << "Engines B/C have no benchmarking knob, should not run exhaustive";
@@ -123,7 +114,6 @@ TEST_F(IntegrationAutotuneExhaustive, ExhaustiveModeWithBenchmarkUnprimedPolicy)
         else if(r.engineId == ENGINE_FAILS_ID)
         {
             foundEngineFails = true;
-            // EngineFails: fails UNCONDITIONALLY (both priming AND benchmark)
             EXPECT_FALSE(r.succeeded) << "EngineFails must not succeed";
             EXPECT_FALSE(r.ranExhaustive)
                 << "EngineFails priming failed, so ranExhaustive should be false";
@@ -133,8 +123,6 @@ TEST_F(IntegrationAutotuneExhaustive, ExhaustiveModeWithBenchmarkUnprimedPolicy)
         else if(r.engineId == ENGINE_PRIMING_ONLY_FAILS_ID)
         {
             foundEnginePrimingOnlyFails = true;
-            // EnginePrimingOnlyFails: priming fails, but benchmark succeeds
-            // This tests the case where succeeded may be true despite a priming failure
             EXPECT_TRUE(r.succeeded)
                 << "EnginePrimingOnlyFails benchmark should succeed despite priming failure";
             EXPECT_FALSE(r.ranExhaustive)
@@ -151,18 +139,15 @@ TEST_F(IntegrationAutotuneExhaustive, ExhaustiveModeWithBenchmarkUnprimedPolicy)
         }
     }
 
-    // Verify we found the key engines we're testing
     EXPECT_TRUE(foundEngineA) << "Engine A not found in results";
     EXPECT_TRUE(foundEngineFails) << "EngineFails not found in results";
     EXPECT_TRUE(foundEnginePrimingOnlyFails) << "EnginePrimingOnlyFails not found in results";
 
-    // Overall checks
     EXPECT_TRUE(anySucceeded) << "At least one engine should succeed";
     EXPECT_TRUE(anyRanExhaustive)
         << "At least one engine should have run exhaustive priming (Engine A)";
 }
 
-// Test: STANDARD mode does not set ranExhaustive on any engine
 TEST_F(IntegrationAutotuneExhaustive, AutoModeDoesNotRunCachePriming)
 {
     ConvGraphBundle bundle;

@@ -29,11 +29,10 @@ bool SampleRunner::operator()(const TensorLayout& layout)
               << layout << "]" << (config.cpuValidation ? " (with CPU validation)" : "")
               << (config.useRuntimePassByValue ? " [runtime-pass-by-value]" : "") << "...\n";
 
-    // Input dimensions
-    const int64_t n = !config.dims.empty() ? config.dims[0] : 16; // BATCH SIZE
-    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16; // CHANNELS (FEATURES)
-    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16; // HEIGHT (SPATIAL DIMENSION)
-    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16; // WIDTH (SPATIAL DIMENSION)
+    const int64_t n = !config.dims.empty() ? config.dims[0] : 16;
+    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16;
+    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16;
+    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16;
 
     const auto graph = std::make_shared<graph::Graph>();
     graph->set_io_data_type(inputType)
@@ -58,8 +57,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     epsilon->set_dim({1}).set_stride({1}).set_data_type(getDataTypeEnumFromType<double>());
     if(config.useRuntimePassByValue)
     {
-        // No baked value; the value is supplied as a host pointer in the variant pack at
-        // execute() instead.
         epsilon->set_as_runtime_parameter();
     }
     else

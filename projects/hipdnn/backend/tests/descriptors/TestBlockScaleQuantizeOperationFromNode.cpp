@@ -26,10 +26,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// BlockScaleQuantizeOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestBlockScaleQuantizeOperationFromNode : public ::testing::Test
 {
 protected:
@@ -76,10 +72,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Parameterized: missing required tensor
-// =============================================================================
-
 class TestBsqMissingRequiredTensor : public TestBlockScaleQuantizeOperationFromNode,
                                      public ::testing::WithParamInterface<int64_t>
 {
@@ -98,10 +90,6 @@ INSTANTIATE_TEST_SUITE_P(AllRequiredTensors,
                          ::testing::Values(K_BSQ_TENSOR_X_UID,
                                            K_BSQ_TENSOR_Y_UID,
                                            K_BSQ_TENSOR_SCALE_UID));
-
-// =============================================================================
-// Non-parameterized tests
-// =============================================================================
 
 TEST_F(TestBlockScaleQuantizeOperationFromNode, CreatesValidFinalizedDescriptor)
 {
@@ -282,7 +270,6 @@ TEST_F(TestBlockScaleQuantizeOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = BlockScaleQuantizeOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_MATH_PREC,
@@ -293,7 +280,6 @@ TEST_F(TestBlockScaleQuantizeOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(dtCount, 1);
     EXPECT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify block_size
     int32_t blockSize = 0;
     int64_t bsCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_BLOCK_SIZE,
@@ -304,7 +290,6 @@ TEST_F(TestBlockScaleQuantizeOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(bsCount, 1);
     EXPECT_EQ(blockSize, K_BSQ_BLOCK_SIZE);
 
-    // Verify transpose
     bool transpose = true;
     int64_t tCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_TRANSPOSE_EXT,
@@ -315,7 +300,6 @@ TEST_F(TestBlockScaleQuantizeOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(tCount, 1);
     EXPECT_FALSE(transpose);
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(
@@ -323,7 +307,6 @@ TEST_F(TestBlockScaleQuantizeOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(opTypeCount, 1);
     EXPECT_EQ(opType, HIPDNN_OPERATION_TYPE_BLOCK_SCALE_QUANTIZE_EXT);
 
-    // Verify X tensor — deep check: UID, data type, dims, strides
     ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_XDESC,
@@ -339,7 +322,6 @@ TEST_F(TestBlockScaleQuantizeOperationFromNode, GetAttributeWorksAfterFromNode)
                            toVec(K_BSQ_TENSOR_X_DIMS),
                            toVec(K_BSQ_TENSOR_X_STRIDES));
 
-    // Verify Y tensor — deep check: UID, data type, dims, strides
     ScopedDescriptor yScoped;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_YDESC,
@@ -355,7 +337,6 @@ TEST_F(TestBlockScaleQuantizeOperationFromNode, GetAttributeWorksAfterFromNode)
                            toVec(K_BSQ_TENSOR_Y_DIMS),
                            toVec(K_BSQ_TENSOR_Y_STRIDES));
 
-    // Verify Scale tensor — deep check: UID, data type, dims, strides
     ScopedDescriptor scaleScoped;
     int64_t scaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_SCALE_DESC,

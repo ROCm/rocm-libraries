@@ -57,7 +57,6 @@ flatbuffers::FlatBufferBuilder
         const auto knobIdStrOffset = builder.CreateString(knobIdStr);
         const auto descOffset = builder.CreateString("Description for " + knobIdStr);
 
-        // Create a default int value (required field)
         const auto defaultValueOffset
             = hipdnn_flatbuffers_sdk::data_objects::CreateIntValue(builder, int64_t{0});
 
@@ -109,7 +108,7 @@ TEST(TestEngineDetailsWrapper, ValidBufferIsValid)
 
 TEST(TestEngineDetailsWrapper, CorruptedBufferIsNotValid)
 {
-    std::vector<uint8_t> buffer(16, 0xFF); // Not a valid flatbuffer
+    std::vector<uint8_t> buffer(16, 0xFF);
     const EngineDetailsWrapper wrapper(buffer.data(), buffer.size());
     EXPECT_FALSE(wrapper.isValid());
     EXPECT_THROW(wrapper.engineId(), std::invalid_argument);

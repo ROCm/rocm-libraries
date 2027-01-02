@@ -14,7 +14,7 @@ using namespace example_provider;
 // changes are needed in this file.
 
 #define HIPDNN_PLUGIN_NAME "example_provider_plugin"
-#define HIPDNN_PLUGIN_VERSION EXAMPLE_PROVIDER_VERSION_STRING // from version.h
+#define HIPDNN_PLUGIN_VERSION EXAMPLE_PROVIDER_VERSION_STRING
 #define HIPDNN_PLUGIN_CONTAINER_TYPE ExampleProviderContainer
 #define HIPDNN_PLUGIN_HANDLE_TYPE ExampleProviderHandle
 #define HIPDNN_PLUGIN_CONTEXT_TYPE ExampleProviderContext

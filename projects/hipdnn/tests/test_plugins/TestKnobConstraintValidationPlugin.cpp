@@ -46,7 +46,6 @@ public:
         return 1;
     }
 
-    // Override enginePluginGetEngineDetails to return knobs
     static hipdnnPluginStatus_t getEngineDetails(hipdnnEnginePluginHandle_t handle,
                                                  [[maybe_unused]] int64_t engineId,
                                                  const hipdnnPluginConstData_t* opGraph,
@@ -71,37 +70,33 @@ public:
 
             flatbuffers::FlatBufferBuilder builder;
 
-            // Create knobs vector using KnobFactory
             std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Knob>>
                 knobOffsets;
 
-            // Knob 1: Integer knob with min/max/step constraints
             knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createIntKnob(
                 builder,
                 "constraint.int_knob",
                 "Integer knob for constraint validation testing",
-                50, // default value
-                0, // min
-                100, // max
-                5, // step
-                {})); // no explicit valid values
+                50,
+                0,
+                100,
+                5,
+                {}));
 
-            // Knob 2: Float knob with min/max constraints
             knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createFloatKnob(
                 builder,
                 "constraint.float_knob",
                 "Float knob for constraint validation testing",
-                5.0f, // default value
-                0.0f, // min
-                10.0f)); // max
+                5.0f,
+                0.0f,
+                10.0f));
 
-            // Knob 3: String knob with valid_values constraint
             knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createStringKnob(
                 builder,
                 "constraint.string_knob",
                 "String knob for constraint validation testing",
-                "beta", // default value
-                {"alpha", "beta", "gamma"})); // valid values
+                "beta",
+                {"alpha", "beta", "gamma"}));
 
             const auto knobsVector = builder.CreateVector(knobOffsets);
             const auto newEngineDetails = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetails(
@@ -120,7 +115,6 @@ public:
         });
     }
 
-    // Override createExecutionContext to validate knob types
     static hipdnnPluginStatus_t
         createExecutionContext(hipdnnEnginePluginHandle_t handle,
                                const hipdnnPluginConstData_t* engineConfig,
@@ -138,17 +132,14 @@ public:
             hipdnn_plugin_sdk::throwIfNull(opGraph);
             hipdnn_plugin_sdk::throwIfNull(executionContext);
 
-            // Deserialize engineConfig to access knob settings
             const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper configWrapper(
                 engineConfig->ptr, engineConfig->size);
 
-            // Validate knob types
             for(const auto& knobSetting : configWrapper.knobSettingWrappers())
             {
                 const auto knobId = knobSetting->knobId();
                 const auto valueType = knobSetting->valueType();
 
-                // Match against known knobs and validate type
                 if(knobId == "constraint.int_knob")
                 {
                     if(valueType != hipdnn_flatbuffers_sdk::data_objects::KnobValue::IntValue)
@@ -176,24 +167,19 @@ public:
                             "Type mismatch for constraint.string_knob: expected StringValue");
                     }
                 }
-                // Unknown knobs are silently ignored, real plugins might log a warning but were not
-                // testing that
             }
 
-            // Create execution context as normal using base class implementation
             return TestPluginBase::enginePluginCreateExecutionContext(
                 handle, engineConfig, opGraph, executionContext);
         });
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<KnobConstraintValidationPlugin>());
 }
 
-// Custom API registration that overrides enginePluginGetEngineDetails and createExecutionContext
 extern "C" {
 HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnPluginGetName(const char** name)
 {
@@ -261,7 +247,6 @@ HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t
         handle, opGraph, engineIds, maxEngines, numEngines);
 }
 
-// Override to use KnobConstraintValidationPlugin::getEngineDetails
 HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnEnginePluginGetEngineDetails(hipdnnEnginePluginHandle_t handle,
                                        int64_t engineId,
@@ -297,7 +282,6 @@ HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t
     return TestPluginBase::enginePluginGetWorkspaceSize(handle, executionContext, workspaceSize);
 }
 
-// Override to use KnobConstraintValidationPlugin::createExecutionContext
 HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnEnginePluginCreateExecutionContext(hipdnnEnginePluginHandle_t handle,
                                              const hipdnnPluginConstData_t* engineConfig,

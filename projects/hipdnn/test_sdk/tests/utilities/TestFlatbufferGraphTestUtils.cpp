@@ -45,8 +45,6 @@ std::vector<int64_t> tensorStrides(const flatbuffers::FlatBufferBuilder& builder
     return {};
 }
 
-// Builds the default MX matmul graph (scale A {32, 4}, scale B {4, 32}) with the given
-// scale strides; an empty vector keeps the helper's default.
 flatbuffers::FlatBufferBuilder
     createMxMatmulGraphWithScaleStrides(const std::vector<int64_t>& scaleAStrides,
                                         const std::vector<int64_t>& scaleBStrides)
@@ -74,10 +72,6 @@ flatbuffers::FlatBufferBuilder
 
 } // namespace
 
-// ============================================================================
-// ReductionGraphSpec and createReductionGraph
-// ============================================================================
-
 TEST(TestReductionGraphSpec, PackedSetsModeDimsPackedStridesAndDataType)
 {
     const auto spec
@@ -104,7 +98,6 @@ TEST(TestCreateReductionGraph, LeavesOutTensorNotInGraph)
 
     ASSERT_EQ(graph->tensors()->size(), 1u);
     EXPECT_EQ(graph->tensors()->Get(0)->uid(), ReductionGraphSpec::X_UID);
-    // The node still names y, so its output uid dangles.
     const auto* attributes = graph->nodes()->Get(0)->attributes_as_ReductionAttributes();
     ASSERT_NE(attributes, nullptr);
     EXPECT_EQ(attributes->out_tensor_uid(), ReductionGraphSpec::Y_UID);
@@ -140,10 +133,6 @@ TEST(TestCreateReductionGraph, EmitsInPlaceTensorOnce)
     EXPECT_EQ(attributes->out_tensor_uid(), ReductionGraphSpec::X_UID);
 }
 
-// ============================================================================
-// createValidMxMatmulGraph scale strides
-// ============================================================================
-
 TEST(TestCreateValidMxMatmulGraph, DefaultsToRowMajorScaleStrides)
 {
     const auto builder = createValidMxMatmulGraph();
@@ -173,13 +162,8 @@ TEST(TestCreateValidMxMatmulGraph, OverridesEachScaleSeparately)
     EXPECT_EQ(tensorStrides(onlyB, "scale_b"), (std::vector<int64_t>{1, 4}));
 }
 
-// ============================================================================
-// ResampleFwdGraphSpec and createResampleFwdGraph
-// ============================================================================
-
 TEST(TestResampleFwdGraphSpec, PackedSizesFloorModeOutputAndMatchesPaddingMode)
 {
-    // Y: H = (7 + 2 - 3) / 2 + 1 = 4, W = (5 - 2) / 1 + 1 = 4.
     const auto spec = ResampleFwdGraphSpec::packed(ResampleMode::AVGPOOL_INCLUDE_PADDING,
                                                    {1, 2, 7, 5},
                                                    {3, 2},
@@ -286,7 +270,6 @@ TEST(TestCreateResampleFwdGraph, LeavesOutTensorNotInGraph)
 
     ASSERT_EQ(graph->tensors()->size(), 1u);
     EXPECT_EQ(graph->tensors()->Get(0)->uid(), ResampleFwdGraphSpec::X_UID);
-    // The node still names y, so its output uid dangles.
     const auto* attributes = graph->nodes()->Get(0)->attributes_as_ResampleFwdAttributes();
     ASSERT_NE(attributes, nullptr);
     EXPECT_EQ(attributes->y_tensor_uid(), ResampleFwdGraphSpec::Y_UID);

@@ -37,10 +37,6 @@ void RMSNormOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<RMSNormOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void RMSNormOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                               hipdnnBackendAttributeType_t attributeType,
                                               int64_t elementCount,
@@ -127,10 +123,6 @@ void RMSNormOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                               "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void RMSNormOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                               hipdnnBackendAttributeType_t attributeType,
@@ -231,10 +223,6 @@ void RMSNormOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
     }
 }
 
-// ============================================================================
-// Other methods
-// ============================================================================
-
 std::vector<std::shared_ptr<TensorDescriptor>>
     RMSNormOperationDescriptor::getTensorDescriptors() const
 {
@@ -306,7 +294,6 @@ std::shared_ptr<RMSNormOperationDescriptor> RMSNormOperationDescriptor::fromNode
     desc->_computeDataType = nodeT.compute_data_type;
     desc->_name = nodeT.name;
 
-    // Required tensors
     desc->_xDesc = findTensorInMap(
         tensorMap, attrs->x_tensor_uid, "RMSNormOperationDescriptor::fromNode: X");
     desc->_scaleDesc = findTensorInMap(
@@ -316,7 +303,6 @@ std::shared_ptr<RMSNormOperationDescriptor> RMSNormOperationDescriptor::fromNode
     desc->_yDesc = findTensorInMap(
         tensorMap, attrs->y_tensor_uid, "RMSNormOperationDescriptor::fromNode: Y");
 
-    // Optional tensors
     if(attrs->bias_tensor_uid.has_value())
     {
         desc->_biasDesc = findTensorInMap(tensorMap,

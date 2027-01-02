@@ -748,7 +748,6 @@ public:
         {
             return false;
         }
-        // Compare pass-by-value scalar variants
         if(this->_value != other._value)
         {
             return false;

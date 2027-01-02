@@ -60,7 +60,6 @@ class DescriptorGenerator:
             lines.append("# Node source and unit tests are handwritten.")
         lines.append("")
 
-        # --- HPP additions ---
         lines.append("=" * 72)
         lines.append(f"# {cn}.hpp — Add these to the class declaration")
         lines.append("=" * 72)
@@ -80,7 +79,6 @@ class DescriptorGenerator:
         lines.append("    std::string _name;")
         lines.append("")
 
-        # --- CPP additions ---
         lines.append("=" * 72)
         lines.append(f"# {cn}.cpp — Add these changes")
         lines.append("=" * 72)
@@ -130,10 +128,8 @@ class DescriptorGenerator:
 
         lines.append("# 6. Add fromNode() implementation (at end of file):")
         content = self._render_template("descriptor.cpp.j2", config)
-        # Extract fromNode from the rendered output
         from_node_start = content.find(f"std::shared_ptr<{cn}> {cn}::fromNode(")
         if from_node_start >= 0:
-            # Find the closing brace
             brace_depth = 0
             i = content.index("{", from_node_start)
             for j in range(i, len(content)):
@@ -204,7 +200,6 @@ class DescriptorGenerator:
         """Render backend templates and write to output_dir. Returns list of written files."""
         written = []
 
-        # Template -> output path mapping
         file_templates = {
             "descriptor.hpp.j2": Path("backend/src/descriptors")
             / config.header_filename,
@@ -242,17 +237,14 @@ class DescriptorGenerator:
             out_path.write_text(content)
             written.append(f"fragments/{filename}")
 
-        # Generate descriptor lifting additions (manual insertion guide)
         additions = self._render_descriptor_lifting_additions(config)
         additions_path = fragments_dir / "descriptor_lifting_additions.txt"
         additions_path.write_text(additions)
         written.append("fragments/descriptor_lifting_additions.txt")
 
-        # Mode enum plumbing (only for fields with enum_def)
         if config.generatable_mode_fields:
             written += self.render_mode_enums(config, output_dir)
 
-        # Generate constants file (when constants_include is not set — no pre-existing header)
         if not config.test_data.constants_include:
             written += self._render_constants(config, output_dir)
 
@@ -297,7 +289,6 @@ class DescriptorGenerator:
             out_path.write_text(content)
             written.append(rel_path.as_posix())
 
-        # Frontend fragment templates
         fragment_templates = {
             "fragments/graph_method.j2": "graph_method.txt",
             "fragments/graph_includes.j2": "graph_includes.txt",
@@ -327,7 +318,6 @@ class DescriptorGenerator:
         written = []
 
         for df in config.generatable_mode_fields:
-            # Backend header (new file)
             header_path = (
                 output_dir / "backend" / "include" / df.enum_def.backend_header
             )
@@ -336,7 +326,6 @@ class DescriptorGenerator:
             header_path.write_text(content)
             written.append(f"backend/include/{df.enum_def.backend_header}")
 
-            # Backend plumbing fragment
             fragments_dir = output_dir / "fragments"
             fragments_dir.mkdir(parents=True, exist_ok=True)
 
@@ -347,7 +336,6 @@ class DescriptorGenerator:
             backend_frag.write_text(content)
             written.append(f"fragments/mode_backend_plumbing_{df.name}.txt")
 
-            # Frontend plumbing fragment
             frontend_frag = fragments_dir / f"mode_frontend_plumbing_{df.name}.txt"
             content = self._render_mode_template(
                 "fragments/mode_frontend_plumbing.j2", config, df
@@ -355,7 +343,6 @@ class DescriptorGenerator:
             frontend_frag.write_text(content)
             written.append(f"fragments/mode_frontend_plumbing_{df.name}.txt")
 
-            # Frontend converter test fragment
             frontend_test_frag = fragments_dir / f"mode_frontend_tests_{df.name}.txt"
             content = self._render_mode_template(
                 "fragments/mode_frontend_tests.j2", config, df

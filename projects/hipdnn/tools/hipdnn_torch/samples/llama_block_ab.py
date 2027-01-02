@@ -60,7 +60,6 @@ def build_llama(torch, dim, heads, kv_heads, mlp, seq, layers, device, dtype):
     assert heads % kv_heads == 0, "heads must be a multiple of kv_heads (GQA)"
     n_rep = heads // kv_heads
 
-    # ---- RoPE tables (elementwise; not a routed op) ---------------------------
     inv_freq = 1.0 / (
         10000.0 ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim)
     )
@@ -186,7 +185,6 @@ def main() -> int:
         with torch.no_grad():
             return model(x)
 
-    # ---- correctness: native vs injected on identical input/weights ----------
     with torch.no_grad():
         hipdnn_torch.uninstall()
         y_native = fwd().float()
@@ -214,7 +212,6 @@ def main() -> int:
     print(hipdnn_torch.report(ops))
     print()
 
-    # ---- A/B forward wall-clock -----------------------------------------------
     def timed():
         with torch.no_grad():
             for _ in range(warmup):

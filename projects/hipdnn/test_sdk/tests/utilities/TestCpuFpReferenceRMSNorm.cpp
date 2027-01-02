@@ -75,7 +75,6 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormFwdSanityValidationNchw)
     Tensor<double> outputTensor(dims);
     Tensor<double> scaleTensor(dims); // full-shape scale
 
-    // x = [1, 2, 3, 4] across 4 channels at a single spatial position
     inputTensor.setHostValue(1.0, 0, 0, 0, 0);
     inputTensor.setHostValue(2.0, 0, 1, 0, 0);
     inputTensor.setHostValue(3.0, 0, 2, 0, 0);
@@ -120,7 +119,6 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormFwdWithInvRms)
     Tensor<double> scaleTensor(dims); // full-shape scale
     Tensor<float> invRmsTensor({1, 1, 1, 1});
 
-    // x = [1, 2, 3, 4] across 4 channels
     inputTensor.setHostValue(1.0, 0, 0, 0, 0);
     inputTensor.setHostValue(2.0, 0, 1, 0, 0);
     inputTensor.setHostValue(3.0, 0, 2, 0, 0);
@@ -164,14 +162,11 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormFwdPartialSuffixScale)
     Tensor<double> scaleTensor(scaleDims);
     Tensor<float> invRmsTensor(invRmsDims);
 
-    // Channel 0: x = [1, 2]
     inputTensor.setHostValue(1.0, 0, 0, 0, 0);
     inputTensor.setHostValue(2.0, 0, 0, 0, 1);
-    // Channel 1: x = [3, 4]
     inputTensor.setHostValue(3.0, 0, 1, 0, 0);
     inputTensor.setHostValue(4.0, 0, 1, 0, 1);
 
-    // Scale broadcasts over (N, C, H), varies over W: [1.0, 2.0].
     scaleTensor.setHostValue(1.0, 0, 0, 0, 0);
     scaleTensor.setHostValue(2.0, 0, 0, 0, 1);
 
@@ -286,11 +281,8 @@ TEST(TestCpuFpReferenceRMSNorm, RMSNormFwdWithBias)
     Tensor<float> scaleTensor(dims); // full-shape scale
     Tensor<float> biasTensor(dims); // full-shape bias
 
-    // Constant input: all 1s so rms = sqrt(1 + eps) ~ 1
     inputTensor.fillWithValue(1.0f);
 
-    // Per-channel scale/bias (replicated across the spatial positions).
-    // channel 0: scale=2, bias=0.5
     scaleTensor.setHostValue(2.0f, 0, 0, 0, 0);
     scaleTensor.setHostValue(2.0f, 0, 0, 0, 1);
     scaleTensor.setHostValue(2.0f, 0, 0, 1, 0);
@@ -320,12 +312,10 @@ TEST(TestCpuFpReferenceRMSNorm, RMSNormFwdWithBias)
     const float expectedC1 = 3.0f + -1.0f; // 2.0
 
     const auto tolerance = 1e-5f;
-    // Channel 0 outputs
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 0), expectedC0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 1), expectedC0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 1, 0), expectedC0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 1, 1), expectedC0, tolerance);
-    // Channel 1 outputs
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 0, 0), expectedC1, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 0, 1), expectedC1, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 1, 0), expectedC1, tolerance);
@@ -363,7 +353,6 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormFwdDegenerateAllOnesNonBatch)
 
 TEST(TestCpuFpReferenceRMSNorm, RMSNormFwdBiasIsOptional)
 {
-    // Passing nullptr bias should give the same result as no-bias call
     const std::vector<int64_t> dims = {1, 1, 2, 2};
 
     Tensor<float> inputTensor(dims);
@@ -403,31 +392,26 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormFwdScaleNormAxis2)
     Tensor<double> outputTensor({2, 2, 2, 2});
     Tensor<double> scaleTensor({1, 1, 2, 2});
 
-    // Batch 0, Channel 0
     inputTensor.setHostValue(1.0, 0, 0, 0, 0);
     inputTensor.setHostValue(2.0, 0, 0, 0, 1);
     inputTensor.setHostValue(1.0, 0, 0, 1, 0);
     inputTensor.setHostValue(2.0, 0, 0, 1, 1);
 
-    // Batch 0, Channel 1
     inputTensor.setHostValue(3.0, 0, 1, 0, 0);
     inputTensor.setHostValue(4.0, 0, 1, 0, 1);
     inputTensor.setHostValue(3.0, 0, 1, 1, 0);
     inputTensor.setHostValue(4.0, 0, 1, 1, 1);
 
-    // Batch 1, Channel 0
     inputTensor.setHostValue(1.0, 1, 0, 0, 0);
     inputTensor.setHostValue(2.0, 1, 0, 0, 1);
     inputTensor.setHostValue(1.0, 1, 0, 1, 0);
     inputTensor.setHostValue(2.0, 1, 0, 1, 1);
 
-    // Batch 1, Channel 1
     inputTensor.setHostValue(3.0, 1, 1, 0, 0);
     inputTensor.setHostValue(4.0, 1, 1, 0, 1);
     inputTensor.setHostValue(3.0, 1, 1, 1, 0);
     inputTensor.setHostValue(4.0, 1, 1, 1, 1);
 
-    // Scale broadcasts over (N, C); varies over (H, W).
     scaleTensor.setHostValue(2.0, 0, 0, 0, 0);
     scaleTensor.setHostValue(2.5, 0, 0, 0, 1);
     scaleTensor.setHostValue(3.0, 0, 0, 1, 0);
@@ -447,25 +431,21 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormFwdScaleNormAxis2)
 
     // y[n, c, h, w] = scale[0, 0, h, w] * x[n, c, h, w] * invRms[n, c, 0, 0]
 
-    // Batch 0, Channel 0
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 0), 1.0 * invRmsC0 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 1), 2.0 * invRmsC0 * 2.5, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 1, 0), 1.0 * invRmsC0 * 3.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 1, 1), 2.0 * invRmsC0 * 3.5, tolerance);
 
-    // Batch 0, Channel 1
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 0, 0), 3.0 * invRmsC1 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 0, 1), 4.0 * invRmsC1 * 2.5, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 1, 0), 3.0 * invRmsC1 * 3.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 1, 1), 4.0 * invRmsC1 * 3.5, tolerance);
 
-    // Batch 1, Channel 0
     EXPECT_NEAR(outputTensor.getHostValue(1, 0, 0, 0), 1.0 * invRmsC0 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 0, 0, 1), 2.0 * invRmsC0 * 2.5, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 0, 1, 0), 1.0 * invRmsC0 * 3.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 0, 1, 1), 2.0 * invRmsC0 * 3.5, tolerance);
 
-    // Batch 1, Channel 1
     EXPECT_NEAR(outputTensor.getHostValue(1, 1, 0, 0), 3.0 * invRmsC1 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 1, 0, 1), 4.0 * invRmsC1 * 2.5, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 1, 1, 0), 3.0 * invRmsC1 * 3.0, tolerance);
@@ -478,25 +458,21 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormFwdScaleNormAxis3)
     Tensor<double> outputTensor({2, 2, 2, 2});
     Tensor<double> scaleTensor({1, 1, 1, 2});
 
-    // Batch 0, Channel 0
     inputTensor.setHostValue(1.0, 0, 0, 0, 0);
     inputTensor.setHostValue(2.0, 0, 0, 0, 1);
     inputTensor.setHostValue(1.0, 0, 0, 1, 0);
     inputTensor.setHostValue(2.0, 0, 0, 1, 1);
 
-    // Batch 0, Channel 1
     inputTensor.setHostValue(3.0, 0, 1, 0, 0);
     inputTensor.setHostValue(4.0, 0, 1, 0, 1);
     inputTensor.setHostValue(3.0, 0, 1, 1, 0);
     inputTensor.setHostValue(4.0, 0, 1, 1, 1);
 
-    // Batch 1, Channel 0
     inputTensor.setHostValue(1.0, 1, 0, 0, 0);
     inputTensor.setHostValue(2.0, 1, 0, 0, 1);
     inputTensor.setHostValue(1.0, 1, 0, 1, 0);
     inputTensor.setHostValue(2.0, 1, 0, 1, 1);
 
-    // Batch 1, Channel 1
     inputTensor.setHostValue(3.0, 1, 1, 0, 0);
     inputTensor.setHostValue(4.0, 1, 1, 0, 1);
     inputTensor.setHostValue(3.0, 1, 1, 1, 0);
@@ -521,25 +497,21 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormFwdScaleNormAxis3)
 
     // y[n, c, h, w] = scale[0, 0, 0, w] * x[n, c, h, w] * invRms[n, c, h, 0]
 
-    // Batch 0, Channel 0
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 0), 1.0 * invRmsC0 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 1), 2.0 * invRmsC0 * 2.5, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 1, 0), 1.0 * invRmsC0 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 1, 1), 2.0 * invRmsC0 * 2.5, tolerance);
 
-    // Batch 0, Channel 1
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 0, 0), 3.0 * invRmsC1 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 0, 1), 4.0 * invRmsC1 * 2.5, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 1, 0), 3.0 * invRmsC1 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 1, 1, 1), 4.0 * invRmsC1 * 2.5, tolerance);
 
-    // Batch 1, Channel 0
     EXPECT_NEAR(outputTensor.getHostValue(1, 0, 0, 0), 1.0 * invRmsC0 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 0, 0, 1), 2.0 * invRmsC0 * 2.5, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 0, 1, 0), 1.0 * invRmsC0 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 0, 1, 1), 2.0 * invRmsC0 * 2.5, tolerance);
 
-    // Batch 1, Channel 1
     EXPECT_NEAR(outputTensor.getHostValue(1, 1, 0, 0), 3.0 * invRmsC1 * 2.0, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 1, 0, 1), 4.0 * invRmsC1 * 2.5, tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(1, 1, 1, 0), 3.0 * invRmsC1 * 2.0, tolerance);
@@ -728,7 +700,6 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormBwdSanityValidation)
     Tensor<double> dscale(dims);
     Tensor<double> invRms({1, 1, 1, 1});
 
-    // Inputs: x = [1, 2, 3, 4], scale = [1, 1, 1, 1], dy = [0.1, 0.2, 0.3, 0.4]
     for(int i = 0; i < 4; i++)
     {
         x.setHostValue(static_cast<double>(i + 1), 0, i, 0, 0);
@@ -736,11 +707,9 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormBwdSanityValidation)
         scale.setHostValue(1.0, 0, i, 0, 0);
     }
 
-    // Forward stats: mean(x^2) = 7.5
     const double invRmsVal = 1.0 / std::sqrt(7.5 + epsilon);
     invRms.setHostValue(invRmsVal, 0, 0, 0, 0);
 
-    // Manual gradient calculation:
     // 1. Dot product: sum(dy * scale * x) = (0.1*1*1 + 0.2*1*2 + 0.3*1*3 + 0.4*1*4) = 0.1+0.4+0.9+1.6 = 3.0
     // 2. Mean projection: m = 3.0 / 4 = 0.75
     // 3. dx[i] = (dy[i]*scale[i]*invRms) - (m * x[i] * invRms^3)
@@ -790,7 +759,6 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormBwdDbiasValidation)
 
     CpuFpReferenceRMSNorm::backward(dy, x, scale, invRms, dx, dscale, &dbias);
 
-    // dbias is simply the sum of dy over the batch. Since batch=1, dbias == dy.
     EXPECT_NEAR(dbias.getHostValue(0, 0, 0, 0), 0.5, 1e-10);
     EXPECT_NEAR(dbias.getHostValue(0, 1, 0, 0), 0.5, 1e-10);
 }
@@ -808,23 +776,19 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormBwdPartialSuffixScale)
     Tensor<double> dscale(scaleDims);
     Tensor<double> invRms(invRmsDims);
 
-    // C=0: x=[1, 2], dy=[0.1, 0.1]
     x.setHostValue(1.0, 0, 0, 0, 0);
     x.setHostValue(2.0, 0, 0, 0, 1);
     dy.setHostValue(0.1, 0, 0, 0, 0);
     dy.setHostValue(0.1, 0, 0, 0, 1);
 
-    // C=1: x=[3, 4], dy=[0.2, 0.2]
     x.setHostValue(3.0, 0, 1, 0, 0);
     x.setHostValue(4.0, 0, 1, 0, 1);
     dy.setHostValue(0.2, 0, 1, 0, 0);
     dy.setHostValue(0.2, 0, 1, 0, 1);
 
-    // Scale varies over scale: [1.0, 0.5]
     scale.setHostValue(1.0, 0, 0, 0, 0);
     scale.setHostValue(0.5, 0, 0, 0, 1);
 
-    // Pre-calculated invRms (mean(1,4) = 2.5, mean(9,16) = 12.5)
     const double invRmsC0 = 1.0 / std::sqrt(2.5);
     const double invRmsC1 = 1.0 / std::sqrt(12.5);
     invRms.setHostValue(invRmsC0, 0, 0, 0, 0);
@@ -841,7 +805,6 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormBwdPartialSuffixScale)
     EXPECT_NEAR(dscale.getHostValue(0, 0, 0, 0), expectedDs0, 1e-10);
     EXPECT_NEAR(dscale.getHostValue(0, 0, 0, 1), expectedDs1, 1e-10);
 
-    // For C=0: x=[1, 2], dy=[0.1, 0.1], scale=[1.0, 0.5], N=2
     // sum(dy*w*x) = (0.1*1.0*1.0) + (0.1*0.5*2.0) = 0.1 + 0.1 = 0.2
     // m_C0 = 0.2 / 2 = 0.1
     const double mC0 = 0.1;

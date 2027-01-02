@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized MoeGroupedMatmulBwdOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedMoeGroupedMatmulBwdOp(HipdnnBackendDescriptor* doutputDesc,
                                          HipdnnBackendDescriptor* tokenDesc,
@@ -175,7 +174,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmulBwd, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -188,7 +186,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmulBwd, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 4);
 
-    // Verify tensor attributes
     verifyTensor(findTensorByUid(*graphT, K_MOE_GROUPED_MATMUL_BWD_TENSOR_DOUTPUT_UID),
                  K_MOE_GROUPED_MATMUL_BWD_TENSOR_DOUTPUT_UID,
                  toVec(K_MOE_GROUPED_MATMUL_BWD_TENSOR_DOUTPUT_DIMS),
@@ -210,21 +207,18 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmulBwd, BuildFromSingleOperation)
                  toVec(K_MOE_GROUPED_MATMUL_BWD_TENSOR_DWEIGHT_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node attributes
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::MoeGroupedMatmulBwdAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsMoeGroupedMatmulBwdAttributes();
     ASSERT_NE(attrs, nullptr);
     EXPECT_EQ(graphT->nodes[0]->compute_data_type, DataType::FLOAT);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->doutput_tensor_uid, K_MOE_GROUPED_MATMUL_BWD_TENSOR_DOUTPUT_UID);
     EXPECT_EQ(attrs->token_tensor_uid, K_MOE_GROUPED_MATMUL_BWD_TENSOR_TOKEN_UID);
     EXPECT_EQ(attrs->first_token_offset_tensor_uid,
               K_MOE_GROUPED_MATMUL_BWD_TENSOR_FIRST_TOKEN_OFFSET_UID);
     EXPECT_EQ(attrs->dweight_tensor_uid, K_MOE_GROUPED_MATMUL_BWD_TENSOR_DWEIGHT_UID);
 
-    // Verify default node name is empty
     EXPECT_TRUE(graphT->nodes[0]->name.empty());
 }
 
@@ -358,12 +352,10 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmulBwd, OperationNameRoundTripThroughLift
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -375,7 +367,6 @@ TEST_F(TestGraphDescriptorMoeGroupedMatmulBwd, OperationNameRoundTripThroughLift
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 

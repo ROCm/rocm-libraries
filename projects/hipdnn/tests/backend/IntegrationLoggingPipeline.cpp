@@ -14,7 +14,6 @@
 
 namespace fs = std::filesystem;
 
-// Test fixture that enables logging to a temp file
 class IntegrationGpuLoggingPipeline : public ::testing::Test
 {
 protected:
@@ -22,7 +21,6 @@ protected:
 
     void SetUp() override
     {
-        // Create temp log file path
         _logFile = fs::temp_directory_path() / "hipdnn_test_log.txt";
 
         hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_LEVEL", "info");
@@ -41,7 +39,6 @@ protected:
     }
 };
 
-// Test that handle creation/destruction logging doesn't crash
 TEST_F(IntegrationGpuLoggingPipeline, HandleLogging)
 {
     SKIP_IF_NO_DEVICES();
@@ -56,7 +53,6 @@ TEST_F(IntegrationGpuLoggingPipeline, HandleLogging)
     ASSERT_EQ(destroyStatus, HIPDNN_STATUS_SUCCESS);
 }
 
-// Test that stream logging (logHipDeviceInfo) doesn't crash with real HIP stream
 TEST_F(IntegrationGpuLoggingPipeline, StreamLogging)
 {
     SKIP_IF_NO_DEVICES();
@@ -67,7 +63,6 @@ TEST_F(IntegrationGpuLoggingPipeline, StreamLogging)
     hipStream_t stream;
     ASSERT_EQ(hipStreamCreate(&stream), hipSuccess) << "Failed to create HIP stream.";
 
-    // This should trigger logHipDeviceInfo() with a real stream
     const auto setStreamStatus = hipdnnSetStream(handle, stream);
     ASSERT_EQ(setStreamStatus, HIPDNN_STATUS_SUCCESS);
 
@@ -75,7 +70,6 @@ TEST_F(IntegrationGpuLoggingPipeline, StreamLogging)
     ASSERT_EQ(hipStreamDestroy(stream), hipSuccess) << "Failed to destroy HIP stream.";
 }
 
-// Test that descriptor logging (toString via logPtr) doesn't crash
 TEST_F(IntegrationGpuLoggingPipeline, DescriptorLogging)
 {
     SKIP_IF_NO_DEVICES();
@@ -100,7 +94,6 @@ TEST_F(IntegrationGpuLoggingPipeline, DescriptorLogging)
     }
 }
 
-// Test that finalize logging with descriptor details doesn't crash
 TEST_F(IntegrationGpuLoggingPipeline, FinalizeLogging)
 {
     SKIP_IF_NO_DEVICES();
@@ -118,12 +111,9 @@ TEST_F(IntegrationGpuLoggingPipeline, FinalizeLogging)
     hipdnnDestroy(handle);
 }
 
-// Test that enum formatting in logs doesn't crash
 TEST_F(IntegrationGpuLoggingPipeline, EnumFormatting)
 {
     SKIP_IF_NO_DEVICES();
-
-    // Exercise various enum types through API calls that log them
 
     hipdnnBackendDescriptor_t descriptor = nullptr;
     auto status
@@ -161,7 +151,6 @@ TEST_F(IntegrationGpuLoggingPipeline, EnumFormatting)
     hipdnnDestroy(handle);
 }
 
-// Test that error status logging formats correctly
 TEST_F(IntegrationGpuLoggingPipeline, ErrorStatusLogging)
 {
     SKIP_IF_NO_DEVICES();
@@ -169,17 +158,14 @@ TEST_F(IntegrationGpuLoggingPipeline, ErrorStatusLogging)
     // Intentionally cause errors to test error logging paths
     // These should log hipdnnStatus_t enum values
 
-    // Null pointer error
     auto status = hipdnnCreate(nullptr);
     ASSERT_EQ(status, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 
-    // Invalid descriptor type
     hipdnnBackendDescriptor_t descriptor = nullptr;
     status = hipdnnBackendCreateDescriptor(HIPDNN_INVALID_TYPE_EXT, &descriptor);
     ASSERT_EQ(status, HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// Test full workflow with all logging points
 TEST_F(IntegrationGpuLoggingPipeline, FullWorkflowLogging)
 {
     SKIP_IF_NO_DEVICES();

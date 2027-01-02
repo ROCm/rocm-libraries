@@ -35,7 +35,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized BatchnormInferenceVarianceExtOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedBatchnormInferenceVarianceExtOp(HipdnnBackendDescriptor* xDesc,
                                                    HipdnnBackendDescriptor* meanDesc,
@@ -165,7 +164,6 @@ TEST_F(TestGraphDescriptorBatchnormInferenceVarianceExt, BuildFromSingleOperatio
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -178,14 +176,12 @@ TEST_F(TestGraphDescriptorBatchnormInferenceVarianceExt, BuildFromSingleOperatio
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 7);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type,
               NodeAttributes::BatchnormInferenceAttributesVarianceExt);
 
     auto* attrs = graphT->nodes[0]->attributes.AsBatchnormInferenceAttributesVarianceExt();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->x_tensor_uid, K_BN_INF_VAR_EXT_X_UID);
     EXPECT_EQ(attrs->mean_tensor_uid, K_BN_INF_VAR_EXT_MEAN_UID);
     EXPECT_EQ(attrs->variance_tensor_uid, K_BN_INF_VAR_EXT_VARIANCE_UID);
@@ -336,7 +332,6 @@ TEST_F(TestGraphDescriptorBatchnormInferenceVarianceExt, OperationNameRoundTripT
 
     ASSERT_EQ(graphT->nodes.size(), 1);
 
-    // Lift with fromNode
     std::unordered_map<int64_t, std::shared_ptr<TensorDescriptor>> tensorMap;
     for(const auto& t : graphT->tensors)
     {
@@ -346,7 +341,6 @@ TEST_F(TestGraphDescriptorBatchnormInferenceVarianceExt, OperationNameRoundTripT
     const auto liftedOp = NodeFactory::createOperationFromNode(*graphT->nodes[0], tensorMap);
     ASSERT_NE(liftedOp, nullptr);
 
-    // Re-serialize
     const auto rebuiltNode = liftedOp->asGraphOperation()->buildNode();
     ASSERT_NE(rebuiltNode, nullptr);
     EXPECT_EQ(rebuiltNode->name, "test_lifting_name");

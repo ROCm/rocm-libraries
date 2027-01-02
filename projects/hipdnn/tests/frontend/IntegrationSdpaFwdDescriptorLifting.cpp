@@ -121,16 +121,13 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, BasicSdpaFwdRoundTrip)
     result = liftedGraph->fromBackendDescriptor(rawDesc);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 4u);
 
-    // Verify q tensor
     ASSERT_NE(tensorMap.count(K_SDPA_TENSOR_Q_UID), 0u);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_Q_UID]->get_uid(), K_SDPA_TENSOR_Q_UID);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_Q_UID]->get_name(), "q");
@@ -138,7 +135,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, BasicSdpaFwdRoundTrip)
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_Q_UID]->get_stride(), toVec(K_SDPA_TENSOR_Q_STRIDES));
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_Q_UID]->get_data_type(), DataType::FLOAT);
 
-    // Verify k tensor
     ASSERT_NE(tensorMap.count(K_SDPA_TENSOR_K_UID), 0u);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_K_UID]->get_uid(), K_SDPA_TENSOR_K_UID);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_K_UID]->get_name(), "k");
@@ -146,7 +142,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, BasicSdpaFwdRoundTrip)
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_K_UID]->get_stride(), toVec(K_SDPA_TENSOR_K_STRIDES));
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_K_UID]->get_data_type(), DataType::FLOAT);
 
-    // Verify v tensor
     ASSERT_NE(tensorMap.count(K_SDPA_TENSOR_V_UID), 0u);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_V_UID]->get_uid(), K_SDPA_TENSOR_V_UID);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_V_UID]->get_name(), "v");
@@ -154,7 +149,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, BasicSdpaFwdRoundTrip)
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_V_UID]->get_stride(), toVec(K_SDPA_TENSOR_V_STRIDES));
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_V_UID]->get_data_type(), DataType::FLOAT);
 
-    // Verify o tensor
     ASSERT_NE(tensorMap.count(K_SDPA_TENSOR_O_UID), 0u);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_O_UID]->get_uid(), K_SDPA_TENSOR_O_UID);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_O_UID]->get_name(), "o");
@@ -162,17 +156,14 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, BasicSdpaFwdRoundTrip)
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_O_UID]->get_stride(), toVec(K_SDPA_TENSOR_O_STRIDES));
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_O_UID]->get_data_type(), DataType::FLOAT);
 
-    // Verify sub-node count and type
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u) << "Expected 1 operation node in lifted graph";
 
     auto* opNode = dynamic_cast<SdpaFwdNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr) << "Expected a SdpaFwdNode";
 
-    // Verify diagonal alignment (direct member access, no getter)
     EXPECT_EQ(opNode->attributes.diagonal_alignment, DiagonalAlignment::TOP_LEFT);
 
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 }
 
@@ -215,21 +206,16 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, SdpaFwdTensorSharingPreserved)
     auto* opNode = dynamic_cast<SdpaFwdNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify the tensor scale is restored and shared with the tensor map.
     ASSERT_NE(opNode->attributes.get_attn_scale(), nullptr);
     EXPECT_EQ(opNode->attributes.get_attn_scale()->get_uid(), K_SDPA_TENSOR_SCALE_UID);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_SCALE_UID].get(), opNode->attributes.get_attn_scale().get());
     EXPECT_FALSE(opNode->attributes.attn_scale_value.has_value());
-    // Verify q tensor sharing
     EXPECT_EQ(opNode->attributes.get_q()->get_uid(), K_SDPA_TENSOR_Q_UID);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_Q_UID].get(), opNode->attributes.get_q().get());
-    // Verify k tensor sharing
     EXPECT_EQ(opNode->attributes.get_k()->get_uid(), K_SDPA_TENSOR_K_UID);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_K_UID].get(), opNode->attributes.get_k().get());
-    // Verify v tensor sharing
     EXPECT_EQ(opNode->attributes.get_v()->get_uid(), K_SDPA_TENSOR_V_UID);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_V_UID].get(), opNode->attributes.get_v().get());
-    // Verify o tensor sharing
     EXPECT_EQ(opNode->attributes.get_o()->get_uid(), K_SDPA_TENSOR_O_UID);
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_O_UID].get(), opNode->attributes.get_o().get());
 }
@@ -244,7 +230,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, SdpaFwdLiftWithoutFinalization)
     auto result = originalGraph->validate();
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Serialize to binary via the frontend
     auto [data, serErr] = originalGraph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     ASSERT_FALSE(data.empty());
@@ -258,25 +243,20 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, SdpaFwdLiftWithoutFinalization)
     result = liftedGraph->fromBackendDescriptor(graphDesc.get());
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* opNode = dynamic_cast<SdpaFwdNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify diagonal alignment
     EXPECT_EQ(opNode->attributes.diagonal_alignment, DiagonalAlignment::TOP_LEFT);
 
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 
-    // Verify tensor dims and strides
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 4u);
 
@@ -384,7 +364,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, SdpaFwdWithCompatibleOptionalAttribu
     result = liftedGraph->fromBackendDescriptor(rawDesc);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify node attributes on the lifted SdpaFwdNode
     auto& liftedNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(liftedNodes.size(), 1u);
     auto* liftedNode = dynamic_cast<SdpaFwdNode*>(liftedNodes[0].get());
@@ -546,7 +525,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, AutoAssignedUidsPreservedInRoundTrip
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    // Create tensors WITHOUT explicit UIDs
     const auto q = std::make_shared<TensorAttributes>();
     q->set_name("Q").set_data_type(DataType::FLOAT);
     q->set_dim(toVec(K_SDPA_TENSOR_Q_DIMS)).set_stride(toVec(K_SDPA_TENSOR_Q_STRIDES));
@@ -588,7 +566,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, AutoAssignedUidsPreservedInRoundTrip
     }
     EXPECT_EQ(uids.size(), tensorMap.size()) << "Auto-assigned tensor UIDs are not unique";
 
-    // Verify the node references resolve to tensors in the map
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
     auto* sdpaNode = dynamic_cast<SdpaFwdNode*>(subNodes[0].get());
@@ -617,13 +594,11 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, SdpaFwdDeserializeViaBackendWithHand
     result = liftedGraph->deserialize(_handle, data);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level data types and name
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_name(), "SdpaFwdLiftingTestGraph");
 
-    // Verify tensors
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 4u);
 
@@ -636,7 +611,6 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, SdpaFwdDeserializeViaBackendWithHand
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_O_UID]->get_dim(), toVec(K_SDPA_TENSOR_O_DIMS));
     EXPECT_EQ(tensorMap[K_SDPA_TENSOR_O_UID]->get_name(), "o");
 
-    // Verify the node is an SdpaFwdNode with the correct operation name
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
     auto* sdpaNode = dynamic_cast<SdpaFwdNode*>(subNodes[0].get());
@@ -655,24 +629,20 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, JsonRoundTripWithHandle)
     auto result = originalGraph->validate();
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Serialize to JSON (auto-lowers internally)
     std::string jsonData;
     result = originalGraph->serialize(jsonData);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     ASSERT_FALSE(jsonData.empty());
 
-    // Deserialize from JSON with handle
     const auto liftedGraph = std::make_shared<TestableGraph>();
     result = liftedGraph->deserialize(_handle, jsonData);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level attributes
     EXPECT_EQ(liftedGraph->get_name(), "SdpaFwdLiftingTestGraph");
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID
     const auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 4u);
 
@@ -701,17 +671,14 @@ TEST_F(IntegrationSdpaFwdDescriptorLifting, JsonRoundTripWithHandle)
                                       toVec(K_SDPA_TENSOR_O_STRIDES),
                                       DataType::FLOAT);
 
-    // Verify sub-node count and type
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u) << "Expected 1 operation node in lifted graph";
 
     auto* opNode = dynamic_cast<SdpaFwdNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr) << "Expected a SdpaFwdNode";
 
-    // Verify diagonal alignment
     EXPECT_EQ(opNode->attributes.diagonal_alignment, DiagonalAlignment::TOP_LEFT);
 
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 }
 

@@ -20,7 +20,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::SdpaBackwardAttributes& attributes)
 {
-    // Required input tensors
     std::shared_ptr<graph::TensorAttributes> qTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, tensorMap, qTensor, "SDPA bprop Q"));
@@ -54,7 +53,6 @@ namespace hipdnn_frontend::detail
                                                "SDPA bprop Stats"));
     attributes.set_stats(statsTensor);
 
-    // Required output tensors
     std::shared_ptr<graph::TensorAttributes> dqTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_SDPA_BWD_DQ_EXT, tensorMap, dqTensor, "SDPA bprop dQ"));
@@ -70,7 +68,6 @@ namespace hipdnn_frontend::detail
         opDesc, HIPDNN_ATTR_OPERATION_SDPA_BWD_DV_EXT, tensorMap, dvTensor, "SDPA bprop dV"));
     attributes.set_dv(dvTensor);
 
-    // Optional input tensors
     std::shared_ptr<graph::TensorAttributes> scaleTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT,
@@ -180,7 +177,6 @@ namespace hipdnn_frontend::detail
         attributes.set_sink_token(sinkTensor);
     }
 
-    // Optional output tensor
     std::shared_ptr<graph::TensorAttributes> dbiasTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_BWD_DBIAS_EXT,
@@ -214,7 +210,6 @@ namespace hipdnn_frontend::detail
         attributes.set_rng_dump(rngDumpTensor);
     }
 
-    // Boolean scalars — plain bool members, so unpack into optional and apply default
     {
         std::optional<bool> opt;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -263,7 +258,6 @@ namespace hipdnn_frontend::detail
         attributes.is_deterministic_algorithm = opt.value_or(false);
     }
 
-    // Optional float scalars
     HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
                                                        HIPDNN_ATTR_SDPA_BWD_DROPOUT_PROBABILITY_EXT,
                                                        HIPDNN_TYPE_FLOAT,
@@ -275,7 +269,6 @@ namespace hipdnn_frontend::detail
                                                        attributes.attn_scale_value,
                                                        "SDPA bprop attn_scale_value"));
 
-    // Optional int64 scalars
     HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
                                                        HIPDNN_ATTR_SDPA_BWD_LEFT_BOUND_EXT,
                                                        HIPDNN_TYPE_INT64,
@@ -298,7 +291,6 @@ namespace hipdnn_frontend::detail
                                         attributes.max_total_seq_len_kv,
                                         "SDPA bprop max_total_seq_len_kv"));
 
-    // Diagonal alignment
     hipdnnDiagonalAlignment_t diagAlign{};
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(opDesc,
                                                HIPDNN_ATTR_SDPA_BWD_DIAGONAL_ALIGNMENT_EXT,
@@ -312,7 +304,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_diagonal_alignment(alignVal);
 
-    // Compute data type
     auto [dt, dtErr]
         = unpackGraphDataType(opDesc, HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT, "SDPA bprop math prec");
     if(dtErr.is_bad())
@@ -321,7 +312,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

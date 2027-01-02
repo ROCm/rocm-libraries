@@ -91,8 +91,6 @@ const HeuristicPluginFunctionTable& staticOrderingAbi()
 
 } // namespace
 
-// ========== Built-in metadata exposed via the wrapper ==========
-
 TEST_F(TestStaticOrderingBuiltIn, ReportsHeuristicPluginType)
 {
     EXPECT_EQ(_plugin->type(), HIPDNN_PLUGIN_TYPE_HEURISTIC);
@@ -106,8 +104,6 @@ TEST_F(TestStaticOrderingBuiltIn, EnumeratesSingleStaticOrderingPolicy)
     EXPECT_EQ(_plugin->getPolicyName(STATIC_ORDERING_POLICY_ID),
               "SelectionHeuristic::StaticOrdering");
 }
-
-// ========== Policy Descriptor Lifecycle (BAD_PARAM via raw ABI) ==========
 
 TEST(TestStaticOrderingBuiltInRejection, DescriptorCreateRejectsNullHandle)
 {
@@ -153,8 +149,6 @@ TEST_F(TestStaticOrderingBuiltIn, GetPolicyNameRejectsUnknownPolicyId)
     EXPECT_EQ(name, nullptr);
 }
 
-// ========== SetEngineIds ==========
-
 TEST_F(TestStaticOrderingBuiltIn, SetEngineIdsAcceptsValidIds)
 {
     const std::array<int64_t, 2> ids{MIOPEN_ENGINE_ID, CUSTOM_ENGINE_ID};
@@ -179,7 +173,6 @@ TEST_F(TestStaticOrderingBuiltIn, SetEngineIdsRejectsNullPointerWithCount)
               HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
 
-// ========== SetSerializedGraph ==========
 // StaticOrdering ignores the graph contents but validates the parameter shape.
 
 TEST_F(TestStaticOrderingBuiltIn, SetSerializedGraphAcceptsAnyBuffer)
@@ -202,8 +195,6 @@ TEST_F(TestStaticOrderingBuiltIn, SetSerializedGraphRejectsNullBufferStruct)
     EXPECT_EQ(staticOrderingAbi().policySetSerializedGraph(_desc, nullptr),
               HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
-
-// ========== Finalize ==========
 
 TEST(TestStaticOrderingBuiltInRejection, FinalizeRejectsNullDescriptor)
 {
@@ -246,8 +237,6 @@ TEST_F(TestStaticOrderingBuiltIn, FinalizeResetsByLastSetEngineIdsCall)
     EXPECT_FALSE(_plugin->finalize(_desc));
 }
 
-// ========== GetSortedEngineIds ==========
-
 TEST(TestStaticOrderingBuiltInRejection, GetSortedRejectsNullDescriptor)
 {
     size_t count = 0; // NOLINT(misc-const-correctness) — passed by-pointer, mutable required
@@ -283,7 +272,6 @@ TEST_F(TestStaticOrderingBuiltIn, GetSortedClipsToCallerProvidedCapacity)
     EXPECT_EQ(outBuf[1], CUSTOM_ENGINE_ID);
 }
 
-// ========== HIPDNN_HEUR_FALLBACK_ENGINE_ORDER ==========
 // The env replaces sortEngineIds: only listed engines are eligible, in env order.
 
 TEST_F(TestStaticOrderingBuiltIn, FallbackEnvBlankFallsBackToDefaultOrdering)
@@ -470,8 +458,6 @@ TEST_F(TestStaticOrderingBuiltIn, FallbackEnvResolvesARegisteredName)
     ASSERT_EQ(sorted.size(), 1u);
     EXPECT_EQ(sorted[0], MIOPEN_ENGINE_ID);
 }
-
-// ========== Logging callback / getLastErrorString ABI shape ==========
 
 namespace
 {

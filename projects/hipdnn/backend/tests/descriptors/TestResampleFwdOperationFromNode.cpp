@@ -26,10 +26,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// ResampleFwdOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestResampleFwdOperationFromNode : public ::testing::Test
 {
 protected:
@@ -84,8 +80,6 @@ protected:
         return node;
     }
 
-    // Verifies that a packed tensor descriptor (retrieved via getAttribute) has the
-    // expected UID, data_type, dimensions, and strides.
     static void verifyTensorDescriptor(hipdnnBackendDescriptor_t tensorDesc,
                                        int64_t expectedUid,
                                        hipdnnDataType_t expectedDataType,
@@ -147,12 +141,9 @@ TEST_F(TestResampleFwdOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -161,7 +152,6 @@ TEST_F(TestResampleFwdOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<ResampleFwdOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().x_tensor_uid, K_RESAMPLE_FWD_TENSOR_X_UID);
     EXPECT_EQ(desc->getData().y_tensor_uid, K_RESAMPLE_FWD_TENSOR_Y_UID);
     EXPECT_EQ(desc->getData().index_tensor_uid, K_RESAMPLE_FWD_TENSOR_INDEX_UID);
@@ -289,10 +279,8 @@ TEST_F(TestResampleFwdOperationFromNode, SucceedsWithOnlyRequiredTensors)
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Required tensor getters are non-null
     EXPECT_NE(desc->getXDesc(), nullptr);
     EXPECT_NE(desc->getYDesc(), nullptr);
-    // Optional tensor getters are null
     EXPECT_EQ(desc->getIndexDesc(), nullptr);
 }
 
@@ -378,7 +366,6 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = ResampleFwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify pre_padding
     std::vector<int64_t> prePadding(2);
     int64_t prePaddingCount = 0;
     desc->getAttribute(HIPDNN_ATTR_RESAMPLE_PRE_PADDINGS,
@@ -389,7 +376,6 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(prePaddingCount, 2);
     EXPECT_EQ(prePadding, toVec(K_RESAMPLE_FWD_PRE_PADDING));
 
-    // Verify post_padding
     std::vector<int64_t> postPadding(2);
     int64_t postPaddingCount = 0;
     desc->getAttribute(HIPDNN_ATTR_RESAMPLE_POST_PADDINGS,
@@ -400,7 +386,6 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(postPaddingCount, 2);
     EXPECT_EQ(postPadding, toVec(K_RESAMPLE_FWD_POST_PADDING));
 
-    // Verify stride
     std::vector<int64_t> stride(2);
     int64_t strideCount = 0;
     desc->getAttribute(
@@ -408,7 +393,6 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(strideCount, 2);
     EXPECT_EQ(stride, toVec(K_RESAMPLE_FWD_STRIDE));
 
-    // Verify window
     std::vector<int64_t> window(2);
     int64_t windowCount = 0;
     desc->getAttribute(
@@ -416,14 +400,12 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(windowCount, 2);
     EXPECT_EQ(window, toVec(K_RESAMPLE_FWD_WINDOW));
 
-    // Verify resample_mode
     hipdnnResampleMode_t resampleMode = HIPDNN_RESAMPLE_MAXPOOL;
     int64_t resampleModeCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_RESAMPLE_MODE, HIPDNN_TYPE_RESAMPLE_MODE, 1, &resampleModeCount, &resampleMode);
     ASSERT_EQ(resampleMode, HIPDNN_RESAMPLE_MAXPOOL);
 
-    // Verify padding_mode
     hipdnnPaddingMode_t paddingMode = HIPDNN_PADDING_ZERO_PAD;
     int64_t paddingModeCount = 0;
     desc->getAttribute(HIPDNN_ATTR_RESAMPLE_PADDING_MODE,
@@ -433,7 +415,6 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
                        &paddingMode);
     ASSERT_EQ(paddingMode, HIPDNN_PADDING_ZERO_PAD);
 
-    // Verify x tensor
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_XDESC,
@@ -449,7 +430,6 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 3, 32, 32},
                            {3072, 1024, 32, 1});
 
-    // Verify y tensor
     hipdnn_backend::ScopedDescriptor yScoped;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_YDESC,
@@ -465,7 +445,6 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 3, 16, 16},
                            {768, 256, 16, 1});
 
-    // Verify index tensor (optional)
     hipdnn_backend::ScopedDescriptor indexScoped;
     int64_t indexCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_IDXDESC,
@@ -481,7 +460,6 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 3, 16, 16},
                            {768, 256, 16, 1});
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(
@@ -489,7 +467,6 @@ TEST_F(TestResampleFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(opTypeCount, 1);
     EXPECT_EQ(opType, HIPDNN_OPERATION_TYPE_RESAMPLE_FWD);
 
-    // Verify compute data type
     hipdnnDataType_t compType = HIPDNN_DATA_HALF;
     int64_t compTypeCount = 0;
     desc->getAttribute(

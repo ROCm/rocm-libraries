@@ -54,10 +54,6 @@ size_t packedBytes(size_t elements)
 }
 } // namespace
 
-// ---------------------------------------------------------------------------
-// Shape / validation
-// ---------------------------------------------------------------------------
-
 TEST(TestPackedFp6Tensor, ConstructionAndShape)
 {
     const std::vector<int64_t> dims = {2, 16};
@@ -118,10 +114,6 @@ TEST(TestPackedFp6Tensor, PerElementHostAccessThrows)
     EXPECT_THROW(constTensor.hostDataOffsetFromIndex(0), std::logic_error);
 }
 
-// ---------------------------------------------------------------------------
-// Byte sizing
-// ---------------------------------------------------------------------------
-
 TEST(TestPackedFp6Tensor, PackedBufferSizeCoversEveryBitResidue)
 {
     // ceil(N * 6 / 8) over every value of 6N mod 8, observed through
@@ -179,10 +171,6 @@ TEST(TestPackedFp6Tensor, PartialFinalByteLeavesUnusedBitsZero)
     EXPECT_EQ(unpackElementAt(host, 4), encodedValue(ref[4]));
     EXPECT_EQ(static_cast<uint8_t>(host[3] >> 6), 0u);
 }
-
-// ---------------------------------------------------------------------------
-// Packing correctness
-// ---------------------------------------------------------------------------
 
 // Pins the reader against the canonical bit pattern: codes 1, 2, 3, 4 pack to
 // 0x81, 0x30, 0x10 LSB-first, matching this SDK's fp6x4_e2m3 storage.
@@ -258,7 +246,7 @@ TEST(TestPackedFp6Tensor, SentinelUsesMaxBecauseFp6HasNoNaN)
 
 TEST(TestPackedFp6Tensor, FillWithDataCopiesAtMostPackedBytes)
 {
-    PackedFp6Tensor<fp6_e2m3> tensor({4}, {1}); // 3 packed bytes
+    PackedFp6Tensor<fp6_e2m3> tensor({4}, {1});
     const std::vector<uint8_t> source = {0x12, 0x34, 0x56, 0x78};
 
     const size_t copied = tensor.fillWithData(source.data(), source.size());
@@ -273,7 +261,7 @@ TEST(TestPackedFp6Tensor, FillWithDataCopiesAtMostPackedBytes)
 TEST(TestPackedFp6Tensor, FillWithDataLeavesUncoveredBytesAlone)
 {
     // A short copy touches only the bytes it covers, matching Tensor<T>.
-    PackedFp6Tensor<fp6_e2m3> tensor({8}, {1}); // 6 packed bytes
+    PackedFp6Tensor<fp6_e2m3> tensor({8}, {1});
     tensor.fillTensorWithValue(2.0f);
     const auto* host = static_cast<const uint8_t*>(tensor.rawHostData());
     const std::vector<uint8_t> untouched(host + 1, host + packedBytes(8));
@@ -285,11 +273,9 @@ TEST(TestPackedFp6Tensor, FillWithDataLeavesUncoveredBytesAlone)
     EXPECT_TRUE(std::equal(untouched.begin(), untouched.end(), host + 1));
 }
 
-// ---------------------------------------------------------------------------
 // Randomization must match the unpacked Tensor<fp6_*> value-for-value for the
 // same (seed, min, max), or the packed GPU bundle and the CPU reference bundle
 // diverge silently.
-// ---------------------------------------------------------------------------
 
 template <typename T>
 class PackedFp6TensorMirror : public ::testing::Test

@@ -165,42 +165,35 @@ TEST(TestLayernormAttributes, LogicalAndStrictEquality)
     invVar2->set_uid(7).set_name("InvVariance").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_inv_variance(invVar2);
 
-    // Initial check: everything matches exactly
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural tensor mismatch: different UID/name/type entirely
     const auto structuralMismatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchX->set_uid(99).set_name("MismatchedX");
     attr2.set_x(structuralMismatchX);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/type gap implies logical inequality
-    attr2.set_x(x2); // Revert
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_x(x2);
 
-    // Forward-phase mismatch: semantic, must fail both checks
     attr2.set_forward_phase(hipdnn_frontend::NormFwdPhase::INFERENCE);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_forward_phase(hipdnn_frontend::NormFwdPhase::TRAINING); // Revert
+    attr2.set_forward_phase(hipdnn_frontend::NormFwdPhase::TRAINING);
 
-    // Normalized-dim-count mismatch: semantic, must fail both checks
     attr2.set_normalized_dim_count(1);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_normalized_dim_count(2); // Revert
+    attr2.set_normalized_dim_count(2);
 
-    // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
     const auto logicalMatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchX
-        ->set_uid(555) // Diverges from attr1's x1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's x1 ("X")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Layout matches
+    logicalMatchX->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_x(logicalMatchX);
 
-    // Expecting: strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }

@@ -36,11 +36,6 @@ TEST(TestTensor, BasicRowMajorUsage)
 {
     Tensor<float> tensor({1, 2, 3, 4});
 
-    // NCHW (row-major) strides with dims {N=1, C=2, H=3, W=4}:
-    // N stride = C*H*W = 2*3*4 = 24
-    // C stride = H*W = 3*4 = 12
-    // H stride = W = 4
-    // W stride = 1 (innermost dimension)
     EXPECT_EQ(tensor.memory().count(), 24);
     EXPECT_EQ(tensor.strides()[0], 24);
     EXPECT_EQ(tensor.strides()[1], 12);
@@ -258,10 +253,6 @@ TEST(TestTensor, BasicNclUsage)
 {
     Tensor<float> tensor({1, 2, 3}, TensorLayout::NCL);
 
-    // NCL (row-major/channel-first) strides with dims {N=1, C=2, L=3}:
-    // N stride = C*L = 2*3 = 6
-    // C stride = L = 3
-    // L stride = 1 (innermost dimension)
     EXPECT_EQ(tensor.memory().count(), 6);
     EXPECT_EQ(tensor.strides()[0], 6);
     EXPECT_EQ(tensor.strides()[1], 3);
@@ -272,10 +263,6 @@ TEST(TestTensor, BasicNlcUsage)
 {
     Tensor<float> tensor({1, 2, 3}, TensorLayout::NLC);
 
-    // NLC (channel-last) strides with dims {N=1, C=2, L=3}:
-    // N stride = L*C = 3*2 = 6
-    // C stride = 1 (innermost dimension)
-    // L stride = C = 2
     EXPECT_EQ(tensor.memory().count(), 6);
     EXPECT_EQ(tensor.strides()[0], 6);
     EXPECT_EQ(tensor.strides()[1], 1);
@@ -287,11 +274,6 @@ TEST(TestTensor, BasicNhwcUsage)
     Tensor<float> tensor({1, 2, 3, 4}, TensorLayout::NHWC);
 
     EXPECT_EQ(tensor.memory().count(), 24);
-    // NHWC strides with dims {N=1, C=2, H=3, W=4}:
-    // N stride = H*W*C = 3*4*2 = 24
-    // C stride = 1 (innermost dimension)
-    // H stride = W*C = 4*2 = 8
-    // W stride = C = 2
     EXPECT_EQ(tensor.strides()[0], 24);
     EXPECT_EQ(tensor.strides()[1], 1);
     EXPECT_EQ(tensor.strides()[2], 8);
@@ -344,20 +326,16 @@ TEST(TestTensor, ExceedDimensions)
 
 TEST(TestTensor, GetIndex)
 {
-    //Strides {60, 20, 5, 1}
     const Tensor<float> tensor({2, 3, 4, 5});
 
-    // 1*60 + 2*20 + 3*5 + 4*1 = 119
     EXPECT_EQ(tensor.getIndex(1, 2, 3, 4), 119);
     const std::vector<int64_t> indices1 = {1, 2, 3, 4};
     EXPECT_EQ(tensor.getIndex(indices1), 119);
 
-    // Test first element
     EXPECT_EQ(tensor.getIndex(0, 0, 0, 0), 0);
     const std::vector<int64_t> indices2 = {0, 0, 0, 0};
     EXPECT_EQ(tensor.getIndex(indices2), 0);
 
-    // Test partial indices
     EXPECT_EQ(tensor.getIndex(1, 0), 60);
     const std::vector<int64_t> indices3 = {1, 0};
     EXPECT_EQ(tensor.getIndex(indices3), 60);
@@ -369,10 +347,8 @@ TEST(TestTensor, GetIndex)
 
 TEST(TestTensor, GetIndexNcl)
 {
-    // Strides {12, 4, 1}
     const Tensor<float> tensor({2, 3, 4}, TensorLayout::NCL);
 
-    // 1*12 + 2*4 + 3*1 = 23
     EXPECT_EQ(tensor.getIndex(1, 2, 3), 23);
     const std::vector<int64_t> indices = {1, 2, 3};
     EXPECT_EQ(tensor.getIndex(indices), 23);
@@ -380,10 +356,8 @@ TEST(TestTensor, GetIndexNcl)
 
 TEST(TestTensor, GetIndexNlc)
 {
-    // Strides {12, 1, 3}
     const Tensor<float> tensor({2, 3, 4}, TensorLayout::NLC);
 
-    // 1*12 + 2*1 + 3*3 = 23
     EXPECT_EQ(tensor.getIndex(1, 2, 3), 23);
     const std::vector<int64_t> indices = {1, 2, 3};
     EXPECT_EQ(tensor.getIndex(indices), 23);
@@ -391,10 +365,8 @@ TEST(TestTensor, GetIndexNlc)
 
 TEST(TestTensor, GetIndexNhwc)
 {
-    //Strides {60, 1, 15, 3}
     const Tensor<float> tensor({2, 3, 4, 5}, TensorLayout::NHWC);
 
-    // 1*60 + 2*1 + 3*15 + 4*3 = 119
     EXPECT_EQ(tensor.getIndex(1, 2, 3, 4), 119);
     const std::vector<int64_t> indices = {1, 2, 3, 4};
     EXPECT_EQ(tensor.getIndex(indices), 119);
@@ -404,18 +376,15 @@ TEST(TestTensor, GetIndexEdgeCases)
 {
     const Tensor<float> tensor({10, 20});
 
-    // Last element
     EXPECT_EQ(tensor.getIndex(9, 19), 199);
 
     std::vector<int64_t> indices = {9, 19};
     EXPECT_EQ(tensor.getIndex(indices), 199);
 
-    // Single dim
     EXPECT_EQ(tensor.getIndex(5), 100);
     indices = {5};
     EXPECT_EQ(tensor.getIndex(indices), 100);
 
-    // Empty dim
     const std::vector<int64_t> emptyIndices;
     EXPECT_EQ(tensor.getIndex(emptyIndices), 0);
 }
@@ -520,7 +489,6 @@ TEST(TestTensor, DefaultPackedStrides2D)
     Tensor<float> tensor({5, 8});
 
     EXPECT_EQ(tensor.dims(), (std::vector<int64_t>{5, 8}));
-    // Row-major: outer dim stride = 8, inner dim stride = 1
     EXPECT_EQ(tensor.strides(), (std::vector<int64_t>{8, 1}));
     EXPECT_EQ(tensor.memory().count(), 40);
 }
@@ -530,7 +498,6 @@ TEST(TestTensor, DefaultPackedStrides3D)
     Tensor<float> tensor({4, 5, 6});
 
     EXPECT_EQ(tensor.dims(), (std::vector<int64_t>{4, 5, 6}));
-    // Row-major: strides = {5*6, 6, 1} = {30, 6, 1}
     EXPECT_EQ(tensor.strides(), (std::vector<int64_t>{30, 6, 1}));
     EXPECT_EQ(tensor.memory().count(), 120);
 }
@@ -540,7 +507,6 @@ TEST(TestTensor, DefaultPackedStrides4D)
     Tensor<float> tensor({2, 3, 4, 5});
 
     EXPECT_EQ(tensor.dims(), (std::vector<int64_t>{2, 3, 4, 5}));
-    // Row-major: strides = {3*4*5, 4*5, 5, 1} = {60, 20, 5, 1}
     EXPECT_EQ(tensor.strides(), (std::vector<int64_t>{60, 20, 5, 1}));
     EXPECT_EQ(tensor.memory().count(), 120);
 }
@@ -550,7 +516,6 @@ TEST(TestTensor, DefaultPackedStrides5D)
     Tensor<float> tensor({2, 3, 4, 5, 6});
 
     EXPECT_EQ(tensor.dims(), (std::vector<int64_t>{2, 3, 4, 5, 6}));
-    // Row-major: strides = {3*4*5*6, 4*5*6, 5*6, 6, 1} = {360, 120, 30, 6, 1}
     EXPECT_EQ(tensor.strides(), (std::vector<int64_t>{360, 120, 30, 6, 1}));
     EXPECT_EQ(tensor.memory().count(), 720);
 }
@@ -560,7 +525,6 @@ TEST(TestTensor, DefaultPackedStrides6D)
     Tensor<float> tensor({1, 2, 3, 4, 5, 6});
 
     EXPECT_EQ(tensor.dims(), (std::vector<int64_t>{1, 2, 3, 4, 5, 6}));
-    // Row-major: strides = {2*3*4*5*6, 3*4*5*6, 4*5*6, 5*6, 6, 1} = {720, 360, 120, 30, 6, 1}
     EXPECT_EQ(tensor.strides(), (std::vector<int64_t>{720, 360, 120, 30, 6, 1}));
     EXPECT_EQ(tensor.memory().count(), 720);
 }
@@ -570,7 +534,6 @@ TEST(TestTensor, DefaultPackedStridesIndexing)
     Tensor<float> tensor({3, 4, 5});
     tensor.fillWithValue(0.0f);
 
-    // Test setting and getting values with default packed strides
     tensor.setHostValue(1.0f, 0, 0, 0);
     tensor.setHostValue(2.0f, 1, 2, 3);
     tensor.setHostValue(3.0f, 2, 3, 4);
@@ -579,14 +542,11 @@ TEST(TestTensor, DefaultPackedStridesIndexing)
     EXPECT_FLOAT_EQ(tensor.getHostValue(1, 2, 3), 2.0f);
     EXPECT_FLOAT_EQ(tensor.getHostValue(2, 3, 4), 3.0f);
 
-    // Verify index calculation
-    // For (1, 2, 3) with strides {20, 5, 1}: 1*20 + 2*5 + 3*1 = 33
     EXPECT_EQ(tensor.getIndex(1, 2, 3), 33);
 }
 
 TEST(TestTensor, DefaultPackedStridesCompatibleWithNcl)
 {
-    // Default packed strides should be equivalent to NCL for 3D tensors
     const std::vector<int64_t> dims = {2, 3, 4};
     const Tensor<float> tensorDefault(dims);
     const Tensor<float> tensorNcl(dims, TensorLayout::NCL);
@@ -596,7 +556,6 @@ TEST(TestTensor, DefaultPackedStridesCompatibleWithNcl)
 
 TEST(TestTensor, DefaultPackedStridesCompatibleWithNchw)
 {
-    // Default packed strides should be equivalent to NCHW for 4D tensors
     const std::vector<int64_t> dims = {2, 3, 4, 5};
     const Tensor<float> tensorDefault(dims);
     const Tensor<float> tensorNchw(dims, TensorLayout::NCHW);
@@ -606,7 +565,6 @@ TEST(TestTensor, DefaultPackedStridesCompatibleWithNchw)
 
 TEST(TestTensor, DefaultPackedStridesCompatibleWithNcdhw)
 {
-    // Default packed strides should be equivalent to NCDHW for 5D tensors
     const std::vector<int64_t> dims = {2, 3, 4, 5, 6};
     const Tensor<float> tensorDefault(dims);
     const Tensor<float> tensorNcdhw(dims, TensorLayout::NCDHW);
@@ -618,12 +576,6 @@ TEST(TestTensor, BasicNcdhwUsage)
 {
     Tensor<float> tensor({1, 2, 3, 4, 5}, TensorLayout::NCDHW);
 
-    // NCDHW (row-major) strides with dims {N=1, C=2, D=3, H=4, W=5}:
-    // N stride = C*D*H*W = 2*3*4*5 = 120
-    // C stride = D*H*W = 3*4*5 = 60
-    // D stride = H*W = 4*5 = 20
-    // H stride = W = 5
-    // W stride = 1 (innermost dimension)
     EXPECT_EQ(tensor.memory().count(), 120);
     EXPECT_EQ(tensor.strides()[0], 120);
     EXPECT_EQ(tensor.strides()[1], 60);
@@ -637,12 +589,6 @@ TEST(TestTensor, BasicNdhwcUsage)
     Tensor<float> tensor({1, 2, 3, 4, 5}, TensorLayout::NDHWC);
 
     EXPECT_EQ(tensor.memory().count(), 120);
-    // NDHWC strides with dims {N=1, C=2, D=3, H=4, W=5}:
-    // N stride = D*H*W*C = 3*4*5*2 = 120
-    // C stride = 1 (innermost dimension)
-    // D stride = H*W*C = 4*5*2 = 40
-    // H stride = W*C = 5*2 = 10
-    // W stride = C = 2
     EXPECT_EQ(tensor.strides()[0], 120);
     EXPECT_EQ(tensor.strides()[1], 1);
     EXPECT_EQ(tensor.strides()[2], 40);
@@ -724,20 +670,16 @@ TEST(TestTensor, ElementAccessOperatorNdhwc)
 
 TEST(TestTensor, GetIndex5D)
 {
-    //Strides {120, 60, 20, 5, 1}
     const Tensor<float> tensor({2, 2, 3, 4, 5}, TensorLayout::NCDHW);
 
-    // 1*120 + 1*60 + 2*20 + 3*5 + 4*1 = 239
     EXPECT_EQ(tensor.getIndex(1, 1, 2, 3, 4), 239);
     const std::vector<int64_t> indices1 = {1, 1, 2, 3, 4};
     EXPECT_EQ(tensor.getIndex(indices1), 239);
 
-    // Test first element
     EXPECT_EQ(tensor.getIndex(0, 0, 0, 0, 0), 0);
     const std::vector<int64_t> indices2 = {0, 0, 0, 0, 0};
     EXPECT_EQ(tensor.getIndex(indices2), 0);
 
-    // Test partial indices
     EXPECT_EQ(tensor.getIndex(1, 0), 120);
     const std::vector<int64_t> indices3 = {1, 0};
     EXPECT_EQ(tensor.getIndex(indices3), 120);
@@ -749,10 +691,8 @@ TEST(TestTensor, GetIndex5D)
 
 TEST(TestTensor, GetIndex5DNdhwc)
 {
-    //Strides {120, 1, 40, 10, 2}
     const Tensor<float> tensor({2, 2, 3, 4, 5}, TensorLayout::NDHWC);
 
-    // 1*120 + 1*1 + 2*40 + 3*10 + 4*2 = 239
     EXPECT_EQ(tensor.getIndex(1, 1, 2, 3, 4), 239);
     const std::vector<int64_t> indices = {1, 1, 2, 3, 4};
     EXPECT_EQ(tensor.getIndex(indices), 239);
@@ -761,7 +701,7 @@ TEST(TestTensor, GetIndex5DNdhwc)
 TEST(TestTensor, ConstructorThrowsOnMismatchedDimsAndStrides)
 {
     const std::vector<int64_t> dims = {2, 3, 4};
-    const std::vector<int64_t> strides = {12, 4}; // Only 2 strides for 3 dims
+    const std::vector<int64_t> strides = {12, 4};
 
     EXPECT_THROW(const Tensor<float> tensor(dims, strides), std::invalid_argument);
 }
@@ -890,41 +830,30 @@ TEST(TestTensor, ConstructorThrowsOnMultipleInvalidStrides)
     EXPECT_THROW(const Tensor<float> tensor(dims, strides), std::invalid_argument);
 }
 
-// Sparse (strided) tensor test
 TEST(TestTensor, SparseTensorCreationAndUsage)
 {
-    // Create a sparse tensor with dims {2,2,2,2} and strides {2,4,8,16}
-    // This represents a non-packed layout with gaps in memory
     const std::vector<int64_t> dims = {2, 2, 2, 2};
     const std::vector<int64_t> strides = {2, 4, 8, 16};
 
     Tensor<float> tensor(dims, strides);
 
-    // Verify properties
     EXPECT_EQ(tensor.dims(), dims);
     EXPECT_EQ(tensor.strides(), strides);
-    EXPECT_EQ(tensor.elementCount(), 16); // Logical elements: 2*2*2*2
+    EXPECT_EQ(tensor.elementCount(), 16);
 
-    // But calculateElementSpace returns sum of (dim-1)*stride
-    // = (2-1)*2 + (2-1)*4 + (2-1)*8 + (2-1)*16 = 2+4+8+16 = 30
-    // Add the init value of 1 and you get 31
     EXPECT_EQ(tensor.elementSpace(), 31);
 
-    // Verify it's not packed
     EXPECT_FALSE(tensor.isPacked());
 
-    // Test setting and getting values at different indices
     tensor.fillWithValue(0.0f);
 
-    // Set values at specific logical indices
-    tensor.setHostValue(10.0f, 0, 0, 0, 0); // Offset: 0
-    tensor.setHostValue(20.0f, 1, 0, 0, 0); // Offset: 1*2 = 2
-    tensor.setHostValue(30.0f, 0, 1, 0, 0); // Offset: 1*4 = 4
-    tensor.setHostValue(40.0f, 0, 0, 1, 0); // Offset: 1*8 = 8
-    tensor.setHostValue(50.0f, 0, 0, 0, 1); // Offset: 1*16 = 16
-    tensor.setHostValue(99.0f, 1, 1, 1, 1); // Offset: 2+4+8+16 = 30
+    tensor.setHostValue(10.0f, 0, 0, 0, 0);
+    tensor.setHostValue(20.0f, 1, 0, 0, 0);
+    tensor.setHostValue(30.0f, 0, 1, 0, 0);
+    tensor.setHostValue(40.0f, 0, 0, 1, 0);
+    tensor.setHostValue(50.0f, 0, 0, 0, 1);
+    tensor.setHostValue(99.0f, 1, 1, 1, 1);
 
-    // Verify values
     EXPECT_FLOAT_EQ(tensor.getHostValue(0, 0, 0, 0), 10.0f);
     EXPECT_FLOAT_EQ(tensor.getHostValue(1, 0, 0, 0), 20.0f);
     EXPECT_FLOAT_EQ(tensor.getHostValue(0, 1, 0, 0), 30.0f);
@@ -932,7 +861,6 @@ TEST(TestTensor, SparseTensorCreationAndUsage)
     EXPECT_FLOAT_EQ(tensor.getHostValue(0, 0, 0, 1), 50.0f);
     EXPECT_FLOAT_EQ(tensor.getHostValue(1, 1, 1, 1), 99.0f);
 
-    // Verify index calculations
     EXPECT_EQ(tensor.getIndex(0, 0, 0, 0), 0);
     EXPECT_EQ(tensor.getIndex(1, 0, 0, 0), 2);
     EXPECT_EQ(tensor.getIndex(0, 1, 0, 0), 4);
@@ -940,8 +868,6 @@ TEST(TestTensor, SparseTensorCreationAndUsage)
     EXPECT_EQ(tensor.getIndex(0, 0, 0, 1), 16);
     EXPECT_EQ(tensor.getIndex(1, 1, 1, 1), 30);
 }
-
-/* ======== fillWithSentinelValue tests ======== */
 
 template <typename T>
 class TensorSentinel : public ::testing::Test

@@ -3,8 +3,6 @@
 
 #pragma once
 
-// ScopedResource is a utility class that manages a resource with a custom destructor.
-
 #include <functional>
 #include <utility>
 
@@ -17,7 +15,6 @@ class ScopedResource
 public:
     ScopedResource() = default;
 
-    // Accept any callable type for destructor, convert to std::function
     template <typename Callable>
     ScopedResource(T resource, Callable&& destructor)
         : _resource(resource)
@@ -34,7 +31,6 @@ public:
         }
     }
 
-    // Prevent copying
     ScopedResource(const ScopedResource&) = delete;
     ScopedResource& operator=(const ScopedResource&) = delete;
 

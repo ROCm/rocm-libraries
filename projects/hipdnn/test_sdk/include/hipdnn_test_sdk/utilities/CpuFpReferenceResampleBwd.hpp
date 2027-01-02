@@ -36,7 +36,6 @@ public:
         const auto& dyDims = dy.dims();
         const auto& dxDims = dx.dims();
 
-        // Validate IO tensor dimensions
         if(dxDims.size() < 4 || dxDims.size() > 5 || dxDims.size() != dyDims.size())
         {
             throw std::runtime_error("ResampleBwd reference supports matching 4D or 5D tensors.");
@@ -47,7 +46,6 @@ public:
             throw std::runtime_error("ResampleBwd reference requires matching N and C dimensions.");
         }
 
-        // Validate spatial parameters
         const auto spatialDims = dyDims.size() - 2;
         if(prePadding.size() != spatialDims || stride.size() != spatialDims
            || window.size() != spatialDims)
@@ -56,7 +54,6 @@ public:
                 "ResampleBwd reference spatial parameter ranks must match tensor rank.");
         }
 
-        // Validate resampleMode and index tensor
         if(resampleMode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
         {
             if(index == nullptr || index->dims() != dyDims)
@@ -74,18 +71,15 @@ public:
             throw std::runtime_error("ResampleBwd reference received an unsupported resampleMode.");
         }
 
-        // Initialize dx to zero
         hipdnn_data_sdk::utilities::iterateAlongDimensions(
             dxDims, [&](const std::vector<int64_t>& dxIndices) {
                 dx.setHostValue(static_cast<DxDataType>(0), dxIndices);
             });
 
-        // Compute the backward pass
         const auto resampleBwdFunc = [&](const std::vector<int64_t>& dxIndices) {
             auto result = static_cast<ComputeDataType>(0);
             const auto currentFlattenedIndex = flattenDxSpatialIndex(dxDims, dxIndices);
 
-            // Evalute if the current dxIndices has valid contributions from dy in the window
             hipdnn_data_sdk::utilities::iterateAlongDimensions(
                 window, [&](const std::vector<int64_t>& windowIndices) {
                     const auto dyIndices
@@ -101,21 +95,15 @@ public:
                     {
                         const auto flattenedIndex
                             = static_cast<int64_t>(index->getHostValue(*dyIndices));
-                        if(flattenedIndex
-                           != currentFlattenedIndex) // No contribution to dx from this dy index
+                        if(flattenedIndex != currentFlattenedIndex)
                         {
                             return;
                         }
 
-                        // Only this dy element contributes to the current dx element,
-                        // so we can add the dy to the result and return early
                         result += dyVal;
                         return;
                     }
 
-                    // For average pooling, determine how many valid contributions (for
-                    // AVGPOOL_EXCLUDE_PADDING) or the window size (for AVGPOOL_INCLUDE_PADDING)
-                    // to split the dy gradient across
                     int64_t divisor = 1;
                     if(resampleMode
                        == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::
@@ -142,7 +130,6 @@ public:
                         }
                     }
 
-                    // Add the contribution from this dy element to the current dx element
                     result += dyVal / static_cast<ComputeDataType>(divisor);
                 });
 

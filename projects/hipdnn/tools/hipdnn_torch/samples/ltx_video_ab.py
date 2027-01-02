@@ -222,7 +222,6 @@ def main() -> int:
     model = build_model(comfy_ops, LTXVModel, torch, num_layers, dtype, device)
     x, timestep, context = build_inputs(torch, frames, hh, ww, ctx_len, dtype, device)
 
-    # ---- correctness: native vs injected on identical inputs/weights ----------
     with torch.no_grad():
         hipdnn_torch.uninstall()
         y_native = run_forward(model, x, timestep, context).float()
@@ -243,7 +242,6 @@ def main() -> int:
     print(hipdnn_torch.report(ops))
     print()
 
-    # ---- A/B full-forward wall-clock ------------------------------------------
     hipdnn_torch.uninstall()
     native_ms = time_forward(torch, model, x, timestep, context, warmup, iters) * 1e3
     hipdnn_torch.install(ops)
@@ -259,7 +257,6 @@ def main() -> int:
     )
     print()
 
-    # ---- device-time census ---------------------------------------------------
     print("=== device-time census: one forward, by op category (cuda events) ===")
     print(device_time_census(torch, model, x, timestep, context))
     return 0

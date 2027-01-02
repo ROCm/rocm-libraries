@@ -115,10 +115,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestResampleBwdOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -137,7 +133,6 @@ TEST_F(TestResampleBwdOperationDescriptor, FinalizeWithRequiredAttributes)
 TEST_F(TestResampleBwdOperationDescriptor, FinalizeSucceedsWithoutOptionalTensors)
 {
     const auto desc = getDescriptor();
-    // Set only DY and DX (no Index)
     desc->setAttribute(
         HIPDNN_ATTR_OPERATION_RESAMPLE_BWD_DYDESC, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_dyDesc);
     desc->setAttribute(
@@ -342,17 +337,12 @@ TEST_F(TestResampleBwdOperationDescriptor, FinalizeSucceedsWithoutPaddingMode)
     ASSERT_NO_THROW(getDescriptor()->finalize());
 }
 
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestResampleBwdOperationDescriptor, SetTensorDescriptorDy)
 {
     const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_RESAMPLE_BWD_DYDESC, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_dyDesc));
 
-    // Verify UID extracted via getData()
     ASSERT_EQ(desc->getData().dy_tensor_uid, K_TENSOR_DY_UID);
     ASSERT_NE(desc->getDyDesc(), nullptr);
 }
@@ -415,10 +405,6 @@ TEST_F(TestResampleBwdOperationDescriptor, SetTensorFailsNullPointer)
             HIPDNN_ATTR_OPERATION_RESAMPLE_BWD_DYDESC, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, nullptr),
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
-
-// =============================================================================
-// SetAttribute Tests - Resample Parameters
-// =============================================================================
 
 TEST_F(TestResampleBwdOperationDescriptor, SetResamplePrePadding)
 {
@@ -550,10 +536,6 @@ TEST_F(TestResampleBwdOperationDescriptor, SetResampleParamsWrongType)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestResampleBwdOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
@@ -575,10 +557,6 @@ TEST_F(TestResampleBwdOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestResampleBwdOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -597,16 +575,11 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributeTensorDescriptor)
     const std::unique_ptr<HipdnnBackendDescriptor> guardDy(retrievedDy);
 }
 
-// =============================================================================
-// GetAttribute Tests - Resample Parameters
-// =============================================================================
-
 TEST_F(TestResampleBwdOperationDescriptor, GetAttributeResampleParams)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // pre_padding
     std::vector<int64_t> prePadding(2);
     int64_t prePaddingCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_RESAMPLE_PRE_PADDINGS,
@@ -618,7 +591,6 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributeResampleParams)
     ASSERT_EQ(prePaddingCount, 2);
     EXPECT_EQ(prePadding, toVec(K_PRE_PADDING));
 
-    // post_padding
     std::vector<int64_t> postPadding(2);
     int64_t postPaddingCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_RESAMPLE_POST_PADDINGS,
@@ -629,7 +601,6 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributeResampleParams)
     ASSERT_EQ(postPaddingCount, 2);
     EXPECT_EQ(postPadding, toVec(K_POST_PADDING));
 
-    // stride
     std::vector<int64_t> stride(2);
     int64_t strideCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -637,7 +608,6 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributeResampleParams)
     ASSERT_EQ(strideCount, 2);
     EXPECT_EQ(stride, toVec(K_STRIDE));
 
-    // window
     std::vector<int64_t> window(2);
     int64_t windowCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -645,7 +615,6 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributeResampleParams)
     ASSERT_EQ(windowCount, 2);
     EXPECT_EQ(window, toVec(K_WINDOW));
 
-    // resample mode
     hipdnnResampleMode_t resampleMode = HIPDNN_RESAMPLE_AVGPOOL_EXCLUDE_PADDING;
     int64_t resampleModeCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_RESAMPLE_MODE,
@@ -656,7 +625,6 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributeResampleParams)
     ASSERT_EQ(resampleModeCount, 1);
     EXPECT_EQ(resampleMode, HIPDNN_RESAMPLE_MAXPOOL);
 
-    // padding mode
     hipdnnPaddingMode_t paddingMode = HIPDNN_PADDING_NEG_INF_PAD;
     int64_t paddingModeCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_RESAMPLE_PADDING_MODE,
@@ -684,10 +652,6 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestResampleBwdOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -726,10 +690,6 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributeUnsupported)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 
 TEST_F(TestResampleBwdOperationDescriptor, GetAttributeTensorDyQueryReturnsOne)
 {
@@ -822,13 +782,11 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributePrePaddingQueryThenRetrie
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Query: get the element count
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
         HIPDNN_ATTR_RESAMPLE_PRE_PADDINGS, HIPDNN_TYPE_INT64, 0, &elementCount, nullptr));
     ASSERT_EQ(elementCount, 2);
 
-    // Retrieve: use the queried count to allocate and fetch
     std::vector<int64_t> prePadding(static_cast<size_t>(elementCount));
     int64_t retrievedCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_RESAMPLE_PRE_PADDINGS,
@@ -875,29 +833,19 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributePaddingModeQueryFailsNull
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestResampleBwdOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Verify the tensor descriptors are preserved
     ASSERT_NE(desc->getDyDesc(), nullptr);
     ASSERT_NE(desc->getDxDesc(), nullptr);
     ASSERT_NE(desc->getIndexDesc(), nullptr);
 
-    // Verify UIDs match
     ASSERT_EQ(desc->getDyDesc()->getData().uid, K_TENSOR_DY_UID);
     ASSERT_EQ(desc->getDxDesc()->getData().uid, K_TENSOR_DX_UID);
     ASSERT_EQ(desc->getIndexDesc()->getData().uid, K_TENSOR_INDEX_UID);
 }
-
-// =============================================================================
-// ToString Test
-// =============================================================================
 
 TEST_F(TestResampleBwdOperationDescriptor, ToStringContainsExpectedInfo)
 {
@@ -911,10 +859,6 @@ TEST_F(TestResampleBwdOperationDescriptor, ToStringContainsExpectedInfo)
     ASSERT_NE(str.find("index_uid=" + std::to_string(K_TENSOR_INDEX_UID)), std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
-
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
 
 TEST_F(TestResampleBwdOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {
@@ -975,7 +919,6 @@ TEST_F(TestResampleBwdOperationDescriptor, GetTensorDescriptorsOrderIsDyDxIndex)
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 3);
-    // Verify ordering: [DY, DX, INDEX] matches UIDs [50, 51, 52]
     EXPECT_EQ(tensors[0], desc->getDyDesc());
     EXPECT_EQ(tensors[1], desc->getDxDesc());
     EXPECT_EQ(tensors[2], desc->getIndexDesc());
@@ -988,7 +931,6 @@ TEST_F(TestResampleBwdOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
     const auto graphOp = _wrapper->tryAsGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the returned interface is the same underlying object
     auto tensors = graphOp->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 3);
     ASSERT_EQ(tensors[0]->getData().uid, K_TENSOR_DY_UID);
@@ -996,14 +938,9 @@ TEST_F(TestResampleBwdOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
 
 TEST_F(TestResampleBwdOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
 {
-    // TensorDescriptor does not implement IGraphOperation
     const auto graphOp = _dyDesc->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }
-
-// =============================================================================
-// Operation Name Tests
-// =============================================================================
 
 TEST_F(TestResampleBwdOperationDescriptor, SetAttributeNameSuccess)
 {
@@ -1015,7 +952,6 @@ TEST_F(TestResampleBwdOperationDescriptor, SetAttributeNameSuccess)
                                        static_cast<int64_t>(name.size()),
                                        name.c_str()));
 
-    // Finalize and verify name round-trips
     setRequiredAttributes();
     desc->finalize();
 
@@ -1045,10 +981,6 @@ TEST_F(TestResampleBwdOperationDescriptor, GetAttributeNameQueryReturnsSizeInclN
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &count, nullptr);
     EXPECT_EQ(count, static_cast<int64_t>(name.size() + 1));
 }
-
-// =============================================================================
-// Operation Type Tests
-// =============================================================================
 
 TEST_F(TestResampleBwdOperationDescriptor, GetAttributeOperationTypeReturnsCorrectType)
 {

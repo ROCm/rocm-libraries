@@ -388,7 +388,6 @@ public:
             return false;
         }
 
-        // Check that the operation is implemented
         const auto mode = nodeAttributes->operation();
         const int arity = utilities::reference_rules::pointwiseArity(mode);
         if(arity == 0)
@@ -402,7 +401,6 @@ public:
             return false;
         }
 
-        // Check required tensors exist
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->in_0_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->out_0_tensor_uid());
 
@@ -444,7 +442,6 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        // Every input must broadcast to the output shape
         std::vector<int64_t> inputUids = {nodeAttributes->in_0_tensor_uid()};
         for(const auto& optionalUid :
             {nodeAttributes->in_1_tensor_uid(), nodeAttributes->in_2_tensor_uid()})
@@ -482,11 +479,9 @@ public:
 
         const auto& tensorMap = graph.getTensorMap();
 
-        // Get required tensors
         const auto* in0Tensor = tensorMap.at(nodeAttributes->in_0_tensor_uid());
         const auto* out0Tensor = tensorMap.at(nodeAttributes->out_0_tensor_uid());
 
-        // Get optional tensors
         const auto* in1Tensor = (nodeAttributes->in_1_tensor_uid().has_value()
                                      ? tensorMap.at(*nodeAttributes->in_1_tensor_uid())
                                      : nullptr);

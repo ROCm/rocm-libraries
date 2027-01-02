@@ -95,7 +95,6 @@ TEST_F(IntegrationConvFpropDescriptorLowering, ConvFpropGraphRoundTrip)
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_FPROP_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_FPROP_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -104,7 +103,6 @@ TEST_F(IntegrationConvFpropDescriptorLowering, ConvFpropGraphRoundTrip)
     EXPECT_EQ(xT->strides, toVec(K_FPROP_TENSOR_X_STRIDES));
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify W tensor
     ASSERT_NE(tensorMap.count(K_FPROP_TENSOR_W_UID), 0u);
     auto* wT = tensorMap[K_FPROP_TENSOR_W_UID];
     EXPECT_EQ(wT->name, "W");
@@ -113,7 +111,6 @@ TEST_F(IntegrationConvFpropDescriptorLowering, ConvFpropGraphRoundTrip)
     EXPECT_EQ(wT->strides, toVec(K_FPROP_TENSOR_W_STRIDES));
     EXPECT_FALSE(wT->virtual_);
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_FPROP_TENSOR_Y_UID), 0u);
     auto* yT = tensorMap[K_FPROP_TENSOR_Y_UID];
     EXPECT_EQ(yT->name, "Y");

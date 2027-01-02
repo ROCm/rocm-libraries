@@ -105,7 +105,6 @@ TEST_F(ConvFwdPlanBuilderTest, BuildPlan_SetsPlanOnContext)
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper config(
         configFbb.GetBufferPointer(), configFbb.GetSize());
 
-    // Set up mock expectations for buildPlan
     auto compiledProgram = std::make_unique<MockCompiledProgram>();
     auto* rawProgram = compiledProgram.get();
     auto kernel = std::make_unique<MockRunnableKernel>();

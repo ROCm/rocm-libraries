@@ -12,7 +12,6 @@ class TestStringUtil : public ::testing::Test
 
 TEST_F(TestStringUtil, Fnv1aHashDeterministicBehavior)
 {
-    // Same input should always produce the same output
     const char* testString = "MIOPEN_PLUGIN";
     const auto hash1 = hipdnn_data_sdk::utilities::fnv1aHash(testString);
     const auto hash2 = hipdnn_data_sdk::utilities::fnv1aHash(testString);
@@ -24,7 +23,6 @@ TEST_F(TestStringUtil, Fnv1aHashDeterministicBehavior)
 
 TEST_F(TestStringUtil, Fnv1aHashDifferentStringsDifferentHashes)
 {
-    // Different strings should produce different hashes
     const std::vector<std::string> testStrings = {"MIOPEN_PLUGIN",
                                                   "VENDOR_FAST_CONV",
                                                   "CPU_REFERENCE_ENGINE",
@@ -37,14 +35,12 @@ TEST_F(TestStringUtil, Fnv1aHashDifferentStringsDifferentHashes)
     for(const auto& str : testStrings)
     {
         const auto hash = hipdnn_data_sdk::utilities::fnv1aHash(str);
-        // Check for uniqueness
         EXPECT_TRUE(hashes.insert(hash).second) << "Collision detected for string: " << str;
     }
 }
 
 TEST_F(TestStringUtil, Fnv1aHashHandlesNullPointer)
 {
-    // Null pointer should return 0
     const char* nullStr = nullptr;
     const auto hash = hipdnn_data_sdk::utilities::fnv1aHash(nullStr);
     EXPECT_EQ(hash, 0u);
@@ -52,7 +48,6 @@ TEST_F(TestStringUtil, Fnv1aHashHandlesNullPointer)
 
 TEST_F(TestStringUtil, Fnv1aHashHandlesEmptyString)
 {
-    // Empty string should return 0
     const auto hash = hipdnn_data_sdk::utilities::fnv1aHash("");
     EXPECT_EQ(hash, 0u);
 }
@@ -83,24 +78,20 @@ TEST_F(TestStringUtil, Fnv1aHashStdStringHashesEmbeddedNul)
 
 TEST_F(TestStringUtil, Fnv1aHashLongStringHandling)
 {
-    // Test with a very long string
     std::string longStr(1000, 'A');
     longStr += "_SUFFIX";
 
     const auto hash1 = hipdnn_data_sdk::utilities::fnv1aHash(longStr);
     const auto hash2 = hipdnn_data_sdk::utilities::fnv1aHash(longStr);
 
-    EXPECT_EQ(hash1, hash2); // Still deterministic
+    EXPECT_EQ(hash1, hash2);
 
-    // Should be different from a shorter string
     const auto hashShort = hipdnn_data_sdk::utilities::fnv1aHash("A_SUFFIX");
     EXPECT_NE(hash1, hashShort);
 }
 
 TEST_F(TestStringUtil, Fnv1aHashSpecialCharacters)
 {
-    // Test that special characters are treated as distinct regular characters
-    // All strings have same base but different special character in the middle
     const std::vector<std::string> specialStrings = {"STRING_CHAR_END",
                                                      "STRING-CHAR-END",
                                                      "STRING.CHAR.END",
@@ -121,14 +112,12 @@ TEST_F(TestStringUtil, Fnv1aHashSpecialCharacters)
     for(const auto& str : specialStrings)
     {
         const auto hash = hipdnn_data_sdk::utilities::fnv1aHash(str);
-        // Each should produce a unique hash
         EXPECT_TRUE(hashes.insert(hash).second) << "Collision detected for: " << str;
     }
 }
 
 TEST_F(TestStringUtil, Fnv1aHashCaseSensitivity)
 {
-    // Hash should be case-sensitive
     const auto hashLower = hipdnn_data_sdk::utilities::fnv1aHash("test_string");
     const auto hashUpper = hipdnn_data_sdk::utilities::fnv1aHash("TEST_STRING");
     const auto hashMixed = hipdnn_data_sdk::utilities::fnv1aHash("Test_String");
@@ -140,7 +129,6 @@ TEST_F(TestStringUtil, Fnv1aHashCaseSensitivity)
 
 TEST_F(TestStringUtil, Fnv1aHashSimilarStringsProduceDifferentHashes)
 {
-    // Test that similar strings still produce different hashes
     const auto hash1 = hipdnn_data_sdk::utilities::fnv1aHash("STRING_V1");
     const auto hash2 = hipdnn_data_sdk::utilities::fnv1aHash("STRING_V2");
     const auto hash3 = hipdnn_data_sdk::utilities::fnv1aHash("STRING_V11");
@@ -156,11 +144,9 @@ TEST_F(TestStringUtil, Fnv1aHashSimilarStringsProduceDifferentHashes)
 
 TEST_F(TestStringUtil, Fnv1aHashKnownValues)
 {
-    // Test that known strings produce consistent values
     const auto hash1 = hipdnn_data_sdk::utilities::fnv1aHash("MIOPEN_PLUGIN");
     const auto hash2 = hipdnn_data_sdk::utilities::fnv1aHash("VENDOR_FAST_CONV");
 
-    // Just verify they're non-zero and different from each other
     EXPECT_NE(hash1, 0u);
     EXPECT_NE(hash2, 0u);
     EXPECT_NE(hash1, hash2);
@@ -207,8 +193,6 @@ TEST_F(TestStringUtil, Fnv1aHashBinaryDifferentDataDifferentHashes)
 
 TEST_F(TestStringUtil, Fnv1aHashBinaryConsistentWithStringForAscii)
 {
-    // For ASCII data, the binary overload should produce the same hash as the string overload
-    // since both iterate byte-by-byte with the same algorithm
     const char* testStr = "hello";
     const auto hashStr = hipdnn_data_sdk::utilities::fnv1aHash(testStr);
     const auto hashBin = hipdnn_data_sdk::utilities::fnv1aHash(
@@ -217,7 +201,6 @@ TEST_F(TestStringUtil, Fnv1aHashBinaryConsistentWithStringForAscii)
     EXPECT_EQ(hashStr, hashBin);
 }
 
-// Tests for trim function
 TEST_F(TestStringUtil, TrimRemovesLeadingWhitespace)
 {
     EXPECT_EQ(hipdnn_data_sdk::utilities::trim("  hello"), "hello");
@@ -257,7 +240,6 @@ TEST_F(TestStringUtil, TrimPreservesInternalWhitespace)
 
 TEST_F(TestStringUtil, TrimHandlesVariousWhitespaceTypes)
 {
-    // Test all whitespace characters: space, tab, newline, carriage return, form feed, vertical tab
     EXPECT_EQ(hipdnn_data_sdk::utilities::trim(" \t\n\r\f\vhello \t\n\r\f\v"), "hello");
 }
 
@@ -267,7 +249,6 @@ TEST_F(TestStringUtil, TrimNoOpOnTrimmedString)
     EXPECT_EQ(hipdnn_data_sdk::utilities::trim("hello world"), "hello world");
 }
 
-// Tests for other StringUtil functions (existing functionality)
 TEST_F(TestStringUtil, ToLower)
 {
     EXPECT_EQ(hipdnn_data_sdk::utilities::toLower("HELLO"), "hello");

@@ -3,27 +3,6 @@
 
 #pragma once
 
-// Shared frontend integration-test helpers for override-execute tests
-// (RFC 0008).
-//
-// 1. `compileGraph(graph, handle)` — runs the standard 5-step compile
-//    sequence (validate → build_operation_graph → create_execution_plans
-//    → check_support → build_plans), asserting each step succeeds.
-//
-// 2. `resetAllOverrideFakePluginRecords()` — resets the suffixed
-//    thread-local `LastCallRecord` for every override-execute fake plugin
-//    that might have been loaded by a SetUp() routine. Resetters for
-//    plugins not currently loaded are silently skipped.
-//
-// 3. `buildPointwiseReluGraph(name, dims, strides, overrideShapeEnabled)`
-//    — builds a minimal pointwise (RELU) graph with two FLOAT tensors
-//    (UIDs 1 and 2). When `strides` is empty, NCHW packed strides are
-//    computed from `dims`. `overrideShapeEnabled` controls whether
-//    `set_override_shape_enabled(true)` is applied.
-//
-// Header-only because the helpers are tiny and only consumed by a small
-// number of test translation units.
-
 #include <gtest/gtest.h>
 
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
@@ -112,8 +91,6 @@ inline std::shared_ptr<hipdnn_frontend::graph::Graph>
     (void)overrideShapeEnabled;
 #endif
 
-    // NCHW packed strides default; assumes 4-D `dims` when `strides` is
-    // empty (mirrors the original three inline helpers).
     const std::vector<int64_t> packedStrides
         = strides.empty() ? hipdnn_data_sdk::utilities::generateStrides(dims) : strides;
 

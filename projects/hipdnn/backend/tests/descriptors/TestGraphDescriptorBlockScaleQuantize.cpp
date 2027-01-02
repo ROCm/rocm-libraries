@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized BlockScaleQuantizeOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedBlockScaleQuantizeOp(HipdnnBackendDescriptor* xDesc,
                                         HipdnnBackendDescriptor* yDesc,
@@ -98,7 +97,6 @@ public:
                            static_cast<const void*>(&handle));
     }
 
-    // Build a graph from a BSQ operation, finalize, and return serialized bytes
     std::vector<uint8_t> buildAndSerializeBsqGraph(hipdnnDataType_t computeType = HIPDNN_DATA_FLOAT)
     {
         const auto xDesc = createFinalizedTensor(
@@ -132,7 +130,6 @@ public:
                 static_cast<const uint8_t*>(serialized.ptr) + serialized.size};
     }
 
-    // Deserialize bytes into a new GraphDescriptor and finalize
     std::shared_ptr<GraphDescriptor> deserializeAndFinalize(const std::vector<uint8_t>& bytes)
     {
         const auto graphWrapper = createDescriptor<GraphDescriptor>();
@@ -186,7 +183,6 @@ TEST_F(TestGraphDescriptorBlockScaleQuantize, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -199,13 +195,11 @@ TEST_F(TestGraphDescriptorBlockScaleQuantize, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::BlockScaleQuantizeAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsBlockScaleQuantizeAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->x_tensor_uid, K_BSQ_TENSOR_X_UID);
     EXPECT_EQ(attrs->y_tensor_uid, K_BSQ_TENSOR_Y_UID);
     EXPECT_EQ(attrs->scale_tensor_uid, K_BSQ_TENSOR_SCALE_UID);
@@ -242,10 +236,6 @@ TEST_F(TestGraphDescriptorBlockScaleQuantize, ComputeDataTypePreserved)
     ASSERT_EQ(graphT->nodes.size(), 1);
     EXPECT_EQ(graphT->nodes[0]->compute_data_type, DataType::HALF);
 }
-
-// =============================================================================
-// Lifting / Deserialization Round-Trip Tests
-// =============================================================================
 
 TEST_F(TestGraphDescriptorBlockScaleQuantize, DeserializePreservesBsqNode)
 {
@@ -308,7 +298,6 @@ TEST_F(TestGraphDescriptorBlockScaleQuantize, DeserializePreservesTensorAttribut
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify each tensor has the correct UID
     std::set<int64_t> tensorUids;
     for(const auto& tensor : graphT->tensors)
     {

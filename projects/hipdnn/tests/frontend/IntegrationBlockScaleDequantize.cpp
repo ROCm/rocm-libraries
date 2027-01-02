@@ -68,9 +68,6 @@ struct IntegrationTestCase
     }
 };
 
-// Test class for BlockScaleDequantize frontend integration tests.
-// Runs end-to-end tests using fake test plugins to validate graph creation,
-// execution plan building, and execution through the full flow.
 class IntegrationBlockScaleDequantizeFp32 : public ::testing::TestWithParam<IntegrationTestCase>
 {
 protected:
@@ -80,7 +77,7 @@ protected:
                                                const std::vector<int64_t>& scaleDims)
             : xTensor(Tensor<float>(xDims))
             , scaleTensor(Tensor<float>(scaleDims))
-            , yTensor(Tensor<float>(xDims)) // output same shape as input
+            , yTensor(Tensor<float>(xDims))
         {
             xTensor.fillWithValue(1.0f);
             scaleTensor.fillWithValue(1.0f);
@@ -241,7 +238,6 @@ protected:
 
         _handle = setupEnvironmentWithPlugin(testCase.pluginPath);
 
-        // X: [2, 64, 32, 32], Scale: [2, 64, 32, 1] (block_size=32 on the last dim)
         const std::vector<int64_t> xDims = {2, 64, 32, 32};
         const std::vector<int64_t> scaleDims = {2, 64, 32, 1};
         SimpleBlockScaleDequantizeTensorBundle tensorBundle(xDims, scaleDims);

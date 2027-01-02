@@ -44,7 +44,6 @@ class TestHeuristicPluginManagerValidationPaths : public ::testing::Test
 protected:
     static void SetUpTestSuite()
     {
-        // Check once if test plugins are available
         const auto pluginPath = getHeuristicPluginPath("").parent_path();
         if(!std::filesystem::exists(pluginPath))
         {
@@ -55,10 +54,8 @@ protected:
 
     void SetUp() override
     {
-        // Test plugins are in lib/test_plugins/custom relative to backend library location
         _testPluginPath = getHeuristicPluginPath("").parent_path();
 
-        // Create manager for each test
         _manager = std::make_unique<HeuristicPluginManager>();
     }
 
@@ -66,19 +63,14 @@ protected:
     std::filesystem::path _testPluginPath;
 };
 
-// ========== validateBeforeAdding() Tests - API Version Check ==========
-
 TEST_F(TestHeuristicPluginManagerValidationPaths, GoodPluginPassesApiVersionValidation)
 {
-    // Load good test plugin - should pass API version validation
     EXPECT_NO_THROW(_manager->loadPlugins({_testPluginPath}, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 
     const auto& plugins = _manager->getPlugins();
 
-    // Should have loaded at least the good plugin
     EXPECT_GT(plugins.size(), 0);
 
-    // All loaded plugins should have correct API major version
     for(const auto& plugin : plugins)
     {
         const auto version = hipdnn_data_sdk::utilities::Version{plugin->apiVersion()};
@@ -88,15 +80,11 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, GoodPluginPassesApiVersionVali
     }
 }
 
-// ========== validateBeforeAdding() Tests - Policy ID Uniqueness ==========
-
 TEST_F(TestHeuristicPluginManagerValidationPaths, ActionAfterAddingStoresPolicyIds)
 {
-    // Load plugins - actionAfterAdding should store policy IDs
     _manager->loadPlugins({_testPluginPath}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
     const auto& plugins = _manager->getPlugins();
 
-    // Collect all policy IDs to verify actionAfterAdding was called
     std::set<int64_t> policyIds;
     size_t totalPolicyCount = 0;
     for(const auto& plugin : plugins)
@@ -105,7 +93,6 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, ActionAfterAddingStoresPolicyI
         {
             ++totalPolicyCount;
 
-            // Each policy ID should be unique (actionAfterAdding should have tracked this)
             EXPECT_EQ(policyIds.count(id), 0) << "Policy ID " << id
                                               << " appears multiple times (actionAfterAdding "
                                                  "tracking failed)";
@@ -114,19 +101,16 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, ActionAfterAddingStoresPolicyI
         }
     }
 
-    // Should have loaded plugins with unique policy IDs
     EXPECT_GT(policyIds.size(), 0) << "Should have loaded at least one plugin policy";
     EXPECT_EQ(policyIds.size(), totalPolicyCount) << "All policy IDs should be unique";
 }
 
 TEST_F(TestHeuristicPluginManagerValidationPaths, PolicyIdTrackingAcrossMultiplePlugins)
 {
-    // Load all available plugins
     _manager->loadPlugins({_testPluginPath}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     const auto& plugins = _manager->getPlugins();
 
-    // Collect all policy IDs from every loaded plugin/policy
     std::set<int64_t> policyIds;
     size_t totalPolicyCount = 0;
     for(const auto& plugin : plugins)
@@ -135,7 +119,6 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, PolicyIdTrackingAcrossMultiple
         {
             ++totalPolicyCount;
 
-            // Each policy ID should be unique (actionAfterAdding tracks this)
             EXPECT_EQ(policyIds.count(id), 0)
                 << "Policy ID " << id << " appears multiple times (validateBeforeAdding failed)";
 
@@ -143,11 +126,8 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, PolicyIdTrackingAcrossMultiple
         }
     }
 
-    // Should have as many unique IDs as policies across all plugins
     EXPECT_EQ(policyIds.size(), totalPolicyCount);
 }
-
-// ========== validateBeforeAdding() Tests - Policy Name Check ==========
 
 TEST_F(TestHeuristicPluginManagerValidationPaths, AllLoadedPluginsHaveNonEmptyNames)
 {
@@ -155,7 +135,6 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, AllLoadedPluginsHaveNonEmptyNa
 
     const auto& plugins = _manager->getPlugins();
 
-    // validateBeforeAdding should have rejected any plugins with empty names
     for(const auto& plugin : plugins)
     {
         EXPECT_FALSE(plugin->name().empty())
@@ -172,11 +151,9 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, PolicyNameIsProvided)
 
     for(const auto& plugin : plugins)
     {
-        // Plugin name must be non-empty (validated in HeuristicPluginManager)
         const std::string pluginName(plugin->name());
         EXPECT_FALSE(pluginName.empty()) << "Plugin has empty name";
 
-        // Each policy must have a non-empty name (validated eagerly in HeuristicPlugin)
         for(const int64_t policyId : plugin->getAllPolicyIds())
         {
             const std::string policyName(plugin->getPolicyName(policyId));
@@ -185,33 +162,25 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, PolicyNameIsProvided)
     }
 }
 
-// ========== Validation Success Path Tests ==========
-
 TEST_F(TestHeuristicPluginManagerValidationPaths, ValidPluginPassesAllValidation)
 {
-    // Load should succeed for valid plugins
     EXPECT_NO_THROW(_manager->loadPlugins({_testPluginPath}, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 
     const auto& plugins = _manager->getPlugins();
 
     for(const auto& plugin : plugins)
     {
-        // API version check
         const auto version = hipdnn_data_sdk::utilities::Version{plugin->apiVersion()};
         EXPECT_EQ(version.major, HIPDNN_HEURISTIC_API_VERSION_MAJOR);
 
-        // Plugin name check
         EXPECT_FALSE(plugin->name().empty());
 
-        // Each policy ID should be non-zero
         for(const int64_t policyId : plugin->getAllPolicyIds())
         {
             EXPECT_NE(policyId, 0);
         }
     }
 }
-
-// ========== actionAfterAdding() Coverage Tests ==========
 
 TEST_F(TestHeuristicPluginManagerValidationPaths, ActionAfterAddingExecutesForEachPlugin)
 {
@@ -233,16 +202,12 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, ActionAfterAddingExecutesForEa
     }
 }
 
-// ========== Multiple Load Cycles with Validation ==========
-
 TEST_F(TestHeuristicPluginManagerValidationPaths, ValidationRunsOnEachLoadCycle)
 {
-    // Create new manager for each load to ensure fresh state
     HeuristicPluginManager manager1; // NOLINT(misc-const-correctness)
     manager1.loadPlugins({_testPluginPath}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
     const size_t count1 = manager1.getPlugins().size();
 
-    // Second manager should also run validation and load same plugins
     HeuristicPluginManager manager2; // NOLINT(misc-const-correctness)
     manager2.loadPlugins({_testPluginPath}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
     const size_t count2 = manager2.getPlugins().size();
@@ -265,11 +230,8 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, AbsoluteReloadResetsPolicyIdTr
     EXPECT_EQ(_manager->getPlugins().size(), firstCount);
 }
 
-// ========== Constructor Path Coverage ==========
-
 TEST_F(TestHeuristicPluginManagerValidationPaths, ConstructorSetsUpValidationInfrastructure)
 {
-    // Constructor initializes with search paths and empty _policyIds set.
     // Assert against the freshly-constructed local manager (not the fixture's),
     // otherwise the test is just re-checking SetUp's invariant.
     const HeuristicPluginManager manager;
@@ -277,8 +239,6 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, ConstructorSetsUpValidationInf
     // A freshly-constructed manager holds exactly the built-in policies; nothing else yet.
     EXPECT_EQ(registeredPolicyIds(manager), builtInPolicyIds());
 }
-
-// ========== Destructor Path Coverage ==========
 
 TEST_F(TestHeuristicPluginManagerValidationPaths, DestructorUnloadsLoadedPluginLibraries)
 {
@@ -292,20 +252,14 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, DestructorUnloadsLoadedPluginL
     EXPECT_EQ(_manager, nullptr);
 }
 
-// ========== Integration with PluginManagerBase ==========
-
 TEST_F(TestHeuristicPluginManagerValidationPaths, ValidationIntegratesWithBaseClass)
 {
-    // PluginManagerBase calls validateBeforeAdding before adding each plugin
-    // and actionAfterAdding after successful add
     _manager->loadPlugins({_testPluginPath}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     const auto& plugins = _manager->getPlugins();
 
-    // All plugins should have passed validation
     for(const auto& plugin : plugins)
     {
-        // These checks verify that validateBeforeAdding was called and passed
         EXPECT_FALSE(plugin->name().empty());
 
         const auto version = hipdnn_data_sdk::utilities::Version{plugin->apiVersion()};
@@ -318,12 +272,8 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, ValidationIntegratesWithBaseCl
     }
 }
 
-// ========== Specific Test Plugin Tests ==========
-
 TEST_F(TestHeuristicPluginManagerValidationPaths, NoOptionalHeuristicPluginPassesValidation)
 {
-    // test_no_optional_heuristic_plugin doesn't implement optional functions
-    // but should still pass validation
     _manager->loadPlugins({_testPluginPath}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     const auto& plugins = _manager->getPlugins();
@@ -337,7 +287,6 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, NoOptionalHeuristicPluginPasse
         if(name.find("NoOptional") != std::string::npos)
         {
             foundNoOptional = true;
-            // Should pass all validation checks
             EXPECT_FALSE(name.empty());
             for(const int64_t policyId : plugin->getAllPolicyIds())
             {
@@ -367,15 +316,11 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, GoodHeuristicPluginPassesValid
         if(name == K_GOOD_PLUGIN_NAME)
         {
             foundGood = true;
-            // Verify it passed all validation:
-            // 1. API version
             const auto version = hipdnn_data_sdk::utilities::Version{plugin->apiVersion()};
             EXPECT_EQ(version.major, HIPDNN_HEURISTIC_API_VERSION_MAJOR);
 
-            // 2. Plugin name is non-empty
             EXPECT_FALSE(name.empty());
 
-            // 3. All policy IDs are unique and non-zero
             for(const int64_t policyId : plugin->getAllPolicyIds())
             {
                 EXPECT_NE(policyId, 0);
@@ -384,8 +329,6 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, GoodHeuristicPluginPassesValid
     }
     EXPECT_TRUE(foundGood) << "test_good_heuristic_plugin should be loaded";
 }
-
-// ========== Validation Failure Tests ==========
 
 TEST_F(TestHeuristicPluginManagerValidationPaths, BadApiVersionPluginRejected)
 {
@@ -478,8 +421,6 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, DuplicatePolicyIdPluginsReject
     EXPECT_TRUE(foundPluginA) << "Survivor should be pluginA (the first offered), not pluginB";
 }
 
-// ========== loadPluginFromFile Return-Value Regression ==========
-
 // Expose loadPluginFromFile() so we can directly observe its bool return.
 // The bug it guards against: success was set to true at the top of the
 // tryCatch lambda, so a throwing validateBeforeAdding() (e.g. bad API
@@ -527,8 +468,6 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, LoadPluginFromFileReturnsTrueO
     EXPECT_EQ(probe.getPlugins().size(), pluginCountBefore + 1u);
 }
 
-// ========== Edge Case: Empty Plugin Directory ==========
-
 TEST_F(TestHeuristicPluginManagerValidationPaths, EmptyDirectorySkipsValidation)
 {
     // ScopedDirectory creates the dir and remove_all's it on destruction, so
@@ -538,7 +477,6 @@ TEST_F(TestHeuristicPluginManagerValidationPaths, EmptyDirectorySkipsValidation)
     const hipdnn_test_sdk::utilities::ScopedDirectory emptyDir(
         std::filesystem::temp_directory_path() / uniqueName);
 
-    // Load from empty directory - no plugins to validate
     _manager->loadPlugins({emptyDir.path()}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     // Only the built-ins remain; the empty directory contributed nothing.

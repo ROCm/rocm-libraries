@@ -12,7 +12,6 @@ namespace utilities
 
 void sortEngineIds(std::vector<int64_t>& engineIds)
 {
-    // Delegate to data_sdk implementation (shared with heuristic plugins)
     hipdnn_data_sdk::utilities::sortEngineIds(engineIds);
 }
 

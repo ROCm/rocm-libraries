@@ -63,7 +63,6 @@ TEST_F(TestCustomLibraryAdapter, LoadAndScoreLinear)
     EXPECT_EQ(adapter->expectedFeatureCount(), 3U);
     EXPECT_EQ(adapter->getFeaturesHash(), TEST_HASH);
 
-    // testLinearScorer sums all features
     EXPECT_DOUBLE_EQ(adapter->score({1.0, 2.0, 3.0}), 6.0);
     EXPECT_DOUBLE_EQ(adapter->score({0.0, 0.0, 0.0}), 0.0);
     EXPECT_DOUBLE_EQ(adapter->score({-1.0, 5.0, 2.0}), 6.0);
@@ -74,7 +73,6 @@ TEST_F(TestCustomLibraryAdapter, LoadAndScoreConstant)
     const auto adapter = loadScorer("testConstantScorer", 2);
     ASSERT_NE(adapter, nullptr);
 
-    // testConstantScorer always returns 42.0
     EXPECT_DOUBLE_EQ(adapter->score({1.0, 2.0}), 42.0);
     EXPECT_DOUBLE_EQ(adapter->score({999.0, -100.0}), 42.0);
 }
@@ -84,7 +82,6 @@ TEST_F(TestCustomLibraryAdapter, LoadAndScoreProduct)
     const auto adapter = loadScorer("testProductScorer", 2);
     ASSERT_NE(adapter, nullptr);
 
-    // testProductScorer multiplies first two features
     EXPECT_DOUBLE_EQ(adapter->score({3.0, 4.0}), 12.0);
     EXPECT_DOUBLE_EQ(adapter->score({0.0, 5.0}), 0.0);
     EXPECT_DOUBLE_EQ(adapter->score({-2.0, 3.0}), -6.0);

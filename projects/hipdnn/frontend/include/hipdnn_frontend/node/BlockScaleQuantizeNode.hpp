@@ -38,7 +38,6 @@ public:
 
     Error pre_validate_node() const override
     {
-        // SECTION 1: Validate required tensor pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_x(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "BlockScaleQuantizeNode missing x for pre-validation");
@@ -51,7 +50,6 @@ public:
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "BlockScaleQuantizeNode missing scale for pre-validation");
 
-        // SECTION 2: Validate block_size is set and positive
         auto blockSize = attributes.get_block_size();
         HIPDNN_RETURN_IF_FALSE(blockSize.has_value(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
@@ -62,7 +60,6 @@ public:
                                "BlockScaleQuantizeNode block_size must be positive, got "
                                    + std::to_string(blockSize.value()));
 
-        // SECTION 3: Validate tensor dimensions (when set)
         const auto x = attributes.get_x();
         const auto y = attributes.get_y();
 
@@ -72,7 +69,6 @@ public:
 
             const auto& xDims = x->get_dim();
 
-            // Validate axis is within tensor rank
             auto axis = attributes.get_axis();
             if(axis.has_value())
             {
@@ -88,7 +84,6 @@ public:
                                            + std::to_string(xDims.size()));
             }
 
-            // Validate divisibility of the target dimension by block_size
             const size_t targetAxis
                 = axis.has_value() ? static_cast<size_t>(axis.value()) : xDims.size() - 1;
             if(targetAxis < xDims.size() && xDims[targetAxis] > 0)
@@ -101,7 +96,6 @@ public:
                         + std::to_string(blockSize.value()) + ")");
             }
 
-            // Scale holds one entry per block of x, so it has the same rank as x
             const auto scale = attributes.get_scale();
             if(detail::areTensorDimensionsSet(scale))
             {
@@ -115,7 +109,6 @@ public:
             }
         }
 
-        // Quantize preserves shape -- output dims must match input if set
         if(detail::areTensorDimensionsSet(x) && detail::areTensorDimensionsSet(y))
         {
             HIPDNN_CHECK_ERROR(
@@ -153,7 +146,6 @@ public:
 
         auto axis = attributes.get_axis();
 
-        // Infer Y dims and strides from X
         if(y->get_dim().empty())
         {
             y->set_dim(x->get_dim());
@@ -176,7 +168,6 @@ public:
             }
         }
 
-        // Infer scale dims from X dims and block_size
         if(scale->get_dim().empty() && !x->get_dim().empty())
         {
             auto blockSize = attributes.get_block_size();

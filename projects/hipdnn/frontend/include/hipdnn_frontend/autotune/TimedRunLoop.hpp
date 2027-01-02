@@ -224,7 +224,7 @@ MeasureOutcome measureOneSample(TimeOnceFn&& timeOnce,
                 return MeasureOutcome::FAILED;
             }
             --extraAttemptsRemaining;
-            continue; // Fresh measurement replaces the invalid one in the same slot.
+            continue;
         }
         errorMessage = "Benchmark iteration " + std::to_string(attempt)
                        + " reported a malformed timing result";
@@ -281,7 +281,6 @@ TimedRunOutcome runUntilStable(int maxIterations,
         outcome.timings.push_back(elapsed);
         outcome.finalQuality = timing.quality;
 
-        // Compute CoV for convergence check and logging.
         float cov = 0.0f;
         bool covValid = false;
         bool convergedThisIter = false;
@@ -355,7 +354,6 @@ TimedRunOutcome runFixedAverage(int timedIterations,
         onIteration(t, elapsed);
     }
 
-    // FIXED_AVERAGE converges iff every iteration succeeded without a restart request.
     outcome.converged = !outcome.benchmarkFailed && !outcome.restartUnstalled;
     outcome.discardedNegativeSamples = retryBudget - extraAttemptsRemaining;
     return outcome;

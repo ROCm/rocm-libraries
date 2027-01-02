@@ -16,10 +16,6 @@
 
 using namespace hipdnn_frontend;
 
-// ============================================================================
-// PlanSpec Deduplication Tests
-// ============================================================================
-
 TEST(TestAutotuneTypes, PlanSpecEqualSameOrder)
 {
     autotune::detail::PlanSpec a;
@@ -32,7 +28,7 @@ TEST(TestAutotuneTypes, PlanSpecEqualSameOrder)
     b.engineId = 42;
     b.knobSettings.emplace_back("SPLIT_K", int64_t{2});
     b.knobSettings.emplace_back("TILE_SIZE", int64_t{128});
-    b.workspaceSize = 2048; // Different workspace - should still be equal
+    b.workspaceSize = 2048;
 
     EXPECT_EQ(a, b);
 }
@@ -116,10 +112,6 @@ TEST(TestAutotuneTypes, PlanSpecNotEqualDifferentKnobNames)
     EXPECT_NE(a, b);
 }
 
-// ============================================================================
-// CartesianProduct Tests
-// ============================================================================
-
 TEST(TestAutotuneTypes, CartesianProductEmptyAxes)
 {
     const std::vector<KnobSweepAxis> axes;
@@ -127,7 +119,6 @@ TEST(TestAutotuneTypes, CartesianProductEmptyAxes)
 
     const auto error = autotune::detail::computeCartesianProduct(axes, result);
     EXPECT_EQ(error.code, ErrorCode::OK);
-    // Cartesian product of zero sets is one empty tuple
     ASSERT_EQ(result.size(), 1u);
     EXPECT_TRUE(result[0].empty());
 }
@@ -159,7 +150,6 @@ TEST(TestAutotuneTypes, CartesianProductTwoAxes)
     EXPECT_EQ(error.code, ErrorCode::OK);
     ASSERT_EQ(result.size(), 4u);
 
-    // Each combination should have 2 knob settings
     for(const auto& combo : result)
     {
         EXPECT_EQ(combo.size(), 2u);
@@ -175,15 +165,13 @@ TEST(TestAutotuneTypes, CartesianProductThreeAxesCorrectCount)
 
     const auto error = autotune::detail::computeCartesianProduct(axes, result);
     EXPECT_EQ(error.code, ErrorCode::OK);
-    // 3 * 2 * 3 = 18
     EXPECT_EQ(result.size(), 18u);
 }
 
 TEST(TestAutotuneTypes, CartesianProductEmptyAxisProducesEmptyResult)
 {
-    const std::vector<KnobSweepAxis> axes = {
-        {"SPLIT_K", {int64_t{1}, int64_t{2}}}, {"TILE_SIZE", {}} // empty values
-    };
+    const std::vector<KnobSweepAxis> axes
+        = {{"SPLIT_K", {int64_t{1}, int64_t{2}}}, {"TILE_SIZE", {}}};
     std::vector<std::vector<KnobSetting>> result;
 
     const auto error = autotune::detail::computeCartesianProduct(axes, result);
@@ -193,8 +181,6 @@ TEST(TestAutotuneTypes, CartesianProductEmptyAxisProducesEmptyResult)
 
 TEST(TestAutotuneTypes, CartesianProductErrorAtLimit)
 {
-    // Create axes that would produce > 10,000 combinations
-    // 101 * 100 = 10,100 > 10,000
     std::vector<KnobValueVariant> values101;
     values101.reserve(101);
     for(int64_t i = 0; i < 101; ++i)
@@ -218,7 +204,6 @@ TEST(TestAutotuneTypes, CartesianProductErrorAtLimit)
 
 TEST(TestAutotuneTypes, CartesianProductAtExactLimit)
 {
-    // 100 * 100 = 10,000 - should succeed (limit is >10,000)
     std::vector<KnobValueVariant> values100;
     values100.reserve(100);
     for(int64_t i = 0; i < 100; ++i)
@@ -282,17 +267,9 @@ TEST(TestAutotuneTypes, CartesianProductAboveWarningThresholdStillProducesAllCom
     EXPECT_EQ(std::get<int64_t>(result.back()[1].value()), 29);
 }
 
-// ============================================================================
-// Timing statistics
-// ============================================================================
-//
 // The statistics themselves live in data_sdk and are covered by
 // TestTimingStatistics.cpp; both the autotune sweep and the plugin SDK's catalog
 // benchmark share that one implementation. Nothing to duplicate here.
-
-// ============================================================================
-// AutotuneConfig Default Values Tests
-// ============================================================================
 
 TEST(TestAutotuneTypes, AutotuneConfigDefaultValues)
 {
@@ -309,10 +286,6 @@ TEST(TestAutotuneTypes, AutotuneConfigDefaultValues)
     EXPECT_EQ(config.rankingFn, nullptr);
     EXPECT_EQ(config.primingFailurePolicy, PrimingFailurePolicy::ABORT_ON_PRIMING_FAILURE);
 }
-
-// ============================================================================
-// AutotuneResult Tests
-// ============================================================================
 
 TEST(TestAutotuneTypes, AutotuneResultDefaults)
 {
@@ -336,10 +309,6 @@ TEST(TestAutotuneTypes, AutotuneResultDefaults)
     EXPECT_EQ(result.strategyUsed, AutotuneStrategy::RUN_UNTIL_STABLE);
 }
 
-// ============================================================================
-// AutotuneStorageConfig Tests
-// ============================================================================
-
 TEST(TestAutotuneTypes, AutotuneStorageConfigDefaults)
 {
     const AutotuneStorageConfig config;
@@ -347,10 +316,6 @@ TEST(TestAutotuneTypes, AutotuneStorageConfigDefaults)
     EXPECT_TRUE(config.filePath.empty());
     EXPECT_FALSE(config.deleteAllExistingFileContent);
 }
-
-// ============================================================================
-// TuneMode and AutotuneStrategy Enum Tests
-// ============================================================================
 
 TEST(TestAutotuneTypes, TuneModeValues)
 {

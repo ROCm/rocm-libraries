@@ -85,7 +85,6 @@ float calculateLayernormFpropTolerance(double xMin,
         throw std::invalid_argument("normalizedElementCount must be at least 1.");
     }
 
-    // Compute bounds
     const double maxAbsScale = std::max(std::abs(scaleMin), std::abs(scaleMax));
     const double maxAbsBias = std::max(std::abs(biasMin), std::abs(biasMax));
 
@@ -94,9 +93,7 @@ float calculateLayernormFpropTolerance(double xMin,
     // (range = 0), all deltas are zero and M2 = 0.
     const double range = std::max(xMax - xMin, 0.0);
 
-    // =================================================================
     // Path A: Variance accumulation error (M2 → invStd → y)
-    // =================================================================
     // Welford's M2 accumulates M products delta_i * delta2_i, each
     // bounded by range^2.  We model this as 2M effective accumulations
     // (M for M2 multiply-adds + M for mean incremental updates that
@@ -120,9 +117,7 @@ float calculateLayernormFpropTolerance(double xMin,
     varianceAccumTolerance
         += computeInputCastingError<InputType, ComputeType>(sumAbsProductBound, 1);
 
-    // =================================================================
     // Path B: Mean error propagation (delta_mean → y)
-    // =================================================================
     // The mean error propagates into the output as:
     //   delta_y_from_mean = -scale * delta_mean * invStd
     //
@@ -142,9 +137,7 @@ float calculateLayernormFpropTolerance(double xMin,
     // gammaMean < gammaVar always (M < 2M, computeGamma is monotonic),
     // so if gammaVar passed validateGamma, gammaMean is also valid.
 
-    // =================================================================
     // Combined propagation
-    // =================================================================
     // Variance path: accTol / (2 * sumAbsProductBound) * maxAbsScale = gammaVar/2 * maxAbsScale
     //   (the sumAbsProductBound cancels in numerator and denominator)
     // Mean path:     gammaMean * maxAbsScale
@@ -159,11 +152,8 @@ float calculateLayernormFpropTolerance(double xMin,
     // term on the xHat*scale chain vanishes, leaving only bias-related terms.
     if(range > 0.0)
     {
-        // Variance path (sumAbsProductBound cancels)
         propagatedTolerance = (varianceAccumTolerance / (2.0 * sumAbsProductBound)) * maxAbsScale;
-        // Mean path
         propagatedTolerance += gammaMean * maxAbsScale;
-        // Nonlinear ops rounding
         propagatedTolerance += NONLINEAR_OPS_UPPER_BOUND * epsilon * maxAbsScale;
     }
     propagatedTolerance += maxAbsBias * epsilon;

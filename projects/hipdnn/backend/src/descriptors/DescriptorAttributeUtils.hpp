@@ -480,15 +480,6 @@ void getKnobValueUnion(const hipdnn_flatbuffers_sdk::data_objects::KnobValueUnio
                        void* arrayOfElements,
                        const char* errorPrefix);
 
-// ============================================================================
-// Convolution descriptor helpers
-//
-// The three convolution operation descriptors (Fwd, Bwd, Wrw) share identical
-// attribute handling for convolution parameters. These templates consolidate
-// the shared switch-case logic and finalize validation, leaving each descriptor
-// to handle only its tensor-specific cases.
-// ============================================================================
-
 /// Validates the shared convolution fields during finalize().
 /// Each descriptor calls this after its own tensor null-checks.
 template <typename DataT>

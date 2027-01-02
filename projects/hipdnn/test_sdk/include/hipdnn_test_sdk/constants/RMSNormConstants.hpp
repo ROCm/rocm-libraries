@@ -9,12 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard 4D RMSNorm constants. Uses the full-shape scale variant (scale =
-// input shape with batch broadcast), the entire non-batch region reduces,
-// giving Inv_rms shape [N, 1, 1, 1].
-// Represents: X(1,64,32,32), Scale(1,64,32,32), Epsilon scalar,
-// optional Bias(1,64,32,32), output Y(1,64,32,32), optional Inv_rms(1,1,1,1).
-
 constexpr int64_t K_RMSNORM_TENSOR_X_UID = 1600;
 constexpr std::array<int64_t, 4> K_RMSNORM_TENSOR_X_DIMS = {1, 64, 32, 32};
 constexpr std::array<int64_t, 4> K_RMSNORM_TENSOR_X_STRIDES = {65536, 1024, 32, 1};

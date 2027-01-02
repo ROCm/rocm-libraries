@@ -9,14 +9,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a rmsnormbackward operation descriptor from RMSNormBackwardAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createRMSNormBackwardOperation(
     const graph::RMSNormBackwardAttributes& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(HIPDNN_BACKEND_OPERATION_RMSNORM_BACKWARD_DESCRIPTOR_EXT);
     if(!opDesc.valid())
     {
@@ -24,7 +21,6 @@ inline Error createRMSNormBackwardOperation(
                 "Failed to create rmsnormbackward operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_RMSNORM_BACKWARD_DY_EXT,
                                              attributes.get_dy(),
@@ -62,14 +58,11 @@ inline Error createRMSNormBackwardOperation(
                                       tensorDescs,
                                       "rmsnormbackward DBIAS_EXT"));
 
-    // Set rmsnormbackward parameters
-
     HIPDNN_CHECK_ERROR(setDescriptorAttrDataType(opDesc.get(),
                                                  HIPDNN_ATTR_RMSNORM_BACKWARD_COMP_TYPE_EXT,
                                                  attributes.compute_data_type,
                                                  "rmsnormbackward compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -77,7 +70,6 @@ inline Error createRMSNormBackwardOperation(
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "rmsnormbackward operation descriptor"));
 
     operations.push_back(std::move(opDesc));

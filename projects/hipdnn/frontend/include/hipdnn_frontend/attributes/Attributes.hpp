@@ -196,20 +196,17 @@ public:
     // NOLINTNEXTLINE(readability-identifier-naming)
     bool logicallyEquals(const Attributes<DerivedT>& other) const
     {
-        // Core mathematical metadata configuration must match across all nodes
         if(this->compute_data_type != other.compute_data_type)
         {
             return false;
         }
 
-        // Core Map logical validation handled here natively
         if(!compareMapsLogical(self().inputs, other.self().inputs)
            || !compareMapsLogical(self().outputs, other.self().outputs))
         {
             return false;
         }
 
-        // Delegate ONLY custom extended properties to the derived hook
         return self().logicallyEqualsImpl(other.self());
     }
 
@@ -219,11 +216,9 @@ public:
      */
     friend bool operator==(const Attributes<DerivedT>& lhs, const Attributes<DerivedT>& rhs)
     {
-        // Cast down to the actual concrete type
         const auto& derivedLhs = static_cast<const DerivedT&>(lhs);
         const auto& derivedRhs = static_cast<const DerivedT&>(rhs);
 
-        // Check basic non-tensor base properties
         if(lhs.compute_data_type != rhs.compute_data_type || lhs.name != rhs.name)
         {
             return false;
@@ -238,7 +233,6 @@ public:
             return false;
         }
 
-        // Delegate strict check of extended fields to derived hook
         return derivedLhs.strictEqualsImpl(derivedRhs);
     }
 
@@ -251,7 +245,6 @@ private:
     Attributes() = default;
 
 protected:
-    // Default fallback hooks for derived classes that do NOT have extra fields
     bool logicallyEqualsImpl([[maybe_unused]] const DerivedT& other) const
     {
         return false;

@@ -22,10 +22,6 @@
 
 using namespace hipdnn_data_sdk::types;
 
-// ============================================================================
-// Type Traits - Provides type-specific constants and tolerances
-// ============================================================================
-
 template <typename T>
 struct PortableTypeTraits;
 
@@ -82,7 +78,6 @@ struct PortableTypeTraits<half>
 template <>
 struct PortableTypeTraits<fp4_e2m1>
 {
-    // Note: fp4_e2m1 has no NaN or infinity
     static constexpr bool HAS_INFINITY = false;
     static constexpr bool HAS_NAN = false;
     static constexpr uint8_t ONE_BITS = 0x02;
@@ -103,7 +98,6 @@ struct PortableTypeTraits<fp4_e2m1>
 template <>
 struct PortableTypeTraits<fp6_e2m3>
 {
-    // Note: fp6_e2m3 has no NaN or infinity
     static constexpr bool HAS_INFINITY = false;
     static constexpr bool HAS_NAN = false;
     static constexpr uint8_t ONE_BITS = 0x08;
@@ -124,7 +118,6 @@ struct PortableTypeTraits<fp6_e2m3>
 template <>
 struct PortableTypeTraits<fp6_e3m2>
 {
-    // Note: fp6_e3m2 has no NaN or infinity
     static constexpr bool HAS_INFINITY = false;
     static constexpr bool HAS_NAN = false;
     static constexpr uint8_t ONE_BITS = 0x0C;
@@ -145,7 +138,6 @@ struct PortableTypeTraits<fp6_e3m2>
 template <>
 struct PortableTypeTraits<fp8_e4m3>
 {
-    // Note: fp8_e4m3 has no infinity
     static constexpr bool HAS_INFINITY = false;
     static constexpr bool HAS_NAN = true;
     static constexpr uint8_t ONE_BITS = 0x38;
@@ -167,7 +159,6 @@ struct PortableTypeTraits<fp8_e4m3>
 template <>
 struct PortableTypeTraits<fp8_e4m3_fnuz>
 {
-    // Note: fp8_e4m3_fnuz has no infinity and no negative zero
     static constexpr bool HAS_INFINITY = false;
     static constexpr bool HAS_NAN = true;
     static constexpr uint8_t ONE_BITS = 0x40;
@@ -211,7 +202,6 @@ struct PortableTypeTraits<fp8_e5m2>
 template <>
 struct PortableTypeTraits<fp8_e5m2_fnuz>
 {
-    // Note: fp8_e5m2_fnuz has no infinity and no negative zero
     static constexpr bool HAS_INFINITY = false;
     static constexpr bool HAS_NAN = true;
     static constexpr uint8_t ONE_BITS = 0x40;
@@ -232,7 +222,6 @@ struct PortableTypeTraits<fp8_e5m2_fnuz>
 template <>
 struct PortableTypeTraits<fp8_e8m0>
 {
-    // Note: fp8_e8m0 has no zero, negative values, or infinity
     static constexpr bool HAS_INFINITY = false;
     static constexpr bool HAS_NAN = true;
     static constexpr uint8_t ONE_BITS = 0x7F; // 2^0 = 1.0
@@ -247,11 +236,6 @@ struct PortableTypeTraits<fp8_e8m0>
         return val.data;
     }
 };
-
-// ============================================================================
-// Test Fixture (bfloat16, half, fp4_e2m1, fp8_e4m3, fp8_e5m2, fp8_e8m0)
-// Common tests for all portable float types
-// ============================================================================
 
 template <typename T>
 class PortableFloatTypes : public ::testing::Test
@@ -269,11 +253,6 @@ using PortableTypes = ::testing::Types<bfloat16,
                                        fp8_e5m2_fnuz,
                                        fp8_e8m0>;
 TYPED_TEST_SUITE(PortableFloatTypes, PortableTypes, );
-
-// ============================================================================
-// Math Float Types Fixture (bfloat16, half)
-// Full arithmetic operations and math functions
-// ============================================================================
 
 template <typename T>
 class MathFloatTypes : public ::testing::Test
@@ -295,15 +274,10 @@ protected:
 using MathTypes = ::testing::Types<bfloat16, half>;
 TYPED_TEST_SUITE(MathFloatTypes, MathTypes, );
 
-// ============================================================================
-// Type Properties Tests
-// ============================================================================
-
 TYPED_TEST(PortableFloatTypes, TypeProperties)
 {
     using T = TypeParam;
 
-    // Size check - 16-bit types are 2 bytes, 8-bit types are 1 byte
     // fp4_e2m1, fp6_e2m3, fp6_e3m2 skipped - sizeof only reflects storage, not bit width
     if constexpr(std::is_same_v<T, bfloat16> || std::is_same_v<T, half>)
     {
@@ -322,10 +296,6 @@ TYPED_TEST(PortableFloatTypes, TypeProperties)
     EXPECT_TRUE(std::is_move_constructible_v<T>);
 }
 
-// ============================================================================
-// Construction Tests
-// ============================================================================
-
 TYPED_TEST(PortableFloatTypes, ConstructFromFloat)
 {
     using T = TypeParam;
@@ -333,7 +303,6 @@ TYPED_TEST(PortableFloatTypes, ConstructFromFloat)
     const T a(1.0f);
     EXPECT_EQ(static_cast<float>(a), 1.0f);
 
-    // fp8_e8m0 zero/negative behavior tested in type-specific tests
     if constexpr(!std::is_same_v<T, fp8_e8m0>)
     {
         const T b(0.0f);
@@ -362,7 +331,6 @@ TYPED_TEST(PortableFloatTypes, ConstructFromIntegral)
     const T a(4);
     EXPECT_EQ(static_cast<float>(a), 4.0f);
 
-    // fp8_e8m0 zero/negative behavior tested in type-specific tests
     if constexpr(!std::is_same_v<T, fp8_e8m0>)
     {
         const T b(-6);
@@ -381,7 +349,6 @@ TYPED_TEST(PortableFloatTypes, FromBits)
     const T one = Traits::fromBits(Traits::ONE_BITS);
     EXPECT_EQ(static_cast<float>(one), 1.0f);
 
-    // fp8_e8m0 has no negative values or zero
     if constexpr(!std::is_same_v<T, fp8_e8m0>)
     {
         const T negOne = Traits::fromBits(Traits::NEG_ONE_BITS);
@@ -409,20 +376,14 @@ TYPED_TEST(PortableFloatTypes, CopyConstruct)
     EXPECT_EQ(static_cast<float>(a), static_cast<float>(b));
 }
 
-// ============================================================================
-// Conversion Tests
-// ============================================================================
-
 TYPED_TEST(PortableFloatTypes, ExplicitConversionToFloat)
 {
     using T = TypeParam;
 
-    // Use 2.0f which is exact for all types including fp8_e8m0 (power of 2)
     const T a(2.0f);
     const auto f = static_cast<float>(a);
     EXPECT_EQ(f, 2.0f);
 
-    // 1.5f is not exact for fp8_e8m0 (only powers of 2)
     if constexpr(!std::is_same_v<T, fp8_e8m0>)
     {
         const T b(1.5f);
@@ -439,10 +400,6 @@ TYPED_TEST(PortableFloatTypes, ExplicitConversionToDouble)
     const auto d = static_cast<double>(a);
     EXPECT_EQ(d, 2.0);
 }
-
-// ============================================================================
-// Arithmetic Operator Tests
-// ============================================================================
 
 TYPED_TEST(MathFloatTypes, Addition)
 {
@@ -488,7 +445,6 @@ TYPED_TEST(PortableFloatTypes, UnaryNegation)
 {
     using T = TypeParam;
 
-    // fp8_e8m0 does not have unary negation (unsigned type)
     if constexpr(!std::is_same_v<T, fp8_e8m0>)
     {
         const T a(4.0f);
@@ -510,10 +466,6 @@ TYPED_TEST(PortableFloatTypes, UnaryPlus)
     const T b = +a;
     EXPECT_EQ(Traits::toBits(a), Traits::toBits(b));
 }
-
-// ============================================================================
-// Compound Assignment Tests
-// ============================================================================
 
 TYPED_TEST(MathFloatTypes, CompoundAddition)
 {
@@ -550,10 +502,6 @@ TYPED_TEST(MathFloatTypes, CompoundDivision)
     a /= T(2.0f);
     EXPECT_TRUE(this->nearEqual(static_cast<float>(a), 4.0f));
 }
-
-// ============================================================================
-// Comparison Operator Tests
-// ============================================================================
 
 TYPED_TEST(MathFloatTypes, Equality)
 {
@@ -626,35 +574,26 @@ TYPED_TEST(MathFloatTypes, NanComparisonSemantics)
 {
     using T = TypeParam;
 
-    // IEEE 754 NaN comparison semantics: NaN != NaN, NaN == NaN is false
     const T nan = std::numeric_limits<T>::quiet_NaN();
     const T value(1.0f);
 
-    // NaN is not equal to itself
     EXPECT_FALSE(nan == nan);
     EXPECT_TRUE(nan != nan);
 
-    // NaN is not equal to any value
     EXPECT_FALSE(nan == value);
     EXPECT_TRUE(nan != value);
 
-    // NaN comparisons are always false
     EXPECT_FALSE(nan < value);
     EXPECT_FALSE(nan > value);
     EXPECT_FALSE(nan <= value);
     EXPECT_FALSE(nan >= value);
 }
 
-// ============================================================================
-// Special Values Tests
-// ============================================================================
-
 TYPED_TEST(PortableFloatTypes, PositiveZero)
 {
     using T = TypeParam;
     using Traits = PortableTypeTraits<T>;
 
-    // fp8_e8m0 has no zero representation - tested in type-specific tests
     if constexpr(!std::is_same_v<T, fp8_e8m0>)
     {
         const T zero = Traits::fromBits(Traits::ZERO_BITS);
@@ -723,10 +662,6 @@ TYPED_TEST(PortableFloatTypes, InfinityHandling)
         EXPECT_FALSE(isnan(negInf));
     }
 }
-
-// ============================================================================
-// Math Function Tests
-// ============================================================================
 
 TYPED_TEST(MathFloatTypes, Abs)
 {
@@ -1107,10 +1042,6 @@ TYPED_TEST(MathFloatTypes, Round)
     EXPECT_TRUE(this->nearEqual(round(T(3.0f)), T(3.0f)));
 }
 
-// ============================================================================
-// Stream Output Tests
-// ============================================================================
-
 TYPED_TEST(PortableFloatTypes, StreamOutput)
 {
     using T = TypeParam;
@@ -1121,10 +1052,6 @@ TYPED_TEST(PortableFloatTypes, StreamOutput)
     const float parsed = std::stof(oss.str());
     EXPECT_EQ(parsed, 2.0f);
 }
-
-// ============================================================================
-// numeric_limits Tests
-// ============================================================================
 
 TYPED_TEST(PortableFloatTypes, NumericLimitsBasic)
 {

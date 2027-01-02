@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized RMSNormBackwardOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedRMSNormBackwardOp(HipdnnBackendDescriptor* dyDesc,
                                      HipdnnBackendDescriptor* xDesc,
@@ -194,7 +193,6 @@ TEST_F(TestGraphDescriptorRMSNormBackward, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -207,7 +205,6 @@ TEST_F(TestGraphDescriptorRMSNormBackward, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 7);
 
-    // Verify tensor attributes
     verifyTensor(findTensorByUid(*graphT, K_RMSNORMBACKWARD_TENSOR_DY_UID),
                  K_RMSNORMBACKWARD_TENSOR_DY_UID,
                  toVec(K_RMSNORMBACKWARD_TENSOR_DY_DIMS),
@@ -244,14 +241,12 @@ TEST_F(TestGraphDescriptorRMSNormBackward, BuildFromSingleOperation)
                  toVec(K_RMSNORMBACKWARD_TENSOR_DBIAS_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node attributes
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::RMSNormBackwardAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsRMSNormBackwardAttributes();
     ASSERT_NE(attrs, nullptr);
     EXPECT_EQ(graphT->nodes[0]->compute_data_type, DataType::FLOAT);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->dy_tensor_uid, K_RMSNORMBACKWARD_TENSOR_DY_UID);
     EXPECT_EQ(attrs->x_tensor_uid, K_RMSNORMBACKWARD_TENSOR_X_UID);
     EXPECT_EQ(attrs->scale_tensor_uid, K_RMSNORMBACKWARD_TENSOR_SCALE_UID);
@@ -260,7 +255,6 @@ TEST_F(TestGraphDescriptorRMSNormBackward, BuildFromSingleOperation)
     EXPECT_EQ(attrs->dscale_tensor_uid, K_RMSNORMBACKWARD_TENSOR_DSCALE_UID);
     EXPECT_EQ(attrs->dbias_tensor_uid, K_RMSNORMBACKWARD_TENSOR_DBIAS_UID);
 
-    // Verify default node name is empty
     EXPECT_TRUE(graphT->nodes[0]->name.empty());
 }
 
@@ -406,12 +400,10 @@ TEST_F(TestGraphDescriptorRMSNormBackward, OperationNameRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -423,7 +415,6 @@ TEST_F(TestGraphDescriptorRMSNormBackward, OperationNameRoundTripThroughLifting)
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 

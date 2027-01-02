@@ -307,10 +307,6 @@ protected:
     }
 };
 
-// ============================================================================
-// Combo serialize (hipdnnBackendGetSerializedBinaryGraphAndPlan_ext)
-// ============================================================================
-
 TEST_F(TestGraphAndPlanSerializationApi, ComboSerializeProducesContainerWithGraphAndPlan)
 {
     auto graphBlob = makeBareGraphBlob();
@@ -489,10 +485,6 @@ TEST_F(TestGraphAndPlanSerializationApi, ComboSerializeRejectsNullGraphDescripto
               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// ============================================================================
-// Query contents (hipdnnBackendGetSerializedBinaryContents_ext)
-// ============================================================================
-
 TEST_F(TestGraphAndPlanSerializationApi, QueryContentsContainerWithPlanReturnsGraphAndPlanFlags)
 {
     auto graphBlob = makeBareGraphBlob();
@@ -529,7 +521,6 @@ TEST_F(TestGraphAndPlanSerializationApi, QueryContentsLegacyBareGraphReturnsGrap
         HIPDNN_STATUS_SUCCESS);
     const ScopedBackendDescriptor graphDesc(rawGraph);
 
-    // Produce a legacy bare-graph blob via the existing graph serializer.
     size_t size = 0;
     ASSERT_EQ(hipdnnBackendGetSerializedBinaryGraph_ext(graphDesc.get(), 0, &size, nullptr),
               HIPDNN_STATUS_SUCCESS);
@@ -589,10 +580,6 @@ TEST_F(TestGraphAndPlanSerializationApi, QueryContentsBarePlanBlobTreatedAsLegac
     EXPECT_EQ(flags, HIPDNN_SERIALIZED_CONTENT_GRAPH);
 }
 
-// ============================================================================
-// Query contents error paths
-// ============================================================================
-
 TEST_F(TestGraphAndPlanSerializationApi, QueryContentsRejectsNullArgs)
 {
     int flags = 0;
@@ -603,10 +590,6 @@ TEST_F(TestGraphAndPlanSerializationApi, QueryContentsRejectsNullArgs)
     EXPECT_EQ(hipdnnBackendGetSerializedBinaryContents_ext(&someByte, 1, nullptr),
               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
-
-// ============================================================================
-// Graph deserialize (hipdnnBackendCreateAndDeserializeGraph_ext)
-// ============================================================================
 
 TEST_F(TestGraphAndPlanSerializationApi, DeserializeGraphFromContainerExtractsGraph)
 {
@@ -713,13 +696,9 @@ TEST_F(TestGraphAndPlanSerializationApi, DeserializeGraphRejectsBarePlanBlob)
     EXPECT_EQ(rawDesc, nullptr);
 }
 
-// ============================================================================
-// Plan deserialize (hipdnnBackendCreateAndDeserializeExecutionPlan_ext)
-//
 // The C API consults handle->getPluginResourceManager(), so MockHandle is
 // bridged in via reinterpret_cast<hipdnnHandle_t>(&mockHandle). Cases that fail
 // before the resource manager is reached use a NiceMock + Times(AtMost(1)).
-// ============================================================================
 
 TEST_F(TestGraphAndPlanSerializationApi, DeserializeExecutionPlanFromContainerExtractsPlan)
 {

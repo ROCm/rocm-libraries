@@ -12,28 +12,12 @@
 #include <string>
 #include <type_traits>
 
-// ============================================================================
-// SDK Logging Infrastructure
-// ============================================================================
-// This header provides the core logging infrastructure for hipDNN.
-//
-// HIPDNN_SDK_LOG_* macros:
-// - Stream-style only: HIPDNN_SDK_LOG_INFO("msg " << value)
-// - Assumes callback is already registered (no auto-init)
-// - Uses fixed "hipdnn_sdk" component name
-//
-// Other components should use their scoped macros:
-// - Frontend: HIPDNN_FE_LOG_* (auto-inits, uses "hipdnn_frontend")
-// - Plugins: HIPDNN_PLUGIN_LOG_*
-// - Backend: Has its own logging implementation
-
 namespace hipdnn_data_sdk::logging
 {
 
 namespace detail
 {
 
-// Global callback registry for stream-based logging
 // HIPDNN_HIDDEN ensures each shared object has its own copy of the static variable
 HIPDNN_HIDDEN inline std::atomic<hipdnnCallback_t>& getGlobalCallback()
 {
@@ -125,15 +109,6 @@ inline constexpr const char* K_COMPONENT_NAME = "hipdnn_sdk";
 
 } // namespace hipdnn_data_sdk::logging
 
-// ============================================================================
-// SDK Logging Macros with Component Name (HIPDNN_SDK_LOG_*_WITH_COMPONENT)
-// ============================================================================
-// These macros allow specifying a custom component name for logging.
-// Intended for use by Frontend and Plugin logging macros to avoid duplication.
-//
-// Usage:
-//   HIPDNN_SDK_LOG_INFO_WITH_COMPONENT("my_component", "Message " << value);
-
 #define HIPDNN_SDK_LOG_INFO_WITH_COMPONENT(component, msg)                                  \
     do                                                                                      \
     {                                                                                       \
@@ -173,18 +148,6 @@ inline constexpr const char* K_COMPONENT_NAME = "hipdnn_sdk";
                 << msg; /* NOLINT(bugprone-macro-parentheses) msg is a stream expression */ \
         }                                                                                   \
     } while(0)
-
-// ============================================================================
-// SDK Logging Macros (HIPDNN_SDK_LOG_*)
-// ============================================================================
-// These macros are the core stream-style logging for hipDNN SDK.
-// - Always stream-style: HIPDNN_SDK_LOG_INFO("msg " << value)
-// - Assumes callback is registered (no auto-init)
-// - Uses fixed "hipdnn_sdk" component name
-//
-// Usage in data_sdk code:
-//   HIPDNN_SDK_LOG_WARN("Warning: " << someValue);
-//   HIPDNN_SDK_LOG_ERROR("Error in " << functionName);
 
 #define HIPDNN_SDK_LOG_INFO(msg) \
     HIPDNN_SDK_LOG_INFO_WITH_COMPONENT(::hipdnn_data_sdk::logging::K_COMPONENT_NAME, msg)

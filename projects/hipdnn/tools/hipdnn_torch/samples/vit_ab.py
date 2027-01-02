@@ -137,7 +137,6 @@ def main() -> int:
         with torch.no_grad():
             return model(x)
 
-    # ---- correctness: native vs injected on identical input/weights ----------
     with torch.no_grad():
         hipdnn_torch.uninstall()
         y_native = fwd().float()
@@ -165,7 +164,6 @@ def main() -> int:
     print(hipdnn_torch.report(ops))
     print()
 
-    # ---- A/B forward wall-clock -----------------------------------------------
     def timed():
         with torch.no_grad():
             for _ in range(warmup):

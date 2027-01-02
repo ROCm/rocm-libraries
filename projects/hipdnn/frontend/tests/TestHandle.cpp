@@ -183,7 +183,6 @@ TEST_F(TestHandle, HandleDestroyedOnScopeExit)
         EXPECT_TRUE(error.is_good());
         EXPECT_NE(handle, nullptr);
     }
-    // destroy is verified by the EXPECT_CALL expectation
 }
 
 TEST_F(TestHandle, MoveTransfersOwnership)
@@ -231,7 +230,6 @@ TEST_F(TestHandle, DestroyerHandlesFailure)
         const auto error = createHipdnnHandle(handle);
         EXPECT_TRUE(error.is_good());
     }
-    // Scope exits, deleter runs, destroy fails but logs error without throwing
 }
 
 TEST_F(TestHandle, SetStreamOnValidHandle)

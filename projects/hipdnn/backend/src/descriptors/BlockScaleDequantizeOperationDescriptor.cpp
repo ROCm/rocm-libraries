@@ -35,10 +35,6 @@ void BlockScaleDequantizeOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<BlockScaleDequantizeOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void BlockScaleDequantizeOperationDescriptor::setAttribute(
     hipdnnBackendAttributeName_t attributeName,
     hipdnnBackendAttributeType_t attributeType,
@@ -113,10 +109,6 @@ void BlockScaleDequantizeOperationDescriptor::setAttribute(
             "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void BlockScaleDequantizeOperationDescriptor::getAttribute(
     hipdnnBackendAttributeName_t attributeName,
@@ -205,10 +197,6 @@ void BlockScaleDequantizeOperationDescriptor::getAttribute(
             "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     BlockScaleDequantizeOperationDescriptor::getTensorDescriptors() const

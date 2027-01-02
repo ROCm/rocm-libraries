@@ -123,7 +123,6 @@ TEST(TestReductionAttributes, SetGetIsDeterministic)
 
 TEST(TestReductionAttributes, ReductionAttributesTypedefExists)
 {
-    // Verify typedef alias exists and works
     Reduction_attributes attrs;
     attrs.set_mode(ReductionMode::ADD);
     EXPECT_EQ(attrs.get_mode().value(), ReductionMode::ADD);
@@ -157,35 +156,29 @@ TEST(TestReductionAttributes, LogicalAndStrictEquality)
     y2->set_uid(2).set_name("Y").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_y(y2);
 
-    // Initial check: everything matches exactly
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural tensor mismatch: different UID/name/type entirely
     const auto structuralMismatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchX->set_uid(99).set_name("MismatchedX");
     attr2.set_x(structuralMismatchX);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/type gap implies logical inequality
-    attr2.set_x(x2); // Revert
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_x(x2);
 
-    // Mode mismatch: semantic, must fail both checks
     attr2.set_mode(hipdnn_frontend::ReductionMode::AMAX);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_mode(hipdnn_frontend::ReductionMode::ADD); // Revert
+    attr2.set_mode(hipdnn_frontend::ReductionMode::ADD);
 
-    // is_deterministic mismatch: semantic, must fail both checks
     attr2.set_is_deterministic(false);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_is_deterministic(true); // Revert
+    attr2.set_is_deterministic(true);
 
-    // Unset-vs-unset mode: two attrs that never called set_mode should
-    // still compare equal
     hipdnn_frontend::graph::ReductionAttributes sparse1;
     sparse1.set_is_deterministic(false);
     hipdnn_frontend::graph::ReductionAttributes sparse2;
@@ -193,20 +186,16 @@ TEST(TestReductionAttributes, LogicalAndStrictEquality)
     EXPECT_TRUE(sparse1 == sparse2);
     EXPECT_TRUE(sparse1.logicallyEquals(sparse2));
 
-    // Set-vs-unset mode should differ
     sparse2.set_mode(hipdnn_frontend::ReductionMode::MUL);
     EXPECT_FALSE(sparse1 == sparse2);
     EXPECT_FALSE(sparse1.logicallyEquals(sparse2));
 
-    // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
     const auto logicalMatchX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchX
-        ->set_uid(555) // Diverges from attr1's x1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's x1 ("X")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Layout matches
+    logicalMatchX->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_x(logicalMatchX);
 
-    // Expecting: strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }

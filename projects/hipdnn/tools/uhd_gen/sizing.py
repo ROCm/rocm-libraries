@@ -127,11 +127,6 @@ def add_size_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--early-stopping", type=int, default=50)
 
 
-# ---------------------------------------------------------------------------------------------
-# Pure pieces: no training, no files.
-# ---------------------------------------------------------------------------------------------
-
-
 def ceiling_from_repeats(
     labels: dict, measurements: list, label_column: str, tolerance: float, shapes: set
 ) -> dict:
@@ -293,11 +288,6 @@ def stratified_test_set(shapes_by_regime: dict, fraction: float, seed: int) -> l
 def default_sizes(pool: int) -> list:
     sizes = {max(1, round(pool * f)) for f in (1 / 16, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1)}
     return sorted(s for s in sizes if s >= min(20, pool))
-
-
-# ---------------------------------------------------------------------------------------------
-# The run.
-# ---------------------------------------------------------------------------------------------
 
 
 def _load_everything(dataset: str, metric: str, only=None) -> tuple[dict, list, dict]:

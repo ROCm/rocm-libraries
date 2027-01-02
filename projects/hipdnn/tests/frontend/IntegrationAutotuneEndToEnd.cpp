@@ -1,9 +1,6 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Integration test for end-to-end autotune -> execute workflow.
-// Uses the test_autotune_plugin which supports the autotune knob workflow.
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -165,7 +162,7 @@ TEST_F(IntegrationAutotuneStrategySmoke, RunUntilStableMaxEqualsWindow)
     config.strategy = AutotuneStrategy::RUN_UNTIL_STABLE;
     config.warmupIterations = 1;
     config.windowSize = 3;
-    config.maxIterations = 3; // equal boundary: maxIterations == windowSize
+    config.maxIterations = 3;
     config.timedIterations = 5;
 
     std::vector<AutotuneResult> results;

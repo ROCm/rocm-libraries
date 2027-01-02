@@ -37,7 +37,6 @@ public:
 
     Error pre_validate_node() const override
     {
-        // Validate required tensor pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_dy(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "LayernormBackwardNode missing dy (input) for pre-validation");
@@ -68,7 +67,6 @@ public:
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "LayernormBackwardNode missing dbias (output) for pre-validation");
 
-        // Validate tensor properties
         HIPDNN_RETURN_IF_FALSE(
             attributes.get_dy()->get_dim().empty()
                 || attributes.get_dy()->get_dim() == attributes.get_x()->get_dim(),
@@ -107,8 +105,6 @@ public:
             return {};
         }
 
-        // Scale holds the last k dims of x, optionally preceded by 1s; mean and inv_variance
-        // hold the first n - k (batch) dims of x, optionally followed by k 1s.
         int64_t normalizedDimCount = 0;
         HIPDNN_CHECK_ERROR(
             detail::deriveLayernormNormalizedDimCount(xDims,
@@ -128,7 +124,6 @@ public:
 
     Error infer_properties_node() override
     {
-        // Validate required tensor pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_dy(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "LayernormBackwardNode missing dy for setting properties");
@@ -155,7 +150,6 @@ public:
 
         HIPDNN_CHECK_ERROR(attributes.fill_from_context(graph_attributes));
 
-        // Infer dy shape and strides if not set
         if(attributes.get_dy()->get_dim().empty())
         {
             attributes.get_dy()->set_dim(attributes.get_x()->get_dim());
@@ -165,7 +159,6 @@ public:
             attributes.get_dy()->set_stride(attributes.get_x()->get_stride());
         }
 
-        // Infer dx shape and strides if not set
         if(attributes.get_dx()->get_dim().empty())
         {
             attributes.get_dx()->set_dim(attributes.get_x()->get_dim());
@@ -175,7 +168,6 @@ public:
             attributes.get_dx()->set_stride(attributes.get_x()->get_stride());
         }
 
-        // Infer dscale shape and strides if not set
         if(attributes.get_dscale()->get_dim().empty())
         {
             attributes.get_dscale()->set_dim(attributes.get_scale()->get_dim());
@@ -185,7 +177,6 @@ public:
             attributes.get_dscale()->set_stride(attributes.get_scale()->get_stride());
         }
 
-        // Infer dbias shape and strides if not set
         if(attributes.get_dbias()->get_dim().empty())
         {
             attributes.get_dbias()->set_dim(attributes.get_scale()->get_dim());
@@ -195,7 +186,6 @@ public:
             attributes.get_dbias()->set_stride(attributes.get_scale()->get_stride());
         }
 
-        // Normalized dim count: the explicit attribute if set, else derived from x and scale
         const auto& xDims = attributes.get_x()->get_dim();
         const auto& scaleDims = attributes.get_scale()->get_dim();
         if(!xDims.empty() && !scaleDims.empty())

@@ -6,7 +6,6 @@
 // Add this block to the packer ({{ op.packer_filename }}) BEFORE the
 // finalizeDescriptor() call:
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {

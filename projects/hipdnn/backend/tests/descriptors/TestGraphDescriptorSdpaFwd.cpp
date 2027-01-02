@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized SdpaFwdOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedSdpaFwdOp(HipdnnBackendDescriptor* qDesc,
                              HipdnnBackendDescriptor* kDesc,
@@ -370,7 +369,6 @@ TEST_F(TestGraphDescriptorSdpaFwd, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -383,13 +381,11 @@ TEST_F(TestGraphDescriptorSdpaFwd, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 28);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::SdpaAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsSdpaAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->q_tensor_uid, K_SDPA_TENSOR_Q_UID);
     EXPECT_EQ(attrs->k_tensor_uid, K_SDPA_TENSOR_K_UID);
     EXPECT_EQ(attrs->v_tensor_uid, K_SDPA_TENSOR_V_UID);
@@ -419,7 +415,6 @@ TEST_F(TestGraphDescriptorSdpaFwd, BuildFromSingleOperation)
     EXPECT_EQ(attrs->amax_s_tensor_uid, K_SDPA_TENSOR_AMAX_S_UID);
     EXPECT_EQ(attrs->amax_o_tensor_uid, K_SDPA_TENSOR_AMAX_O_UID);
 
-    // Verify tensor attributes survive serialization (dims, strides, data_type, virtual)
     verifyTensor(findTensorByUid(*graphT, K_SDPA_TENSOR_Q_UID),
                  K_SDPA_TENSOR_Q_UID,
                  toVec(K_SDPA_TENSOR_Q_DIMS),
@@ -441,7 +436,6 @@ TEST_F(TestGraphDescriptorSdpaFwd, BuildFromSingleOperation)
                  toVec(K_SDPA_TENSOR_O_STRIDES),
                  DataType::FLOAT);
 
-    // Verify scalar/enum SDPA attributes survive serialization
     EXPECT_EQ(attrs->diagonal_alignment, DiagonalAlignment::TOP_LEFT);
     EXPECT_EQ(attrs->mma_core_mode, DataType::UNSET);
     EXPECT_EQ(attrs->implementation, AttentionImplementation::AUTO);
@@ -514,11 +508,9 @@ TEST_F(TestGraphDescriptorSdpaFwd, BuildFromRequiredTensorsOnly)
 
     const auto graphT = UnPackGraph(serialized.ptr);
 
-    // Only 4 required tensors should be present
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 4);
 
-    // Verify tensor attributes
     verifyTensor(findTensorByUid(*graphT, K_SDPA_TENSOR_Q_UID),
                  K_SDPA_TENSOR_Q_UID,
                  toVec(K_SDPA_TENSOR_Q_DIMS),
@@ -540,7 +532,6 @@ TEST_F(TestGraphDescriptorSdpaFwd, BuildFromRequiredTensorsOnly)
                  toVec(K_SDPA_TENSOR_O_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node attributes
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::SdpaAttributes);
     auto* attrs = graphT->nodes[0]->attributes.AsSdpaAttributes();
     ASSERT_NE(attrs, nullptr);
@@ -550,7 +541,6 @@ TEST_F(TestGraphDescriptorSdpaFwd, BuildFromRequiredTensorsOnly)
     EXPECT_EQ(attrs->v_tensor_uid, K_SDPA_TENSOR_V_UID);
     EXPECT_EQ(attrs->o_tensor_uid, K_SDPA_TENSOR_O_UID);
 
-    // Optional tensor UIDs should not be set
     EXPECT_FALSE(attrs->attn_mask_tensor_uid.has_value());
     EXPECT_FALSE(attrs->scale_tensor_uid.has_value());
     EXPECT_FALSE(attrs->seq_len_q_tensor_uid.has_value());
@@ -560,7 +550,6 @@ TEST_F(TestGraphDescriptorSdpaFwd, BuildFromRequiredTensorsOnly)
     EXPECT_FALSE(attrs->dropout_mask_tensor_uid.has_value());
     EXPECT_FALSE(attrs->dropout_scale_tensor_uid.has_value());
 
-    // Verify default scalar/enum values
     EXPECT_EQ(attrs->diagonal_alignment, DiagonalAlignment::TOP_LEFT);
     EXPECT_EQ(attrs->mma_core_mode, DataType::UNSET);
     EXPECT_EQ(attrs->implementation, AttentionImplementation::AUTO);
@@ -627,11 +616,9 @@ TEST_F(TestGraphDescriptorSdpaFwd, OperationNameRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize and deserialize via FlatBuffer
     const auto serialized = desc->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
 
-    // Rebuild from the deserialized graph using NodeFactory
     const auto tensorMap = NodeFactory::buildTensorMap(graphT->tensors);
     ASSERT_EQ(graphT->nodes.size(), 1);
 
@@ -641,7 +628,6 @@ TEST_F(TestGraphDescriptorSdpaFwd, OperationNameRoundTripThroughLifting)
     auto* graphOp = rebuilt->asGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the name survived the round-trip by building a node from the rebuilt operation
     const auto rebuiltNode = graphOp->buildNode();
     ASSERT_NE(rebuiltNode, nullptr);
     EXPECT_EQ(rebuiltNode->name, "round_trip_name");

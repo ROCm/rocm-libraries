@@ -22,18 +22,10 @@
 using namespace hipdnn_frontend;
 using namespace hipdnn_frontend::autotune;
 
-// ============================================================================
-// Benchmarking Knob Stripping
-// ============================================================================
-
 TEST(TestAutotune, BenchmarkingKnobNameIsGlobalBenchmarking)
 {
     EXPECT_EQ(autotune::detail::BENCHMARKING_KNOB_NAME, "global.benchmarking");
 }
-
-// ============================================================================
-// AutotuneConfig Validation Tests
-// ============================================================================
 
 TEST(TestAutotune, ConfigValidationNegativeWarmup)
 {
@@ -54,7 +46,7 @@ TEST(TestAutotune, ConfigValidationNegativeTimedIterations)
     hipdnn_frontend::graph::Graph g;
     AutotuneConfig config;
     config.strategy = AutotuneStrategy::FIXED_AVERAGE;
-    config.timedIterations = 0; // Must be >= 1 for FIXED_AVERAGE
+    config.timedIterations = 0;
 
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
     const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
@@ -66,7 +58,7 @@ TEST(TestAutotune, ConfigValidationWindowSizeTooSmall)
 {
     hipdnn_frontend::graph::Graph g;
     AutotuneConfig config;
-    config.windowSize = 1; // Must be >= 2
+    config.windowSize = 1;
 
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
     const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
@@ -79,7 +71,6 @@ TEST(TestAutotune, ConfigValidationStabilityThresholdOutOfBounds)
     hipdnn_frontend::graph::Graph g;
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
 
-    // Must be in (0.0, 1.0) exclusive
     {
         AutotuneConfig config;
         config.stabilityThreshold = 0.0f;
@@ -103,10 +94,6 @@ TEST(TestAutotune, ConfigValidationStabilityThresholdOutOfBounds)
     }
 }
 
-// ============================================================================
-// EngineConfigInfo Tests
-// ============================================================================
-
 TEST(TestAutotune, EngineConfigInfoDefaults)
 {
     const EngineConfigInfo info;
@@ -117,16 +104,12 @@ TEST(TestAutotune, EngineConfigInfoDefaults)
     EXPECT_EQ(info.estimatedWorkspaceSize, 0);
 }
 
-// ============================================================================
-// Timed-run loop tests (FIXED_AVERAGE / RUN_UNTIL_STABLE)
-//
 // These drive the real production loop helpers (runUntilStable /
 // runFixedAverage) with a scripted timing sequence, replacing the prior cases
 // that re-implemented the convergence gating inline against literal arrays.
 // Fixed params: windowSize=3, stabilityThreshold=0.05,
 // maxIterations=10. Every row asserts an EXACT iteration count so an
 // off-by-one in the window slice cannot pass.
-// ============================================================================
 
 namespace
 {
@@ -305,9 +288,6 @@ TEST(TestAutotune, RunUntilStableReportsCovValidityToCallback)
     EXPECT_FLOAT_EQ(covByIteration[2], 0.0f);
 }
 
-// ============================================================================
-// Negative/non-finite elapsed-time handling.
-//
 // A non-finite (NaN/Inf) sample is a real failure: it must fail the benchmark rather than
 // enter the timings vector, the CoV convergence check, or averaging. Zero is a valid sample.
 //
@@ -315,7 +295,6 @@ TEST(TestAutotune, RunUntilStableReportsCovValidityToCallback)
 // budget that counts every negative reading in the pass, so it never enters timings. A
 // stalled pass allows two and then restarts unstalled; an unstalled pass allows one per
 // requested sample (at least two) and then fails the candidate.
-// ============================================================================
 
 TEST(TestAutotune, RunUntilStableReplacesSingleTransientNegativeElapsed)
 {
@@ -479,19 +458,17 @@ TEST(TestAutotune, RunFixedAverageRejectsNaNElapsed)
     EXPECT_TRUE(outcome.timings.empty());
 }
 
-// ============================================================================
 // Comparison-local stall fallback: a stalled pass must stop immediately -- without
 // recording or logging the triggering sample -- on either a stall watchdog timeout or a
 // valid UNSTALLED measurement, and report restartUnstalled so the caller (Graph.hpp)
 // knows to discard the whole comparison and rerun it unstalled. An unstalled pass can
 // only ever accept a valid UNSTALLED measurement itself and can never request a further
 // restart.
-// ============================================================================
 
 TEST(TestAutotune, RunFixedAverageStopsImmediatelyOnStalledTimeout)
 {
     ScriptedTimer timer{{1.0f, 2.0f, 3.0f}};
-    timer.timeoutOnIteration = 1; // times out on the second measurement
+    timer.timeoutOnIteration = 1;
     auto outcome = autotune::detail::runFixedAverage(
         /*timedIterations=*/5, /*stalled=*/true, timer, noopFixedAverageLog);
 
@@ -509,7 +486,7 @@ TEST(TestAutotune, RunFixedAverageStopsImmediatelyOnStalledTimeout)
 TEST(TestAutotune, RunUntilStableStopsImmediatelyOnUnstalledDuringStalledPass)
 {
     ScriptedTimer timer{{10.0f, 10.0f, 10.0f, 10.0f}};
-    timer.unstalledOnIteration = 1; // stalling declined on the second measurement
+    timer.unstalledOnIteration = 1;
     const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
                                                           WINDOW_SIZE,
                                                           STABILITY_THRESHOLD,
@@ -554,10 +531,6 @@ TEST(TestAutotune, RunFixedAverageUnstalledPassCannotRestartOnUnexpectedQuality)
     EXPECT_TRUE(outcome.timings.empty());
 }
 
-// ============================================================================
-// D2: maxIterations >= windowSize validation for RUN_UNTIL_STABLE
-// ============================================================================
-
 TEST(TestAutotune, MaxIterationsLessThanWindowSizeIsDetectable)
 {
     hipdnn_frontend::graph::Graph g;
@@ -574,10 +547,6 @@ TEST(TestAutotune, MaxIterationsLessThanWindowSizeIsDetectable)
 
 TEST(TestAutotune, MaxIterationsCheckOnlyForRunUntilStable)
 {
-    // For FIXED_AVERAGE, maxIterations < windowSize should not be an error.
-    // Config validation in autotuneImpl only checks maxIterations vs windowSize
-    // for RUN_UNTIL_STABLE, so FIXED_AVERAGE with maxIterations < windowSize
-    // should pass config validation and fail later on a different check.
     hipdnn_frontend::graph::Graph g;
     AutotuneConfig config;
     config.strategy = AutotuneStrategy::FIXED_AVERAGE;
@@ -593,16 +562,8 @@ TEST(TestAutotune, MaxIterationsCheckOnlyForRunUntilStable)
         << "FIXED_AVERAGE must not trigger the maxIterations validation: " << err.get_message();
 }
 
-// ============================================================================
-// Strategy-scoped parameter validation: timedIterations is only required for
-// FIXED_AVERAGE, maxIterations only for RUN_UNTIL_STABLE.
-// warmupIterations is required for all strategies.
-// ============================================================================
-
 TEST(TestAutotune, FixedAverageIgnoresMaxIterations)
 {
-    // FIXED_AVERAGE never reads maxIterations, so maxIterations=0 must pass
-    // config validation.
     hipdnn_frontend::graph::Graph g;
     AutotuneConfig config;
     config.strategy = AutotuneStrategy::FIXED_AVERAGE;
@@ -638,8 +599,6 @@ TEST(TestAutotune, FixedAverageRejectsZeroTimedIterations)
 
 TEST(TestAutotune, RunUntilStableRejectsZeroMaxIterations)
 {
-    // Regression guard: RUN_UNTIL_STABLE with maxIterations=0 must still be
-    // rejected.
     hipdnn_frontend::graph::Graph g;
     AutotuneConfig config;
     config.strategy = AutotuneStrategy::RUN_UNTIL_STABLE;
@@ -653,7 +612,6 @@ TEST(TestAutotune, RunUntilStableRejectsZeroMaxIterations)
 
 TEST(TestAutotune, WarmupValidationAppliesToAllStrategies)
 {
-    // warmupIterations stays unconditional across every strategy.
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
     for(const auto strategy : {AutotuneStrategy::FIXED_AVERAGE, AutotuneStrategy::RUN_UNTIL_STABLE})
     {
@@ -667,10 +625,6 @@ TEST(TestAutotune, WarmupValidationAppliesToAllStrategies)
         EXPECT_NE(err.get_message().find("warmupIterations"), std::string::npos);
     }
 }
-
-// ============================================================================
-// rankAndSelectWinner
-// ============================================================================
 
 TEST(TestAutotune, RankAndSelectWinnerSortsSucceededAndSelectsFastest)
 {
@@ -724,12 +678,8 @@ TEST(TestAutotune, RankAndSelectWinnerSortsSucceededAndSelectsFastest)
     EXPECT_EQ(activePlanIndex, 1u);
 }
 
-// ============================================================================
-// AutotuneResult factories
-//
 // The trailing string parameters are same-typed, so each case passes a distinct
 // self-identifying value and asserts the exact field it lands in.
-// ============================================================================
 
 namespace
 {
@@ -950,10 +900,6 @@ TEST(TestAutotune, NonBenchmarkedFactoriesResolveAnOmittedEngineName)
     EXPECT_EQ(wrapped.engineName, "0x0000000000001092");
 }
 
-// ============================================================================
-// autotuneExhaustiveSweep
-// ============================================================================
-
 // mode and primingFailurePolicy are locked because they are what makes the call an
 // exhaustive sweep that populates the cache. STANDARD would not prime any engine, and
 // ABORT_ON_PRIMING_FAILURE would let one broken engine abandon the sweep and persist
@@ -1060,10 +1006,6 @@ TEST(TestAutotune, ExhaustiveSweepRejectsNonPositiveTimedIterations)
         EXPECT_NE(err.get_message().find("timedIterations"), std::string::npos);
     }
 }
-
-// ============================================================================
-// autotuneExhaustiveSweep ranking
-// ============================================================================
 
 namespace
 {
@@ -1186,10 +1128,6 @@ TEST(TestAutotune, SweepRankingFallsBackToRobustTimeWhenCallerSuppliesNone)
     EXPECT_EQ(results.front().engineName, "quick");
 }
 
-// ============================================================================
-// Sweep record plan: what a sweep persists, and when persisting is unsound
-// ============================================================================
-//
 // The read path (ConfigBuiltIn::applyExactCacheEntry) derives candidates from the
 // pre-compile applicability probe and then rejects an entry if any live candidate is
 // missing from its sampled set, or if the stored order is not the same size as the

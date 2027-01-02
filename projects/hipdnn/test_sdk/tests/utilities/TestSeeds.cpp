@@ -54,7 +54,7 @@ TEST_F(TestSeeds, ReturnsSpecificSeedWhenNumericValueProvided)
 
 TEST_F(TestSeeds, HandlesLargeNumericValues)
 {
-    hipdnn_data_sdk::utilities::setEnv("HIPDNN_GLOBAL_TEST_SEED", "4294967295"); // Max uint32
+    hipdnn_data_sdk::utilities::setEnv("HIPDNN_GLOBAL_TEST_SEED", "4294967295");
 
     const auto seed = getGlobalTestSeed();
 
@@ -112,7 +112,6 @@ TEST_F(TestSeeds, ReturnsDefaultSeedForInvalidNumericValue)
 
 TEST_F(TestSeeds, ReturnsDefaultSeedForOutOfRangeValue)
 {
-    // Value larger than unsigned long can hold
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_GLOBAL_TEST_SEED", "99999999999999999999999999");
 
     const auto seed = getGlobalTestSeed();
@@ -121,8 +120,6 @@ TEST_F(TestSeeds, ReturnsDefaultSeedForOutOfRangeValue)
         << "Expected default seed of 1 when environment variable exceeds valid range";
 }
 
-// Only a plain decimal that fits unsigned int is a seed; anything else, including values
-// a lenient parse would wrap or truncate, selects the default on every platform.
 TEST_F(TestSeeds, ReturnsDefaultSeedForMalformedOrWrappingValues)
 {
     const std::vector<std::string> rejected = {"-1", "4294967296", "12abc", " 42", "+42", "42 "};

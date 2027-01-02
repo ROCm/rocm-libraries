@@ -10,7 +10,6 @@
 
 using namespace hipdnn_data_sdk::utilities;
 
-// Test that allocators work with STL containers
 TEST(TestAllocators, HostAllocatorWithVector)
 {
     std::vector<int, HostAllocator<int>> vec;
@@ -41,29 +40,24 @@ TEST(TestAllocators, HostAllocatorBasicOperations)
 {
     HostAllocator<int> alloc;
 
-    // Allocate memory for 10 integers
     auto ptr = alloc.allocate(10);
     ASSERT_NE(ptr, nullptr);
 
-    // Construct objects
     for(int i = 0; i < 10; ++i)
     {
         alloc.construct(&ptr[i], i * 2);
     }
 
-    // Verify values
     for(int i = 0; i < 10; ++i)
     {
         EXPECT_EQ(ptr[i], i * 2);
     }
 
-    // Destroy objects
     for(int i = 0; i < 10; ++i)
     {
         alloc.destroy(&ptr[i]);
     }
 
-    // Deallocate memory
     alloc.deallocate(ptr, 10);
 }
 
@@ -117,29 +111,24 @@ TEST(TestGpuAllocators, PinnedHostAllocatorBasicOperations)
 
     PinnedHostAllocator<int> alloc;
 
-    // Allocate pinned memory for 10 integers
     auto ptr = alloc.allocate(10);
     ASSERT_NE(ptr, nullptr);
 
-    // Construct objects
     for(int i = 0; i < 10; ++i)
     {
         alloc.construct(&ptr[i], i * 3);
     }
 
-    // Verify values
     for(int i = 0; i < 10; ++i)
     {
         EXPECT_EQ(ptr[i], i * 3);
     }
 
-    // Destroy objects
     for(int i = 0; i < 10; ++i)
     {
         alloc.destroy(&ptr[i]);
     }
 
-    // Deallocate memory
     alloc.deallocate(ptr, 10);
 }
 
@@ -166,11 +155,9 @@ TEST(TestGpuAllocators, DeviceAllocatorBasicOperations)
 
     DeviceAllocator<float> alloc;
 
-    // Allocate device memory for 100 floats
     auto ptr = alloc.allocate(100);
     ASSERT_NE(ptr, nullptr);
 
-    // Verify we can use the pointer with HIP operations
     std::vector<float> hostData(100);
     for(size_t i = 0; i < hostData.size(); ++i)
     {
@@ -189,7 +176,6 @@ TEST(TestGpuAllocators, DeviceAllocatorBasicOperations)
         EXPECT_EQ(result[i], static_cast<float>(i));
     }
 
-    // Deallocate memory
     alloc.deallocate(ptr, 100);
 }
 
@@ -223,14 +209,12 @@ TEST(TestGpuAllocators, DeviceAllocatorComparison)
     EXPECT_TRUE(alloc1 == alloc3);
 }
 
-// Test allocator traits compatibility
 TEST(TestAllocators, AllocatorTraitsCompatibility)
 {
     using HostTraits = std::allocator_traits<HostAllocator<int>>;
     using PinnedTraits = std::allocator_traits<PinnedHostAllocator<int>>;
     using DeviceTraits = std::allocator_traits<DeviceAllocator<int>>;
 
-    // Check that all required types are defined
     static_assert(std::is_same_v<HostTraits::value_type, int>);
     static_assert(std::is_same_v<HostTraits::pointer, int*>);
     static_assert(std::is_same_v<HostTraits::const_pointer, const int*>);
@@ -250,12 +234,10 @@ TEST(TestAllocators, AllocatorTraitsCompatibility)
     static_assert(std::is_same_v<DeviceTraits::difference_type, std::ptrdiff_t>);
 }
 
-// Test exception handling
 TEST(TestAllocators, AllocationFailure)
 {
     HostAllocator<int> alloc;
 
-    // Try to allocate an impossibly large amount of memory
     EXPECT_THROW(std::ignore = alloc.allocate(std::numeric_limits<std::size_t>::max()),
                  std::bad_alloc);
 }
@@ -266,7 +248,6 @@ TEST(TestGpuAllocators, PinnedAllocationFailure)
 
     PinnedHostAllocator<int> alloc;
 
-    // Try to allocate an impossibly large amount of memory
     EXPECT_THROW(std::ignore = alloc.allocate(std::numeric_limits<std::size_t>::max()),
                  std::bad_alloc);
 }
@@ -277,7 +258,6 @@ TEST(TestGpuAllocators, DeviceAllocationFailure)
 
     DeviceAllocator<int> alloc;
 
-    // Try to allocate an impossibly large amount of memory
     EXPECT_THROW(std::ignore = alloc.allocate(std::numeric_limits<std::size_t>::max()),
                  std::bad_alloc);
 }

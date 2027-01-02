@@ -20,9 +20,7 @@ struct TypeTriple
     using OutputType = T3;
 };
 
-// ============================================================================
 // Typed tests over input type: float/half/bfloat16 with float scale
-// ============================================================================
 
 using TypesBlockScaleDequantize = ::testing::Types<TypeTriple<float, float, float>,
                                                    TypeTriple<half, float, float>,
@@ -254,9 +252,7 @@ TEST(TestCpuFpReferenceBlockScaleDequantizeFp32, NormalScaleMultiplication)
     EXPECT_NEAR(yTensor.getHostValue(0, 1), 1.0f, tolerance);
 }
 
-// ============================================================================
 // FP8 E8M0 scale: standalone scale semantics test
-// ============================================================================
 
 TEST(TestCpuFpReferenceBlockScaleDequantizeFp8, E8M0ScaleDequantize)
 {
@@ -312,9 +308,7 @@ TEST(TestCpuFpReferenceBlockScaleDequantizeFp8, IsNegativeScaleE8M0)
     EXPECT_NEAR(yTensor.getHostValue(0, 3), 16.0f * 0.25f, tolerance);
 }
 
-// ============================================================================
 // Validation error path tests
-// ============================================================================
 
 TEST(TestCpuFpReferenceBlockScaleDequantizeValidation, IORankMismatch)
 {
@@ -387,9 +381,7 @@ TEST(TestCpuFpReferenceBlockScaleDequantizeValidation, EmptyDimsThrows)
         std::runtime_error);
 }
 
-// ============================================================================
 // MX dequantize typed tests: all narrow types with fp8_e8m0 scale
-// ============================================================================
 
 using MxDequantizeTypes = ::testing::Types<TypeTriple<fp8_e4m3, fp8_e8m0, float>,
                                            TypeTriple<fp8_e4m3, fp8_e8m0, half>,

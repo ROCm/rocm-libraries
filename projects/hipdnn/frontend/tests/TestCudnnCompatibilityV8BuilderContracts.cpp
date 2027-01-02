@@ -130,8 +130,6 @@ protected:
     std::vector<hipdnnBackendDescriptor_t> _destroyed;
 };
 
-// ---- error boundary: every builder and lazy getter throws cudnnException only ----
-
 TEST_F(TestCudnnCompatibilityV8BuilderContracts, DescriptorBuildersReportCoreErrors)
 {
     EXPECT_EQ(thrownStatus([] {
@@ -285,8 +283,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderContracts, PlanLayerBuildersMapAnyCoreExce
     EXPECT_EQ(thrownStatus([&] { variantPack(); }), CUDNN_STATUS_ALLOC_FAILED);
 }
 
-// ---- get_raw_desc() per class ----
-
 TEST_F(TestCudnnCompatibilityV8BuilderContracts, RawDescriptorFollowsClassTable)
 {
     installKnobEngine();
@@ -399,8 +395,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderContracts, RawDescriptorFollowsClassTable)
     EXPECT_NE(v8::recordOf<v8::VariantPackRecord>(pack.get_desc()), nullptr);
 }
 
-// ---- lifetime and ownership ----
-
 TEST_F(TestCudnnCompatibilityV8BuilderContracts, PlanOutlivesEverythingItWasBuiltFrom)
 {
     recordDestroys();
@@ -460,8 +454,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderContracts, SharedDefaultConfigDestroyedOnc
     expectNoDoubleDestroy();
 }
 
-// ---- engine notes through the filters ----
-
 TEST_F(TestCudnnCompatibilityV8BuilderContracts, DeterministicFilterKeepsOnlyClaimedEngines)
 {
     const std::int64_t deterministic = hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID;
@@ -503,8 +495,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderContracts, NotesReadOnKnobConfig)
     EXPECT_TRUE(fe::hasNumericalNote<CUDNN_NUMERICAL_NOTE_TENSOR_CORE>(raw));
     EXPECT_FALSE(fe::hasNumericalNote<CUDNN_NUMERICAL_NOTE_NONDETERMINISTIC>(raw));
 }
-
-// ---- hipDNN's last error never reaches a later builder message ----
 
 TEST_F(TestCudnnCompatibilityV8BuilderContracts, DroppedEngineLeavesNoHipdnnText)
 {
