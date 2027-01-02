@@ -425,7 +425,7 @@ int main(int argc, char** argv)
         }
     }
 
-    uint32_t rotating           = rv.gs.rotating * 1024 * 1024;
+    int64_t  rotating           = static_cast<int64_t>(rv.gs.rotating) * 1024 * 1024;
     int32_t  cold_iters         = rv.gs.cold_iters;
     int32_t  iters              = rv.gs.iters;
     int64_t  max_workspace_size = rv.gs.max_workspace_size;

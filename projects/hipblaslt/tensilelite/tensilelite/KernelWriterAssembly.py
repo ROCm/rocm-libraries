@@ -82,7 +82,7 @@ from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
 from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
-    emitFusedA2ADirectPrologue
+    emitFusedA2ADirectPrologue, emitFusedRSGate, emitFusedRSRecvWait
 from .Components.Subtile import SubtileModTileStore
 from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
 from .Components.FusedA2ALayout import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
@@ -133,7 +133,7 @@ from .Common.Utilities import complexWmmaSplitSupported as _complexWmmaSplitSupp
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
 from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList, tmpGprStart
 from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCurveWalk, \
-  FusedA2AWgRemap, clusterRemapEnabled
+  FusedA2AWgRemap, FusedRSWgRemap, clusterRemapEnabled
 
 from .KernelWriter import KernelWriter, ABMatrixInfo, StateValues, numVgprBufferFor
 from .SolutionStructs.Naming import getKernelFileBase, getKernelNameMin
@@ -1857,6 +1857,11 @@ class KernelWriterAssembly(KernelWriter):
       if kernel["ProblemType"]["MXBlockB"] and not kernel["enableTDMB"]:
         module.add(self.defineSgpr("ShadowLimitMXSB", 2, 2))
         self.addSgprVarToPool("ShadowLimitMXSB")
+
+    if kernel.get("WmmaHiPrec", 0) == "FlipNegate":
+      # The flip mask of the next K step. A dedicated SGPR: the tmp-SGPR pool inside the unroll loop
+      # can hand out SGPRs the loop still uses (e.g. sgprMulticastMask of TDM multicast).
+      module.add(self.defineSgpr("HiPrecParity", 1))
 
     if self.states.staggerUCode:
       module.add(self.defineSgpr("StaggerUIter", 1))  # stagger loop iterations, used for various iter counts in the code
@@ -5643,14 +5648,32 @@ class KernelWriterAssembly(KernelWriter):
     module = Module("graWorkGroup")
     module.addComment0("graWorkGroup mapping")
 
+    # FlipNegate can leave fewer than four scratch SGPRs for clustered StreamK.
+    # The MXSB GL2 base pair is initialized from this tile's coordinates
+    # after mapping; lend it to the pool only across the mapping itself.
+    base = "GL2PrefetchBaseMXSB"
+    pt = kernel["ProblemType"]
+    lendBase = (self._hiPrecFlipNegate(kernel)
+                and all(pt["DataType%s" % tc].is8bitFloat() for tc in ("A", "B"))
+                and pt["MXBlockA"] == pt["MXBlockB"] == 32
+                and pt["MXBlockFreeA"] == pt["MXBlockFreeB"] == 1
+                and isStreamKSpatialCluster(kernel)
+                and base in self.sgprs and base not in self.states.freeSgprVarPool
+                and self.sgprs[base] + 2 > self.states.regCaps["MaxSgpr"] - 4)
+    if lendBase:
+      self.addSgprVarToPool(base)
     module.add(Component.PersistentLoop.find(self).activateReservedOrAcquire(self, kernel, tPA, tPB))
+    if lendBase:
+      self.removeSgprVarFromPool(base)
 
     gsuComponent = Component.GSU.find(self)
     module.add(gsuComponent.graWorkGroup(self, kernel))
 
     # Start of WGM algos
     sgprWGM = "WGM"
-    if len(kernel["SpaceFillingAlgo"]):
+    if kernel["ProblemType"]["FusedA2A"] == "GemmRS":
+      module.add(FusedRSWgRemap(self, kernel))
+    elif len(kernel["SpaceFillingAlgo"]):
       module.addComment0("Start of Generic WGM algo")
       self.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
       module.add(SpaceFillingCurveWalk(self, kernel, sgprWGM))
@@ -5664,12 +5687,14 @@ class KernelWriterAssembly(KernelWriter):
     # up host-side, but those padded work-groups s_endpgm in the prologue
     # (clusterPadEarlyExit).
     if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
-      from .Components.GlobalWriteBatch import emitFusedA2ACounterPtrLatch, \
-        emitFusedA2ANShardLatch
       module.add(FusedA2AWgRemap(self, kernel))
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS"):
       module.add(SMulI32(dst=sgpr("FusedTotalWGs"), src0=sgpr("NumWorkGroups0"),
                          src1=sgpr("NumWorkGroups1"),
                          comment="FusedTotalWGs = NumWorkGroups0 * NumWorkGroups1 (counter3 election target)"))
+    if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
+      from .Components.GlobalWriteBatch import emitFusedA2ACounterPtrLatch, \
+        emitFusedA2ANShardLatch
       emitFusedA2ACounterPtrLatch(module, self, "FusedCounterPtr", "FusedTokenTiles")
       emitFusedA2ANShardLatch(module, self, "FusedNShard")
 
@@ -13901,6 +13926,9 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["StorePriorityOpt"]:
       module.add(SSetPrior(prior=0, comment="optimization store"))
 
+    # Before anything below reads or moves the accumulators.
+    module.add(self.wmmaHiPrecUnsign(kernel))
+
     if kernel.get("LDSSegmentBRotate") or kernel.get("LDSSegmentARotate"):
       module.add(self._bRotateUnswapAcc(kernel))
       module.add(self._rotateUnswapBiasSum(kernel))
@@ -14802,6 +14830,98 @@ class KernelWriterAssembly(KernelWriter):
       return vgpr("ValuC+%u"%idx, sz)
 
   ##############################################################################
+  # WmmaHiPrec: signs of the WMMA operands and accumulators along the K chain.
+  ##############################################################################
+  def _hiPrecFlipNegate(self, kernel):
+    """WmmaHiPrec FlipNegate: every WMMA negates C and one operand is negated on every other K
+    step, so the accumulator sign alternates along K. One coin per wave and tile picks the phase of
+    the whole wave: 0 leaves step 0 as is, 1 flips it. The coin seeds sgprHiPrecParity, the flip
+    mask of the next K step, which every K step toggles."""
+    return kernel.get("WmmaHiPrec", 0) == "FlipNegate"
+
+  def _hiPrecDoubleStep(self, kernel):
+    """WmmaHiPrec DoubleStep: every K step runs each WMMA twice with C-negate. Pass 0 uses the
+    operands as loaded (C = P - C); then one operand (the one with fewer fragments) is negated in
+    place and pass 1 runs the same WMMAs again (C = -P - C). Each K step leaves C - 2P, and its
+    two roundings land on accumulators of opposite sign. After the loop C = -2 * A*B, which the
+    epilogue scales by -0.5. That is exact, but the doubled sum overflows once a partial sum reaches
+    2^127 in magnitude. The two WMMAs of one accumulator are a whole pass apart."""
+    return kernel.get("WmmaHiPrec", 0) == "DoubleStep"
+
+  def _hiPrecParityTc(self, kernel):
+    # The operand to negate: the one with fewer fragments.
+    return "A" if kernel["MIWaveTileA"] <= kernel["MIWaveTileB"] else "B"
+
+  def _hiPrecFlip(self, kernel, tc):
+    # Sign bits of one dword of packed operand data: FP8/BF8 (4 x bit 7) or FP4 (8 x bit 3).
+    return 0x88888888 if kernel["ProblemType"]["DataType%s" % tc].isFloat4() else 0x80808080
+
+  def wmmaHiPrecSetup(self, kernel):
+    """FlipNegate: draw the wave's coin and set sgprHiPrecParity, the flip mask of K step 0."""
+    module = Module("wmmaHiPrecSetup")
+    flip = self._hiPrecFlip(kernel, self._hiPrecParityTc(kernel))
+    module.addComment1("WmmaHiPrec FlipNegate: one coin per wave (1 = step 0 is flipped)")
+    module.add(self._hiPrecWaveHash(kernel, sgpr("HiPrecParity"), "wave-uniform hash: wave coin"))
+    module.add(SAndB32(dst=sgpr("HiPrecParity"), src0=1, src1=sgpr("HiPrecParity"), comment="WmmaHiPrec: the coin"))
+    module.add(SMulI32(dst=sgpr("HiPrecParity"), src0=sgpr("HiPrecParity"), src1=hex(flip), comment="WmmaHiPrec: step 0 mask"))
+    return module
+
+  def _hiPrecWaveHash(self, kernel, sP, comment):
+    """sP = lowbias32 hash of the realtime clock, the wave id and the work-group ids, computed in
+    VGPRs (no temporary SGPR); every lane computes the same value and lane 0's is read back."""
+    from rocisa.instruction import SSendMsgRtnB32
+    module = Module("wmmaHiPrecWaveHash")
+    vK = self.vgprPool.checkOut(1, "hiPrecK")
+    vT = self.vgprPool.checkOut(1, "hiPrecT")
+    module.add(SSendMsgRtnB32(dst=sP, src=131, comment="MSG_RTN_GET_REALTIME"))
+    module.add(SWaitCnt(kmcnt=0, comment="wait REALTIME"))
+    module.add(VMovB32(dst=vgpr(vK), src=sP))
+    module.add(VMulLOU32(dst=vgpr(vK), src0=hex(0x9E3779B1), src1=vgpr(vK)))
+    module.add(VLShiftRightB32(dst=vgpr(vT), shiftHex=hex(log2(kernel["WavefrontSize"])), src=vgpr("Serial"), comment="wave id"))
+    module.add(VMulLOU32(dst=vgpr(vT), src0=hex(0x85EBCA6B), src1=vgpr(vT)))
+    module.add(VXorB32(dst=vgpr(vK), src0=vgpr(vK), src1=vgpr(vT)))
+    for wg, mul in (("WorkGroup0", 0xC2B2AE35), ("WorkGroup1", 0x27D4EB2F), ("WorkGroup2", 0x165667B1)):
+      if wg in self.sgprs:
+        module.add(VMovB32(dst=vgpr(vT), src=sgpr(wg)))
+        module.add(VMulLOU32(dst=vgpr(vT), src0=hex(mul), src1=vgpr(vT)))
+        module.add(VXorB32(dst=vgpr(vK), src0=vgpr(vK), src1=vgpr(vT)))
+    for shift, mul in ((16, 0x7FEB352D), (15, 0x846CA68B), (16, None)):
+      module.add(VLShiftRightB32(dst=vgpr(vT), shiftHex=hex(shift), src=vgpr(vK)))
+      module.add(VXorB32(dst=vgpr(vK), src0=vgpr(vK), src1=vgpr(vT)))
+      if mul:
+        module.add(VMulLOU32(dst=vgpr(vK), src0=hex(mul), src1=vgpr(vK)))
+    module.add(VReadfirstlaneB32(dst=sP, src=vgpr(vK), comment=comment))
+    self.vgprPool.checkIn(vK)
+    self.vgprPool.checkIn(vT)
+    return module
+
+  def wmmaHiPrecUnsign(self, kernel):
+    """Undo the accumulator signs before anything reads ValuC."""
+    module = Module("wmmaHiPrecUnsign")
+    flipNegate = self._hiPrecFlipNegate(kernel)
+    if not (flipNegate or self._hiPrecDoubleStep(kernel)):
+      return module
+    if flipNegate:
+      module.addComment1("WmmaHiPrec FlipNegate: restore the accumulator signs")
+    else:
+      module.addComment1("WmmaHiPrec DoubleStep: the accumulators hold -2 * A*B; scale by -0.5")
+    # No drain here: this only touches ValuC. Two rules of InsertCoexecHazardPass put v_nops between a
+    # WMMA and a VALU on its D: the coexec rule behind the nearest WMMA, and WmmaDToValuMinSlots
+    # (KernelWriter) behind the older ones too.
+    accs = kernel["MatrixInstM"] * kernel["MatrixInstN"] * kernel["MatrixInstB"] // kernel["WavefrontSize"] * kernel["MIRegPerOut"]
+    nBlocks = kernel["MIWaveTile"][0] * kernel["MIWaveTile"][1]
+    if flipNegate:
+      # Every WMMA negates C and every K step toggles the mask, so after the loop the accumulator
+      # holds -S exactly when the mask is 0, for both coins. The mask is dead after this: reuse it.
+      sign = sgpr("HiPrecParity")
+      module.add(SCmpEQU32(src0=sign, src1=0, comment="chain ends negative ?"))
+      module.add(SCSelectB32(dst=sign, src0=hex(0x80000000), src1=0, comment="chain sign"))
+    for i in range(nBlocks * accs):
+      acc = self.accVgprReadWriteIndex(kernel, i)
+      module.add(VXorB32(dst=acc, src0=sign, src1=acc) if flipNegate else VMulF32(dst=acc, src0=-0.5, src1=acc))
+    return module
+
+  ##############################################################################
   # MFMA Iteration
   ##############################################################################
   @_logical_region_method("mfma")
@@ -15486,8 +15606,16 @@ class KernelWriterAssembly(KernelWriter):
     if s_nop != 0:
       imod.add(SNop(waitState=(s_nop - 1), comment=""))
 
+    # FlipNegate: every K step XORs one operand with sgprHiPrecParity before its first WMMA use, then
+    # toggles the mask. DoubleStep: two passes over the tile per K step; pass 1 negates that operand
+    # in place, before its first pass-1 use, and reruns every WMMA.
+    hiPrecCoin = self._hiPrecFlipNegate(kernel)
+    hiPrecDbl = self._hiPrecDoubleStep(kernel)
+    hiPrecTc = self._hiPrecParityTc(kernel) if hiPrecCoin or hiPrecDbl else None
+    hiPrecDone = set()
+
     prevAccIdx = -1
-    for iui in range(0, innerUnroll):
+    for hiPrecPass, iui in [(p, i) for i in range(0, innerUnroll) for p in ((0, 1) if hiPrecDbl else (0,))]:
       if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"]:
         iuiM_new = (iui//self.states.numReadsIterCoalescedMetadata)*self.states.numReadsIterCoalescedMetadata
         iuiM_new_offset = iui%self.states.numReadsIterCoalescedMetadata*vgprPerInputM
@@ -15555,15 +15683,23 @@ class KernelWriterAssembly(KernelWriter):
           bStr_base = self.generateSrcStrForMFMA(kernel, tPB, innerUnroll, vregSetIdx, vgprPerInputB, m, u, iui, idxB, unrollLoopIdx)
           aStr     = vgpr(aStr_base, vgprPerInputA)
           bStr     = vgpr(bStr_base, vgprPerInputB)
+          if hiPrecCoin or hiPrecPass == 1:
+            fIdx, fBase, fRegs = (idxA, aStr_base, vgprPerInputA) if hiPrecTc == "A" else (idxB, bStr_base, vgprPerInputB)
+            if fIdx not in hiPrecDone:
+              hiPrecDone.add(fIdx)
+              mask = sgpr("HiPrecParity") if hiPrecCoin else hex(self._hiPrecFlip(kernel, hiPrecTc))
+              for k in range(fRegs):
+                r = vgpr(fBase + "+%u" % k)
+                imod.add(VXorB32(dst=r, src0=mask, src1=r, comment="WmmaHiPrec: %s fragment %u" % (hiPrecTc, fIdx)))
 
           # Non-TDM tails rearrange in shiftK before their explicit masks. TDM
           # tails skip shiftK, so rearrange them here like the main loop.
-          if _enableLdsTr6Rearrange(kernel, tPA, tail):
+          if hiPrecPass == 0 and _enableLdsTr6Rearrange(kernel, tPA, tail):
             if idxInner not in shiftedIndicesA:
               imod.add(_shiftLrElements(aStr_base, vgprPerInputA, idxInner))
               shiftedIndicesA.add(idxInner)
 
-          if _enableLdsTr6Rearrange(kernel, tPB, tail):
+          if hiPrecPass == 0 and _enableLdsTr6Rearrange(kernel, tPB, tail):
             if idxOuter not in shiftedIndicesB:
               imod.add(_shiftLrElements(bStr_base, vgprPerInputB, idxOuter))
               shiftedIndicesB.add(idxOuter)
@@ -15596,7 +15732,25 @@ class KernelWriterAssembly(KernelWriter):
           if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"]:
             idxM     = idxB if kernel["ProblemType"]["Sparse"] == 2 else idxA
             m_new    = idxM * (self.states.numReadsIterCoalescedMetadata * vgprPerInputM if not kernel["enableLDSTrMetadata"] else ceil(self.states.numReadsIterCoalescedMetadata * vgprPerInputM / 2) * 2)
-            mStr     = "ValuMetadata_X%u_I%u+%u+%u+%u" % (vgprBufferM_new, iuiM_new, m_new, vgprBufferM_new_offset, iuiM_new_offset)
+            vgprBufferM = vgprBufferM_new
+            vgprBufferM_offset = vgprBufferM_new_offset
+            iuiM_offset = iuiM_new_offset
+            if kernel["widerLDSTrMetadata"] and not tail:
+              # One ds_load_tr8_b64 on iteration 2*p covers both 2*p (low VGPR) and 2*p+1
+              # (high VGPR), and the odd iteration issues no read of its own. Address that
+              # high VGPR in place rather than copying it over with a v_mov: the copy costs a
+              # VALU slot plus an s_wait_alu depctr_va_vdst(0) right inside the MFMA stream,
+              # which on MFMA-dense wave tiles costs more than the ds_load it saves.
+              # The buffer advances once per PAIR -- must match KernelWriter.metadataBufferIdx,
+              # or the prefetch for the next pair overwrites the high VGPR before it is read.
+              # unrollLoopIdx is the emitted unrolled-loop copy (lc; 0 in the NGLL/NLL, which
+              # is also what their metadata read passes); the buffer walks with it so the
+              # rotation closes over the copies (KernelWriter.metadataPairBuffers).
+              mPair = self.metadataPairBuffer(kernel, u, unrollLoopIdx)
+              vgprBufferM = (mPair // self.states.numIterPerCoalescedReadMetadata) * self.states.numIterPerCoalescedReadMetadata
+              vgprBufferM_offset = mPair % self.states.numIterPerCoalescedReadMetadata * kernel["InnerUnroll"] * vgprPerInputM
+              iuiM_offset += (u % 2)
+            mStr     = "ValuMetadata_X%u_I%u+%u+%u+%u" % (vgprBufferM, iuiM_new, m_new, vgprBufferM_offset, iuiM_offset)
             mStr     = vgpr(mStr, vgprPerInputM)
 
           if kernel["ProblemType"]["DataType"].isComplex():
@@ -15876,24 +16030,33 @@ class KernelWriterAssembly(KernelWriter):
                   self._emitMx2dSplatBeforeWmma(kernel, tPB["MX"], mxsbIdx, innerUnroll, vregSetIdx,
                                                 vgprPerInputMXSB, m, u, iui, imod)
                 block = max(kernel["ProblemType"]["MXBlockA"], kernel["ProblemType"]["MXBlockB"])
-                imod.add(MXMFMAInstruction(instType=miInInstType, accType=miOutInstType, \
+                mxInst = MXMFMAInstruction(instType=miInInstType, accType=miOutInstType, \
                                       mxScaleAType=miInScale0InstType, mxScaleBType=miInScale1InstType, variant=variant, \
                                       acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                       a=src0, b=src1, **acc2_args, \
                                       mxsa=srcMX0, mxsb=srcMX1, block=block, \
                                       mxScaleASel=scaleSelSrc0, mxScaleBSel=scaleSelSrc1, \
-                                      comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+                                      comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx))
+                if hiPrecCoin or hiPrecDbl:
+                  mxInst.negAcc = True  # WmmaHiPrec: D = A*B - C
+                imod.add(mxInst)
               else:
-                imod.add(MFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                wmmaInst = MFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                                       acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                       a=src0, b=src1, **acc2_args, neg=neg_flag,\
-                                      comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+                                      comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx))
+                if hiPrecCoin or hiPrecDbl:
+                  wmmaInst.negAcc = True  # WmmaHiPrec: D = A*B - C
+                imod.add(wmmaInst)
             prevAccIdx = accIdx
 
       if kernel["ExpertSchedulingMode"] > 0:
         imod.add(SWaitAlu(va_vdst=0, comment="wait for the current iter's writes to complete"))
       for v in hoistRegs:
         self.vgprPool.checkIn(v)
+
+    if hiPrecCoin:
+      imod.add(SXorB32(dst=sgpr("HiPrecParity"), src0=sgpr("HiPrecParity"), src1=hex(self._hiPrecFlip(kernel, hiPrecTc)), comment="WmmaHiPrec: next K step's mask"))
 
     # release register
     if kReg_first is not None: self.vgprPool.checkIn(kReg_first)
@@ -19796,7 +19959,7 @@ class KernelWriterAssembly(KernelWriter):
   # uIdx - Unroll Idx
   # epsi = expand pointer swap index. Only used for PAP
   ##############################################################################
-  def localReadDo(self, kernel, bufferIdx, iui, epsi, tP):
+  def localReadDo(self, kernel, bufferIdx, iui, epsi, tP, iterIdx=0):
 
     if _scaffoldRecordsReads(self):
       if self.do["LocalRead%s" % tP["tensorChar"]]:
@@ -19817,7 +19980,7 @@ class KernelWriterAssembly(KernelWriter):
       # dispatched names, so it stays rocisa. The subtile local-read path uses a
       # separate emitter and never reaches here, so it is unaffected.
       with logical_region("localRead%s" % tP["tensorChar"]):
-        return component(self, kernel, bufferIdx, iui, epsi, tP)
+        return component(self, kernel, bufferIdx, iui, epsi, tP, iterIdx)
 
   ##############################################################################
   # Save the local read pointers, for example when creating a duplicated
@@ -20728,7 +20891,7 @@ class KernelWriterAssembly(KernelWriter):
       self.argLoader.setOffset(argOffset) # Restore offset
     return module, definedNames
 
-  def buildSubtileFusedStore(self, kernel, tPA, tPB):
+  def buildSubtileFusedStore(self, kernel, tPA, tPB, *, allowStoreInitHoist):
     """4d-3a (Option B): emit the beta0/NonEdge D store INSIDE the FUSED NLL.
 
     Mirrors the restricted OptNLL store (see the NLL prefetch path ~L9860):
@@ -20950,20 +21113,10 @@ class KernelWriterAssembly(KernelWriter):
       srdInitMod.add(RegSet("s", "sgprSrdD", self.defineSgprIdx("SrdD", 4, 4)))
       srdInitMod.add(self.buildSubtileStoreInitModule(kernel, skipUndefine=True, channels=["D"],
                                                       labelSuffix=fusedSuffix, noMultipleBuffer=True))
-      # Step 4 store-init hoist: relocate the branch/memory-free leading run of the
-      # SrdD address-math into the FUSED NLL's MFMA gaps (see LogicalScheduler
-      # _weaveStoreInitIntoLoop) so it overlaps matrix compute instead of running as an
-      # exposed serial block before the store. Only for <=256x256 tiles (spill/large
-      # tiles already peak at the arch-VGPR ceiling and keep everything serial).
-      # The pure-SALU address
-      # math never touches vmcnt/lgkmcnt/vscnt/dscnt, so relocating it between MFMAs
-      # (which never touch SCC) is register- and counter-safe; _splitHoistableStoreInit
-      # fences off any branch/label/memory content.
+      # Hoist the leading address math into MFMA gaps. Large tiles already
+      # reach the VGPR limit, and staged stores overlap setup with compute.
       _largeTile = (kernel["MacroTile0"] > 256) or (kernel["MacroTile1"] > 256)
-      # The staged store already runs inside the loop, so hoisting its address math
-      # into that same loop could land the SrdD setup in a gap after the stage that
-      # reads it; staging gives this SALU its compute overlap anyway.
-      _hoistStoreInit = not _largeTile and not self.states.subtileStoreStages
+      _hoistStoreInit = allowStoreInitHoist and not _largeTile and not self.states.subtileStoreStages
       _hoistUnits = None
       if _hoistStoreInit:
         _hoistUnits, _remainder = self._splitHoistableStoreInit(list(srdInitMod.flatitems()))
@@ -23444,6 +23597,8 @@ class KernelWriterAssembly(KernelWriter):
         module.add(VMovB32(dst=vgpr("AmaxOut"), src="0"))
     if self.states.numStoreSgprToLoad or self.states.numStoreSgprToLoad2: # Wait for kernel args
       module.add(SWaitCnt(kmcnt=0, comment="wait for %u bytes of kern args."%((self.states.numStoreSgprToLoad+self.states.numStoreSgprToLoad2) * 4)))
+    if kernel["ProblemType"]["FusedA2A"] == "GemmRS":
+      self.states.fusedRSRecvSgprs = emitFusedRSRecvWait(module, self)
 
     if not noGSUBranch:
       labelMB = Label(self.labels.getNameInc("GW_MB"), comment="Global Write MB")
@@ -24590,6 +24745,10 @@ class KernelWriterAssembly(KernelWriter):
     kernel["GlobalSplitU"] = gsuBackup
     kernel["_GlobalAccumulation"] = gsuAccumBackup
     self.states.bpeCexternal = bpeCexternalBackup
+    if self.states.fusedRSRecvSgprs is not None:
+      for sgprIdx in self.states.fusedRSRecvSgprs:
+        self.sgprPool.checkIn(sgprIdx)
+      self.states.fusedRSRecvSgprs = None
     return module, deferredGSU0
 
   def getMBSKGSUTotal(self, kernel):
@@ -24914,6 +25073,10 @@ class KernelWriterAssembly(KernelWriter):
     ss = StoreState(self, kernel, gwvw, edge, beta, atomic, element,
                     vectorDataTypes, dim=factorDim,
                     emitGateResidual=emitGateResidual)
+    ssRecv = None
+    if kernel["ProblemType"]["FusedA2A"] == "GemmRS" and kernel["GlobalSplitU"] == 1:
+      ssRecv = StoreState(self, kernel, gwvw, edge, beta, atomic, element, vectorDataTypes, dim=factorDim,
+                          emitGateResidual=emitGateResidual, fusedRSRecv=True)
     # New store arm: any dwordx4 base hoisted in a previous arm is unreachable from here.
     self.states.subtileStoreArmId += 1
     # Each arm re-derives SrdD from the tile origin, so the rows an absolutely
@@ -24928,6 +25091,10 @@ class KernelWriterAssembly(KernelWriter):
 
     numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ss, beta, edge,
                                                                                        storeRemap)
+    if ssRecv is not None:
+      recvBatching = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ssRecv, beta, edge,
+                                          storeRemap)
+      numSgprs = max(numSgprs, recvBatching[3])
 
     # set atomicW after we potentially resize GWVW
     atomicW = min(gwvw, self.getVectorAtomicWidth(kernel))
@@ -25066,7 +25233,10 @@ class KernelWriterAssembly(KernelWriter):
         # single hoisted runtime gate, so factor the body into a closure that returns
         # a Module (rather than adding directly to actLoopModule) and can be replayed
         # from the same codegen-state after an explicit ss/biasLocalBarrierInit reset.
-        def _emit_batch_loop():
+        def _emit_batch_loop(ss=ss, numElementsPerBatch=numElementsPerBatch, nBatchesPerRow=nBatchesPerRow,
+                             numBatches=numBatches, numBatchesCLS=numBatchesCLS,
+                             next_firing_per_batch=next_firing_per_batch,
+                             next_rowInc_per_batch=next_rowInc_per_batch):
           nonlocal biasLocalBarrierInit
           m = Module("storeBatchLoop")
           # codeAccVgprRead / codeMulAlpha are consumed in-place (popFirstItem) by
@@ -25099,19 +25269,28 @@ class KernelWriterAssembly(KernelWriter):
             biasLocalBarrierInit = True
           return m
 
-        if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
+        if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS"):
           # Hoist the PUSH/local dispatch gate out of the per-store body: emit ONE
           # runtime gate, then the whole store body twice -- once with only the PUSH
           # version (mode "PUSH"), once with only the local version (mode "LOCAL").
           # Between the two passes, roll back the codegen-time StoreState (ss) and
           # biasLocalBarrierInit to the batch-loop start so the LOCAL pass regenerates
           # identical addresses/waitcnts from the same starting state.
-          localLabel = Label(self.labels.getNameInc("fusedA2A_hoist_local"),
-                             "fused-A2A hoisted: WG>=AM_tiles -> local")
-          afterLabel = Label(self.labels.getNameInc("fusedA2A_hoist_after"),
-                             "fused-A2A hoisted: after PUSH/local")
-          direct = self._fusedA2ADirectEligible(kernel, edge, vectorWidth)
-          emitFusedA2AGate(actLoopModule, self, localLabel.getLabelName())
+          # GemmRS: the gate reads FusedRSDst and the second pass is "RECV".
+          gemmRS = kernel["ProblemType"]["FusedA2A"] == "GemmRS"
+          if gemmRS:
+            localLabel = Label(self.labels.getNameInc("fusedRS_hoist_recv"), "")
+            afterLabel = Label(self.labels.getNameInc("fusedRS_hoist_after"), "")
+            emitFusedRSGate(actLoopModule, localLabel.getLabelName())
+            self.states.fusedRSTallyLabel = Label(self.labels.getNameInc("fusedRS_counter3"), "")
+            direct = False
+          else:
+            localLabel = Label(self.labels.getNameInc("fusedA2A_hoist_local"),
+                               "fused-A2A hoisted: WG>=AM_tiles -> local")
+            afterLabel = Label(self.labels.getNameInc("fusedA2A_hoist_after"),
+                               "fused-A2A hoisted: after PUSH/local")
+            direct = self._fusedA2ADirectEligible(kernel, edge, vectorWidth)
+            emitFusedA2AGate(actLoopModule, self, localLabel.getLabelName())
           # self.states outlives this call, so a mid-pass raise would otherwise leak
           # "PUSH"/"LOCAL" into a subsequent kernel.
           try:
@@ -25135,14 +25314,21 @@ class KernelWriterAssembly(KernelWriter):
             biasLocalBarrierInit = False
             actLoopModule.add(localLabel)
             # LOCAL pass
-            self.states.fusedA2ADispatchMode = "LOCAL"
-            actLoopModule.add(_emit_batch_loop())
+            self.states.fusedA2ADispatchMode = "RECV" if gemmRS else "LOCAL"
+            if ssRecv is not None:
+              recvEPB, recvBPR, recvBatches, _ = recvBatching
+              actLoopModule.add(_emit_batch_loop(ssRecv, recvEPB, recvBPR, recvBatches, recvBatches,
+                                                 [0] * recvBatches, [0] * recvBatches))
+            else:
+              actLoopModule.add(_emit_batch_loop())
             actLoopModule.add(afterLabel)
+            assert self.states.fusedRSTallyLabel is None, "the GemmRS RECV pass placed no counter3 tally"
           finally:
             self.states.fusedA2ADispatchMode = "BOTH"
             if self.states.fusedA2ADirect is not None:
               self.states.fusedA2ADirect.checkIn(self)
               self.states.fusedA2ADirect = None
+            self.states.fusedRSTallyLabel = None
         else:
           actLoopModule.add(_emit_batch_loop())
 

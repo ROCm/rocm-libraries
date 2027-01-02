@@ -24,10 +24,12 @@
 #ifndef ROCALUTION_MATRIX_FORMATS_IND_HPP_
 #define ROCALUTION_MATRIX_FORMATS_IND_HPP_
 
+#include <cstdint>
+
 // Matrix indexing
 
 // DENSE indexing
-#define DENSE_IND(ai, aj, nrow, ncol) (ai) + (aj) * (nrow)
+#define DENSE_IND(ai, aj, nrow, ncol) ((ai) + static_cast<int64_t>(aj) * (nrow))
 //#define DENSE_IND(ai, aj, nrow, ncol) (aj) + (ai) * (ncol)
 
 // DENSE_IND_BASE == 0 - column-major

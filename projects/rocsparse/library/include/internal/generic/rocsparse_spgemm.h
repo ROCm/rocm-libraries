@@ -175,6 +175,11 @@ extern "C" {
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size the dimensions of \f$op(A)\f$ and \f$op(B)\f$ are
+*          incompatible for multiplication, the shape of their product does not match \p C,
+*          \p D does not have the same shape as \p C, or the BSR block dimensions do not match.
+*          \p B is only checked against \p A if \p alpha is not null, and \p D is only checked
+*          against \p C if \p beta is not null and \p D has non-zero entries.
 *  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid, or the
 *          \p A, \p B, \p D, \p C, or \p buffer_size pointer is invalid.
 *  \retval rocsparse_status_memory_error additional buffer for long rows could not be

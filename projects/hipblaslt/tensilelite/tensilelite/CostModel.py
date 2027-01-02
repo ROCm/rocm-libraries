@@ -111,7 +111,11 @@ class CostModel:
                 elif kernel["MIInputPerThreadMetadata"] == 8:
                     m = 6
             elif kernel["MIInputPerThreadMetadata"] == 4:
-                m = 3
+                # widerLDSTrMetadata emits no metadata pack code: the odd iteration's MFMA
+                # reads the even iteration's high VGPR in place. Every other kernel keeps the
+                # legacy count, including enableLDSTrMetadata without wider -- this count only
+                # steers the ScheduleIterAlg=3 interleave, which none of the wider tests run.
+                m = 0 if kernel.get("widerLDSTrMetadata", 0) else 3
             elif kernel["MIInputPerThreadMetadata"] == 8:
                 m = 6
         return m

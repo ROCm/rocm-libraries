@@ -364,9 +364,14 @@ what leaves a hazard undischarged.
 
 Before the general cut, `rawMarkers` gives each cross-agent RAW a latest
 physical publication point. RAWs from the same logical producer action and
-counter may share an earlier deadline when that slot is legal for every edge
-and no same-counter issue, existing wait or barrier lies between their
-deadlines. This preserves each producer's FIFO rank.
+counter may share an earlier deadline when that slot is legal for every edge,
+both sides share at least one frame-graph distance (`gap`), and no same-counter
+issue, existing wait or barrier lies between their deadlines. Requiring a
+shared `gap` keeps distinct dynamic instances of a loop-carried producer (for
+example `gap=2` from two trips ago, already drained on the prior iteration, vs
+`gap=1` from the previous trip, still in flight) on separate markers while still
+merging multi-path consumers of the same dynamic write. Crossing no issue is
+what keeps each edge's FIFO rank.
 
 A crossed issue is not disqualifying when **every** hazard on both sides names
 one producer *instruction* (`sharesOneProducer`). A fused unit writes several
@@ -442,17 +447,22 @@ materialization dataflow over the surviving markers.
 Two things make that replay answer the ownership question rather than the
 placement question:
 
-- **The kill is gated on what each marker was placed for, not on
-  `markerCoverage`.** Phase 0 seeds `markerCoverage` from a path query, which
-  widens it: a fence would otherwise discharge a hazard whose deadline lies at a
-  *later* marker merely because the storage matches.
-- **The kill class is per producer occurrence.** `coversHazard` compares kind
-  and storage only, which is the right question for placement — *is some
-  generation of this slot fenced here* — but too coarse for ownership, because a
-  fence answering for `RAW:7` in one frame would kill another frame's `RAW:7`.
-  The replay passes `perFrame = true`, narrowing the class to
-  `kind && storage && producer && producerFrame`. It is the only caller that
-  does; every placement call site passes `false`, so the fixpoint is untouched.
+- **The kill is gated on what each marker was placed for on the current frame,
+  not on `markerCoverage` or a flattened set across frames.** Phase 0 seeds
+  `markerCoverage` from a path query, which widens it, and flattening
+  `finalOwnership` across frames would let an earlier marker in a `ring >= 2`
+  loop borrow another frame's storage class and steal hazards from a later
+  marker in the same block.
+- **The kill class is per producer occurrence and gap-ordered.** `coversHazard`
+  compares kind and storage only, which is the right question for placement —
+  *is some generation of this slot fenced here* — but too coarse for ownership,
+  because a fence answering for `RAW:7` in one frame would kill another frame's
+  `RAW:7`, and a fence placed for a larger `gap` (an older trip's copy) must not
+  kill a smaller-`gap` (newer) hazard of the same producer. The replay passes
+  the per-frame `placedFor` table, narrowing the class to
+  `kind && storage && producer && producerFrame && covered->gap <= hazard.gap`.
+  It is the only caller that does; every placement call site passes `nullptr`,
+  so the fixpoint is untouched.
 
 Each killed hazard is filed under its **consumer's** frame — that is the frame
 the query at the fence's block will ask about.
@@ -571,7 +581,11 @@ fatal error.
 `buildGirPlanFenceCoverage` runs that position query once for every cross-agent
 hazard and returns a `GirHazardFenceCover` per hazard: the fences covering it on
 each exact dynamic path, the frame each stands on, and whether any path is left
-unfenced. One walk, so every consumer reads the same answer. Note this is a
+unfenced. One walk, so every consumer reads the same answer. Placement asks it
+repeatedly while marks change, so it goes through `GirPlanFenceCoverageCache`,
+which rewalks a hazard only when a mark flipped in a block that walk entered.
+`GirFrameWaitCache` does the same for the wait flow's span walks against the
+waits decided in each block. Note this is a
 *different* question from Phase 3c's discharge record: this one asks **which
 fences stand on the path** (and may name several), while the discharge asks
 **which single fence answered for this hazard**. Both exist; do not substitute
