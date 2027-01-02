@@ -230,6 +230,19 @@ Definitions:
   - &gemvt_grid_x_workitem_limit_range
     - { M: 1, N: 16777216, lda: 1, stride_a: 16777216 }
 
+  # Transpose sgemv on gfx120x: short reductions (m <= 1024 and m <= n / 4) use 64 instead of
+  # 256 threads per block. The sizes are on both sides of the limits.
+  - &sgemvt_short_reduction_range
+    - { M:     1, N:     4, lda:    1, stride_a:       4 }
+    - { M:    65, N:   259, lda:   70, stride_a:   18130 }
+    - { M:    65, N:   260, lda:   70, stride_a:   18200 }
+    - { M:  1024, N:  4096, lda: 1024, stride_a: 4194304 }
+    - { M:  1025, N:  4100, lda: 1025, stride_a: 4202500 }
+
+  # n past rocblas_limit_grid_x for 64 threads per block. 67108864 * 64 == 2^32
+  - &sgemvt_short_reduction_grid_x_workitem_limit_range
+    - { M: 1, N: 67108864, lda: 1, stride_a: 67108864 }
+
   # Transpose gemvt: n and incy each fit in int32, but the y index (n-1)*incy does not.
   # 16777215 * 129 = 2164260735 > 2147483647. col * incy overflows signed int32 if the
   # int64 widening is not present. n is also past the 256-thread grid cap. Float keeps
@@ -360,6 +373,27 @@ Tests:
   matrix_size: *gemvt_grid_x_workitem_limit_range
   incx_incy: *incx_incy_unity
   alpha_beta: *alpha_beta_range_small
+
+- name: gemv_sgemvt_short_reduction
+  category: pre_checkin
+  function: gemv
+  precision: *single_precision
+  transA: [ T, C ]
+  matrix_size: *sgemvt_short_reduction_range
+  incx_incy: *incx_incy_range
+  alpha_beta: *alpha_beta_range
+  pointer_mode_host: [ true, false ]
+  gpu_arch: ['120?']
+
+- name: gemv_sgemvt_short_reduction_grid_x_workitem_limit
+  category: nightly
+  function: gemv
+  precision: *single_precision
+  transA: [ T ]
+  matrix_size: *sgemvt_short_reduction_grid_x_workitem_limit_range
+  incx_incy: *incx_incy_unity
+  alpha_beta: *alpha_beta_range_small
+  gpu_arch: ['120?']
 
 - name: gemv_gemvt_n_incy_int32
   category: nightly

@@ -36,6 +36,9 @@ constexpr int gemvt_threshold               = 6000;
 // Threshold values of (M, N) in gfx10, gfx11, gfx12
 constexpr int sgemvt_gfx_arch_10_11_12_threshold = 4000;
 
+// Largest m for which sgemv (transpose) uses 64 instead of 256 threads per block in gfx120x
+constexpr int sgemvt_gfx120x_short_reduction_threshold = 1024;
+
 // small mn large batched thresholds
 constexpr int gemv_sm_mn_gfx90a_batch_min_threshold = 256;
 constexpr int gemv_sm_mn_gfx942_batch_min_threshold = 1024;
