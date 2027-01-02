@@ -3103,7 +3103,8 @@ namespace KernelGraphTest
         for(auto op : kgraph1.control.getNodes())
         {
             auto const& expected = transformers.at(op).getIndexes();
-            auto const& actual   = kgraph1.buildTransformer(op).getIndexes();
+            auto const  actualTransformer = kgraph1.buildTransformer(op);
+            auto const& actual            = actualTransformer.getIndexes();
 
             ASSERT_EQ(expected.size(), actual.size());
             for(auto const& [dim, expr] : expected)
