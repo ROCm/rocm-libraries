@@ -156,6 +156,23 @@ TEST(ContractionProblem, FromOperationIdentifier)
     EXPECT_EQ(mirrorProblem.operationIdentifier(), identifier);
 }
 
+TEST(ContractionProblem, DistinctDOps)
+{
+    TensorOps noOps;
+    TensorOps dOps{TensorOp::ComplexConjugate()};
+
+    TensorDescriptor a(DataType::ComplexFloat, {4, 4, 2});
+    TensorDescriptor b(DataType::ComplexFloat, {4, 4, 2});
+    TensorDescriptor c(DataType::ComplexFloat, {4, 4, 2});
+    TensorDescriptor d(DataType::ComplexFloat, {4, 4, 2});
+
+    auto problem
+        = ContractionProblem::GEMM(false, false, a, noOps, b, noOps, c, noOps, d, dOps, 1.0);
+
+    EXPECT_EQ(problem.cOps(), noOps);
+    EXPECT_EQ(problem.dOps(), dOps);
+}
+
 #if 0
 TEST(ContractionProblem, Simple)
 {
