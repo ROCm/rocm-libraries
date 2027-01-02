@@ -33,6 +33,7 @@ from .ExecutionPolicy import isPersistent
 from .Components.Subtile import SubtileModTileStore
 from .Components.Subtile.SubtileScaleEmit import isModSlot, modTileDim, modTileRequire
 from .Common import INDEX_CHARS, DataDirection, log2
+from .ir import logical_region, maybe_logical_leaf
 
 ##############################################################################
 # Fields associated with computing address
@@ -681,10 +682,25 @@ class AddrCalculation:
                     sgpr("PackedSize1") if len(kernel["PackedC1IndicesX"]) > 1 \
                     else kw.sizeRef(kernel["ProblemType"]["Index1"])
 
-                module.add(VCmpLtU32(dst=sgpr(tmpS01,laneSGPRCount), src0=vgpr(self.coord0Vgpr), src1=sizeBoundary[0], comment="coord0 < size0" ))
-                module.add(VCmpLtU32(dst=sgpr(mask,laneSGPRCount), src0=vgpr(self.coord1Vgpr), src1=sizeBoundary[1], comment="coord1 < size1" ))
-                SAndX = SAndMask
-                module.add(SAndX(dst=sgpr(mask,laneSGPRCount), src0=sgpr(tmpS01,laneSGPRCount), src1=sgpr(mask,laneSGPRCount), comment="in0 && in1" ))
+                checks = (
+                    VCmpLtU32(
+                        dst=sgpr(tmpS01, laneSGPRCount), src0=vgpr(self.coord0Vgpr),
+                        src1=sizeBoundary[0], comment="coord0 < size0",
+                    ),
+                    VCmpLtU32(
+                        dst=sgpr(mask, laneSGPRCount), src0=vgpr(self.coord1Vgpr),
+                        src1=sizeBoundary[1], comment="coord1 < size1",
+                    ),
+                    SAndMask(
+                        dst=sgpr(mask, laneSGPRCount), src0=sgpr(tmpS01, laneSGPRCount),
+                        src1=sgpr(mask, laneSGPRCount), comment="in0 && in1",
+                    ),
+                )
+                if not kernel.get("UseSubtileImpl", False):
+                    with logical_region("epilogueBufferStoreEdge"):
+                        checks = tuple(maybe_logical_leaf(inst) for inst in checks)
+                for inst in checks:
+                    module.add(inst)
         else:
             module.add(VCmpLtU32(dst=sgpr(tmpS01,laneSGPRCount), src0=vgpr(self.coord0Vgpr), src1=sgpr("SizesFree+0"), comment="coord0 < size0" ))
             module.add(VCmpLtU32(dst=sgpr(tmpS23,laneSGPRCount), src0=vgpr(self.coord1Vgpr), src1=sgpr("SizesFree+1"), comment="coord1 < size1" ))
