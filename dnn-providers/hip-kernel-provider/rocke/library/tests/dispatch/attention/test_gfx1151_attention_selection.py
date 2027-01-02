@@ -9,12 +9,15 @@ import re
 import unittest
 from unittest import mock
 
+import pytest
+
 from dispatch.attention import (
     AttentionMaskType,
     AttentionRequest,
     attention_candidates,
     attention_tuning_spec,
     dispatch_attention,
+    tuning_spec_with_knobs,
 )
 from dispatch.attention.axes import (
     WMMA_DECODE_PATH_FIELDS,
@@ -42,6 +45,7 @@ from kernels.gfx1151.wmma_fmha_fwd_v2 import (
     is_valid_spec as prefill_is_valid,
 )
 from rocke.dispatch.core import PinRefused, pin_to_spec, stable_json_hash
+from rocke.tests.arch_marks import arch_specific
 from rocke.tests.bool_flags import bool_flag_refusal
 
 PREFILL = "attention_rdna_wmma_prefill"
@@ -79,6 +83,129 @@ def _is_valid(spec, arch):
     if isinstance(spec, WmmaFmhaDecodeSpec):
         return decode_is_valid(spec, arch=arch)
     return prefill_is_valid(spec, arch=arch)
+
+
+def _d64_request(**changes):
+    fields = dict(
+        arch="gfx1201",
+        layout="dense",
+        batch=1,
+        seqlen_q=256,
+        seqlen_k=320,
+        hdim_q=64,
+        hdim_v=64,
+        mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+    )
+    return _request(**(fields | changes))
+
+
+@arch_specific(
+    ("gfx1201",), reason="Only gfx1201 changes the automatic D64 causal tile."
+)
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize(
+    "mask", [AttentionMaskType.TOP_LEFT_CAUSAL, AttentionMaskType.BOTTOM_RIGHT_CAUSAL]
+)
+@pytest.mark.parametrize(
+    "batch,sq,sk,bn",
+    [
+        (1, 128, 320, 32),
+        (1, 129, 320, 64),
+        (1, 256, 320, 64),
+        (1, 257, 320, 32),
+        (2, 256, 320, 32),
+        (1, 256, 128, 32),
+        (1, 256, 129, 64),
+    ],
+)
+def test_gfx1201_causal_d64_auto_tile(dtype, mask, batch, sq, sk, bn):
+    # A partial old BM128 tile or a second batch crosses the 32-CTA cutoff.
+    req = _d64_request(
+        dtype=dtype, mask_type=mask, batch=batch, seqlen_q=sq, seqlen_k=sk
+    )
+    result = dispatch_attention(req)
+    assert result.candidate.name == PREFILL
+    assert (result.spec.block_m, result.spec.block_n) == (64, bn)
+    assert result.grid == (batch * ((sq + 63) // 64) * req.nhead_q, 1, 1)
+    assert result.block == (128, 1, 1)
+    assert (
+        dispatch_attention(dataclasses.replace(req, emit_lse=True)).spec == result.spec
+    )
+
+
+@arch_specific(("gfx1201",), reason="Decode must still outrank the gfx1201-only tile.")
+def test_gfx1201_d64_decode_priority():
+    req = _d64_request(seqlen_q=128, nhead_q=8, nhead_k=2)
+    assert dispatch_attention(req).candidate.name == DECODE
+
+
+@arch_specific(
+    ("gfx1201",), reason="The gfx1201 selector gates on canonical causal alignment."
+)
+@pytest.mark.parametrize(
+    "mask,alignment",
+    [
+        (AttentionMaskType.TOP_LEFT_CAUSAL, 0),
+        (AttentionMaskType.BOTTOM_RIGHT_CAUSAL, 1),
+    ],
+)
+def test_gfx1201_causal_alignment_alias(mask, alignment):
+    req = _d64_request(mask_type=mask)
+    implied = dispatch_attention(req)
+    explicit = dispatch_attention(
+        dataclasses.replace(req, diagonal_alignment=alignment)
+    )
+    assert implied.kernel_id == explicit.kernel_id
+    assert implied.spec.block_m == 64
+    assert implied.spec == explicit.spec
+    with pytest.raises(ValueError, match="contradicts mask_type"):
+        dispatch_attention(dataclasses.replace(req, diagonal_alignment=1 - alignment))
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("arch", "gfx12-generic"),
+        ("arch", "gfx1200"),
+        ("arch", "gfx1151"),
+        ("layout", "auto"),
+        ("layout", "ragged"),
+        ("layout", "paged"),
+        ("tensor_layout", "bhsd"),
+        ("hdim_q", 56),
+        ("hdim_v", 56),
+        ("runtime_head_dims", True),
+        ("mask_type", AttentionMaskType.NO_MASK),
+        ("window_left", 127),
+        ("sliding_window", 128),
+        ("window_right", 0),
+        ("use_sinks", True),
+        ("use_fp8", True),
+        ("use_softcap", True),
+        ("use_alibi", True),
+        ("use_attn_bias", True),
+        ("use_qq_bias", True),
+        ("seqlen_k", 64),
+        ("seqlen_q", 64),
+        ("algorithm", "wmma_fmha_fwd_v2"),
+    ],
+)
+def test_gfx1201_prefill_tile_exclusions(field, value):
+    req = _d64_request(**{field: value})
+    stock = dispatch_attention(req)
+    assert stock.candidate.name == PREFILL
+    assert (stock.spec.block_m, stock.spec.block_n) == (128, 32)
+
+
+@arch_specific(
+    ("gfx1201",),
+    reason="A partial pin must not inherit the gfx1201 automatic BM64 tile.",
+)
+def test_gfx1201_prefill_partial_pin():
+    req = _d64_request()
+    spec_id = tuned_wmma_selectors(req.arch, "prefill")[1]
+    pinned = attention_tuning_spec(req, spec_id, knobs={"block_n": 16})
+    assert (pinned.kernel_spec.block_m, pinned.kernel_spec.block_n) == (128, 16)
 
 
 class TestRdnaAttentionSelection(unittest.TestCase):
@@ -699,6 +826,35 @@ _DECODE_KNOBS = {
     "fp8_cvt",
     "tanh_fast",
 }
+
+
+@pytest.mark.parametrize("arch", RDNA_WMMA_ARCHES)
+def test_max_memory_clause_is_a_replayable_prefill_opt_in(arch):
+    def strategies(path):
+        axis = next(
+            a for a in tuning_axes(arch, path) if a.name == "scheduler_strategy"
+        )
+        return {choice[0][1] for choice in axis.choices if choice}
+
+    assert strategies("wmma") == {None, "max-ilp", "max-memory-clause"}
+    assert strategies("wmma_decode") == {None, "max-ilp"}
+    req = _request(
+        arch=arch, layout="dense", mask_type=AttentionMaskType.TOP_LEFT_CAUSAL
+    )
+    for dtype in ("fp16", "bf16"):
+        auto = dispatch_attention(dataclasses.replace(req, dtype=dtype)).spec
+        assert (auto.block_m, auto.block_n, auto.scheduler_strategy) == (128, 32, None)
+
+    spec_id = tuned_wmma_selectors(arch, "prefill")[1]
+    tuned = tuning_spec_with_knobs(
+        req, spec_id, {"block_m": 64, "scheduler_strategy": "max-memory-clause"}
+    )
+    assert (tuned.kernel_spec.bm, tuned.kernel_spec.block_n) == (64, 32)
+    assert tuned.kernel_spec.kernel_name().endswith("_sched_max_memory_clause")
+    assert tuned.build(arch).attrs["scheduler_strategy"] == "max-memory-clause"
+    assert (
+        attention_tuning_spec(req, spec_id, tuned.tuning_id, dict(tuned.knobs)) == tuned
+    )
 
 
 class TestRdnaWmmaTunedCandidates(unittest.TestCase):

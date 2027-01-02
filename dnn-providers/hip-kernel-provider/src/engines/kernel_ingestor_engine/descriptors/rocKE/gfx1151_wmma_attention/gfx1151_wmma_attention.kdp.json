@@ -23,6 +23,7 @@
             "bias",
             "block_size",
             "block_m",
+            "block_n",
             "dv_split",
             "layout",
             "page_block_size",
@@ -55,6 +56,9 @@
             },
             "block_m": {
               "method": "catalog_block_m"
+            },
+            "block_n": {
+              "field": "block_n"
             },
             "dv_split": {
               "method": "catalog_dv_split"
@@ -10976,6 +10980,166 @@
         "gfx1151",
         "gfx1152",
         "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "edd5fc03-3088-4410-ae05-59a6fa1d9099",
+      "name": "wmma_prefill.fp16_d64v64_m64_n32_nobias",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "block_m": 64,
+          "block_n": 32
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 64,
+        "block_n": 32,
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "1534bab3-30d7-4e9e-9890-231341c17fb3",
+      "name": "wmma_prefill.fp16_d64v64_m64_n64_nobias",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "block_m": 64,
+          "block_n": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 64,
+        "block_n": 64,
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "34f13865-1256-4beb-9702-a0ee6c60229e",
+      "name": "wmma_prefill.bf16_d64v64_m64_n32_nobias",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "block_m": 64,
+          "block_n": 32
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 64,
+        "block_n": 32,
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "aeb66992-402d-477d-8590-efce7f0fba19",
+      "name": "wmma_prefill.bf16_d64v64_m64_n64_nobias",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "block_m": 64,
+          "block_n": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 64,
+        "block_n": 64,
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1201"
       ]
     }
   ],

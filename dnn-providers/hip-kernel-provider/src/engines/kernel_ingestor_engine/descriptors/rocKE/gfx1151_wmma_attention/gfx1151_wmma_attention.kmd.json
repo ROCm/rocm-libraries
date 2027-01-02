@@ -36,6 +36,11 @@
       "type": "int"
     },
     {
+      "name": "block_n",
+      "type": "int",
+      "default_value": 32
+    },
+    {
       "name": "dv_split",
       "type": "int"
     },

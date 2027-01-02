@@ -527,6 +527,31 @@ mirrors; its docstring describes the crossover points it encodes. A decode bucke
 instance) and `runtime_head_dims` requests run the prefill. Pinning either
 algorithm runs that kernel on any request it can serve, whatever the rule says.
 
+After that routing decision, an unpinned `gfx1201` prefill can use a different
+tile of the same LDS-staged v2 kernel. It requires explicit dense layout,
+FP16 or BF16, exact Q/K and V widths of 64, and a plain top-left or bottom-right
+causal mask with both sequence lengths above 64. The query tile is 64; the
+key tile is 64 when **both** lengths exceed 128 and the original grid
+`batch * ceil(seqlen_q / 128) * nhead_q` is at most 32, else 32.
+This is not a new decode/prefill crossover or a `gfx12-generic` default.
+Explicit selectors and tuning points retain their own geometry.
+
+The shape-only result describes the packed BSHD case. At tensor binding the
+auto candidate checks the actual Q/K/V/O shapes **and element strides**; the
+logical order alone cannot rule out a padded head, token or batch. If LSE is
+requested it must also be packed `[B,Hq,Sq]` or `[B,Sq,Hq,1]` for this tile.
+Other supported views bind the original object and its original launch grid;
+`binding.grid` and `binding.block` describe the launch over the supplied views.
+`binding.launch.kernel_spec` identifies the object loaded for that launch.
+Only the geometry changes, not the mask arguments or optional natural-log LSE.
+
+The RDNA prefill tuning space also accepts the named
+`scheduler_strategy="max-memory-clause"` opt-in. In particular, an FP16 D128
+causal BM64/BN32 configuration can request it explicitly through
+`tuning_spec_with_knobs`; automatic routing, BF16 defaults and the decode knob
+space are unchanged. The larger D128 auto tile and the D64 cutoff remain as
+documented above.
+
 The request describes layout (`dense`, `ragged`, or `paged`, power-of-two
 pages) and score features (`use_softcap`, `use_sinks`, `use_alibi`,
 `use_qq_bias`, legacy `sliding_window`, optional `window_right`, or explicit
@@ -655,6 +680,14 @@ not in the kernels:
   objects spill, neither of them as shipped: head 96 page 16 FP32-bias (24 bytes;
   255 VGPRs as shipped) and head 128 page 16 no-bias (12 bytes, on develop too;
   253 VGPRs as shipped).
+
+Only the `gfx1201` shard adds the two D64 tile geometries for each dtype.
+Its graph matcher sees logical `[B,H,S,D]` descriptors and checks for packed
+**physical** BSHD strides, including O and the optional stats layout. It
+checks the *runtime* causal band, not just the catalog object's `causal`
+mask class. The catalog's existing head-width knobs still select buckets;
+within the selected D64 pair exactly one tile matches. The new objects still
+compile for the generic processor; they do not change any other shard.
 
 ### Tuned RDNA WMMA candidates
 

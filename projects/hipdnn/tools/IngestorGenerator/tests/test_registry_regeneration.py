@@ -980,6 +980,42 @@ def test_g7_every_enumerated_kernels_metadata_is_what_its_spec_observes(
     assert not failures, failures[:5]
 
 
+def test_unslotted_wmma_prefill_pack_agrees_with_its_builder(
+    gfx1151_wmma_attention_config, generator, tmp_path
+):
+    """A consumer must be able to observe the KDP's fields and effective
+    methods on each actual spec, including old objects that omit block_n."""
+    from hkp_pack import agreement
+
+    config = gfx1151_wmma_attention_config
+    generator.render(config, tmp_path)
+    directory = tmp_path / config.descriptor_dir
+
+    def document(kind):
+        return json.loads(next(directory.glob(f"*.{kind}.json")).read_text())
+
+    engine, kmd, kdp = (document(kind) for kind in ("ued", "kmd", "kdp"))
+    enumerator.bind_provider(str(_PROVIDER))
+    origins = agreement.OriginObserver()
+    for kernel in kdp["kernelDescriptors"]:
+        consumer = agreement.select_declaration(
+            kernel, engine, kmd, {kmd["id"]: kmd}, kdp
+        )
+        request = agreement.observation_request(consumer, kmd)
+        source = kernel["kernel_source"]
+        module = importlib.import_module(
+            rocke_compile._module_from_source(source["source"])
+        )
+        builder = getattr(module, source["builder"])
+        spec = rocke_compile.build_spec(
+            rocke_compile._resolve_spec_class(module, builder), source["spec"]
+        )
+        observed = agreement.observe(
+            spec, builder, {agreement.digest(request): request}, origins
+        )
+        agreement.compare(consumer, kmd, kernel["metadata"], observed)
+
+
 def test_g7_catches_a_missing_accessor_and_a_disagreeing_value(
     manifest, registry_config
 ):

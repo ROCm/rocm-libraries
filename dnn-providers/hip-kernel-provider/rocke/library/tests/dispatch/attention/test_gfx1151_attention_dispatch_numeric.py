@@ -8,7 +8,8 @@ The GPU tests here go through the *public dispatch surface* --
 ABI-order mismatch, a launcher-cache bug, a dropped stream, a split-workspace
 bug or a tensor-layout translation error in ``bind_rdna_prefill_torch`` /
 ``bind_rdna_decode_torch`` fails here even when the kernel body itself is
-correct. Every dispatch test pins ``algorithm`` and runs both kernels: the
+correct. Apart from the gfx1201 auto-tile regression, dispatch tests pin
+``algorithm`` and run both kernels: the
 multi-wave prefill (``wmma_fmha_fwd_v2``) and the split-KV decode
 (``wmma_fmha_decode``), which serve the same request contract. A few tests
 bind an explicit (wider) head-width bucket directly through the two binders.
@@ -40,7 +41,11 @@ from dispatch.attention import AttentionMaskType, AttentionRequest, dispatch_att
 from rocke.core.arch import generic_arch_from_target_id
 from rocke.runtime import hip_module
 from rocke.runtime.hip_module import Runtime, get_device_arch
+from rocke.tests.arch_marks import arch_specific
+from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.lanes import TICKET, skip_until
+
+from ..._dense_numeric_gpu import dense_reference, filled, upload, values
 
 # Every gfx11 (gfx12) device dispatches one gfx11-generic (gfx12-generic) set.
 _ARCH = generic_arch_from_target_id(get_device_arch() or "")
@@ -1199,6 +1204,57 @@ def _assert_lse_close(actual, expected):
 
 
 @pytest.mark.gpu
+@arch_specific(("gfx1201",), reason="Only gfx1201 auto-selects the causal D64 tiles.")
+@pytest.mark.parametrize(
+    "batch,bn,mask,dtype",
+    [
+        (1, 64, AttentionMaskType.TOP_LEFT_CAUSAL, "fp16"),
+        (2, 32, AttentionMaskType.BOTTOM_RIGHT_CAUSAL, "bf16"),
+    ],
+)
+def test_gfx1201_auto_causal_d64_outputs(batch, bn, mask, dtype):
+    arch = current_device_arch_in(("gfx1201",), subject="auto causal D64 prefill")
+    sq, sk, hq, hk = 193, 227, 16, 4
+    req = _dense_request(
+        batch=batch,
+        seqlen_q=sq,
+        seqlen_k=sk,
+        nhead_q=hq,
+        nhead_k=hk,
+        arch=arch,
+        dtype=dtype,
+        layout="dense",
+        mask_type=mask,
+        emit_lse=True,
+    )
+    result = dispatch_attention(req)
+    assert result.candidate.algorithm == _PREFILL
+    assert (result.spec.block_m, result.spec.block_n) == (64, bn)
+    q, k, v = (
+        upload(a, dtype) for a in _random_qkv(411, batch, sq, sk, hq, hk, 64, 64)
+    )
+    out, lse = filled(q.shape, dtype), filled((batch, hq, sq), "fp32")
+    # DeviceArray owns the HIP allocation; the RDNA binder expects a CUDA-style
+    # device tag rather than DeviceArray's integer HIP device ordinal.
+    tensors = {
+        name: _DeviceTensor(a.data_ptr(), a.shape, a.stride(), a.dtype)
+        for name, a in dict(q=q, k=k, v=v, out=out, lse=lse).items()
+    }
+    scale = 0.125
+    bound = result.bind_torch(tensors, softmax_scale=scale, fence=True)
+    assert bound.launch.kernel_spec == result.spec
+    assert (bound.grid, bound.block) == (result.grid, result.block)
+    bound.launch()
+    expected_out, expected_lse = dense_reference(
+        q, k, v, scale, bottom_right=mask == AttentionMaskType.BOTTOM_RIGHT_CAUSAL
+    )
+    np.testing.assert_allclose(
+        values(out), expected_out, rtol=0, atol=0.02 if dtype == "bf16" else 0.002
+    )
+    _assert_lse_close(values(lse), expected_lse[..., 0])
+
+
+@pytest.mark.gpu
 @_NEEDS_GPU
 @_BOTH_KERNELS
 @pytest.mark.parametrize(
@@ -2331,6 +2387,47 @@ def _dense_tensors(batch=2, seq=32, hq=4, hk=2, dq=64, dv=64, row=0):
         "v": make(hk, dv),
         "out": make(hq, dv),
     }
+
+
+@arch_specific(("gfx1201",), reason="Only gfx1201 auto-selects the causal D64 tiles.")
+@pytest.mark.parametrize("view", ["packed", "q", "k", "v", "out", "lse", "bhsd"])
+def test_gfx1201_causal_d64_bound_tile(view, monkeypatch):
+    """A gap in any required buffer, or inferred BHSD, must bind stock."""
+    from dispatch.attention import bindings
+
+    req = _dense_request(
+        arch="gfx1201",
+        batch=2,
+        seqlen_q=193,
+        seqlen_k=193,
+        nhead_q=12,
+        nhead_k=3,
+        layout="dense",
+        mask_type=AttentionMaskType.TOP_LEFT_CAUSAL,
+        emit_lse=True,
+    )
+    tensors = _dense_tensors(batch=2, seq=193, hq=12, hk=3)
+    tensors["lse"] = _fake_tensor((2, 12, 193), "float32")
+    if view == "bhsd":
+        for name in ("q", "k", "v", "out"):
+            b, s, h, d = tensors[name].shape
+            tensors[name] = _fake_tensor((b, h, s, d))
+    elif view != "packed":
+        tensor = tensors[view]
+        strides = list(tensor.stride())
+        strides[0] += 64
+        tensors[view] = _fake_tensor(tensor.shape, tensor.dtype, strides=strides)
+    compiled = []
+    monkeypatch.setattr(
+        bindings, "_prefill_launcher", lambda spec, arch: compiled.append(spec)
+    )
+    bound = dispatch_attention(req).bind_torch(tensors)
+    bm = 64 if view == "packed" else 128
+    assert bound.grid == (2 * ((193 + bm - 1) // bm) * 12, 1, 1)
+    assert bound.block == (bm * 2, 1, 1)
+    spec = bound.launch.kernel_spec
+    assert (spec.block_m, spec.block_n) == (bm, 32)
+    assert compiled == [bound.launch.kernel_spec]
 
 
 def _ragged_tensors(total_q=10, total_k=12):

@@ -242,6 +242,35 @@ class TestArchAndTarget:
             k.kernel_source.as_document()["target"] == "generic" for k in kernels
         )
 
+    def test_gfx1201_dense_d64_tiles_agree_with_their_launch_metadata(
+        self, gfx1151_wmma_attention_config
+    ):
+        # The native matcher chooses a compiled object, never just a grid shape.
+        for pack in gfx1151_wmma_attention_config.packs:
+            for arch in pack.arch:
+                tiles = set()
+                for kernel in pack.kernels:
+                    md = kernel.metadata
+                    if (
+                        arch not in (kernel.arch or pack.arch)
+                        or md["layout"] != "dense"
+                        or md["bias"] != "none"
+                        or (md["head_size"], md["head_size_v"]) != (64, 64)
+                    ):
+                        continue
+                    spec = kernel.kernel_source.spec
+                    bm, bn = spec.get("block_m", 128), spec.get("block_n", 32)
+                    assert spec["mask"] == md["mask_mode"] == "causal"
+                    assert md["block_m"] == bm and md.get("block_n", 32) == bn
+                    assert md["block_size"] == 2 * bm  # one wave per 16 rows
+                    tiles.add((spec["dtype"], bm, bn))
+                geometry = {(128, 32)}
+                if arch == "gfx1201":
+                    geometry.update({(64, 32), (64, 64)})
+                assert tiles == {
+                    (dtype, bm, bn) for dtype in ("fp16", "bf16") for bm, bn in geometry
+                }
+
     def test_shipped_wmma_catalog_compiles_only_generic_objects(
         self, gfx1151_wmma_attention_config, gfx1151_wmma_attention_decode_config
     ):

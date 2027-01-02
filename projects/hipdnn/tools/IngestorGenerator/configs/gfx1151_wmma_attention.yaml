@@ -53,11 +53,8 @@ engine:
   # The prefill matcher admits every object of the graph's dtype and bias whose
   # buckets cover the graph's widths (mask, decode routing and arch gate further),
   # so one graph can admit several objects. The catalog lists them only if each has
-  # a distinct knob tuple (GenericPlanBuilder enumerateCandidates). Within one
-  # (arch, dtype, bias, layout, page size, query form, sinks) the
-  # (head_size, head_size_v) bucket pair is unique per object, and the matcher
-  # filters on those first, so those two knobs are enough. The tile (block_m) is a function of the
-  # arch and the bucket pair here, so it is not enrolled.
+  # a distinct knob tuple (GenericPlanBuilder enumerateCandidates). The matcher
+  # admits one tile per bucket pair, including the request-dependent D64 tile.
   knobs: [head_size, head_size_v]
   heuristic: native
 
@@ -78,6 +75,10 @@ kmd_fields:
   type: int
 - name: block_m
   type: int
+- name: block_n
+  type: int
+  default_value: 32
+  builder_default: true
 - name: dv_split
   type: int
 # The K / V layout and the query form; dense objects state the defaults.
@@ -108,6 +109,7 @@ specialization:
   - bias
   - block_size
   - block_m
+  - block_n
   - dv_split
   - layout
   - page_block_size
@@ -125,6 +127,7 @@ specialization:
     bias: {method: catalog_bias}
     block_size: {method: catalog_block_size}
     block_m: {method: catalog_block_m}
+    block_n: {field: block_n}
     dv_split: {method: catalog_dv_split}
     layout: {method: catalog_layout}
     page_block_size: {method: catalog_page_block_size}
@@ -446,3 +449,21 @@ packs:
       - {seqused_q: true, bias: q, tag: raggedq_bias_q}
     shapes:
     - {head_dim: 96, head_dim_v: 96, knobs: query_bias, resolved: {kind: prefill, head_size: 96, head_size_v: 96, mask_mode: causal, block_size: 128, block_m: 64, dv_split: 1, dense_q: 0, sinks: 0}}
+  # Dense gfx1201 causal D64 prefill. Only one tile per bucket can match a graph.
+  - name: wmma_prefill.{dtype}_d64v64_m64_n{block_n}_nobias
+    arch: [gfx1201]
+    metadata: [dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, block_n, dv_split, layout, page_block_size, dense_q, seqused_q, sinks]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [dtype, head_dim, head_dim_v, mask, block_m, block_n]
+    spec_defaults:
+      mask: causal
+      block_m: 64
+    shape_axes:
+      dtype: [fp16, bf16]
+    knob_sets:
+      tile:
+      - {block_n: 32}
+      - {block_n: 64}
+    shapes:
+    - {head_dim: 64, head_dim_v: 64, knobs: tile, resolved: {kind: prefill, head_size: 64, head_size_v: 64, mask_mode: causal, bias: none, block_size: 128, dv_split: 1, layout: dense, page_block_size: 0, dense_q: 0, seqused_q: 0, sinks: 0}}
