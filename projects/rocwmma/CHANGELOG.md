@@ -22,6 +22,7 @@ Documentation for rocWMMA is available at
 * Fixed WMMA compilation errors with compilers that do not implicitly convert between vector types of the same size.
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
 * Fixed `mma_sync` leaving the accumulator unchanged for fragments larger than 16 in both M and N with a small K, for example 32x32x4 float16 and bfloat16 and 32x32x8 int8, float8 and bfloat8 on gfx9, and 32x64x2 float16 on gfx11 and gfx12. These fragments are computed as 16x16 blocks, and K is now padded with zeros so that each block has an MMA instruction. 32x32x2 float32 on gfx9, which failed to compile, is fixed by the same change. Fragments of the wave size in both M and N (64x64 on gfx9, 32x32 on gfx11 and gfx12) are not padded, because `apply_register_file` uses this size. They still need a K of at least one register per thread in a 16x16 block, for example 8 for float16 on gfx9.
+* Fixed `rocwmma::numeric_limits` of a built-in type such as `float`, `double` or `int` under hipRTC failing to link with an undefined symbol. Under hipRTC, `rocwmma::numeric_limits` is rocWMMA's replacement for `std::numeric_limits` and is only specialized for the rocWMMA number types. Using it with another type is now a compilation error that names the deleted function. For the built-in types, use `std::numeric_limits` where the hipRTC environment provides `<limits>`.
 
 ### Upcoming changes
 
