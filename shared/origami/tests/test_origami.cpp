@@ -242,6 +242,32 @@ TEST_CASE("Origami: gfx1250 complex matrix instructions", "[origami]") {
   }
 }
 
+TEST_CASE("Origami: gfx942 TF32 matrix instructions", "[origami][hardware]") {
+  const auto tf32 = origami::data_type_t::XFloat32;
+  // v_mfma_f32_32x32x4_xf32 and v_mfma_f32_16x16x8_xf32
+  const origami::dim3_t mi_32x32x4{32, 32, 4};
+  const origami::dim3_t mi_16x16x8{16, 16, 8};
+
+  // make_hardware sets parallel_mi_cu to 1. get_hardware_for_arch uses the architecture's value.
+  const origami::hardware_t hardwares[] = {
+      make_hardware(942),
+      origami::hardware_t::get_hardware_for_arch(
+          origami::hardware_t::architecture_t::gfx942, 304, 65536, 512 * 1024, 4 << 20, 2100000)};
+  for (const auto& hardware : hardwares) {
+    INFO("parallel_mi_cu " << hardware.parallel_mi_cu);
+    const auto instructions = hardware.get_valid_matrix_instructions(tf32);
+    REQUIRE(instructions.size() == 2);
+    REQUIRE(std::find(instructions.begin(), instructions.end(), mi_32x32x4) != instructions.end());
+    REQUIRE(std::find(instructions.begin(), instructions.end(), mi_16x16x8) != instructions.end());
+
+    REQUIRE(hardware.get_mi_latency(32, 32, 4, tf32) == 32 / hardware.parallel_mi_cu);
+    REQUIRE(hardware.get_mi_latency(16, 16, 8, tf32) == 16 / hardware.parallel_mi_cu);
+
+    // Both instructions have the same throughput, and a tie goes to the 16x16 one.
+    REQUIRE(hardware.get_recommended_matrix_instruction(tf32) == mi_16x16x8);
+  }
+}
+
 TEST_CASE("Origami: has_MALL", "[origami]") {
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - MALL support check") {
