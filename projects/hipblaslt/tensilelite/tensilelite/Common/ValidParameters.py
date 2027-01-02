@@ -356,6 +356,11 @@ validParameters = { # we need to make sure this matches develop
     # (GL2PrefetchSAddrOffsetLimitCheck).
     # Forced off when PrefetchGL2 == 0, and on for FusedA2A=A2AGemm with PrefetchGL2.
     "PrefetchGL2SAddr": [False, True],
+    # GL2 prefetch of the work-group's first A/B K-tiles (and MX scales) ahead of the first tensor load, gfx1250 only
+    # (Components/GL2EntryPrefetch.py). -1: auto, the default: on in the TN BF16 kernels that support it, else off.
+    # 0: off. 1: on, rejected where unsupported (no clusters, persistent, compile-time GlobalSplitU > 1, no tensor loads
+    # of A and B). A gfx1250 kernel name carries PGLE1 when it is on.
+    "PrefetchGL2Entry": [-1, 0, 1],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead
     # So we can schedule these localReads to the front of the loop

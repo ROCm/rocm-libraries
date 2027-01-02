@@ -193,6 +193,23 @@ def _nameSafe(value) -> str:
   return re.sub(r"[^A-Za-z0-9]", "", str(value).replace("-", "n").replace(".", "p"))
 
 
+def _gfx1250Switches(state):
+  """{switch: on} of the gfx1250 switches that each kernel resolves from the input -1 (auto) to 1 or 0: a name carries a
+  switch only when it is on, so a kernel without its code keeps its name. A logic file's raw solution (merge_library,
+  geko) may still hold -1, or no key: it is resolved on a copy with the switch's auto rule, as the library build
+  does."""
+  from ..Components import GL2EntryPrefetch  # not at the top: Components import SolutionStructs
+  autoRules = {"PrefetchGL2Entry": GL2EntryPrefetch.autoRule}
+  if tuple(state.get("ISA", ())) != (12, 5, 0):
+    return dict.fromkeys(autoRules, False)
+  on = {key: state.get(key, -1) == 1 for key in autoRules}
+  auto = [key for key in autoRules if state.get(key, -1) == -1]
+  if auto and not isinstance(state["ProblemType"], ProblemType) and "enableTDMA" in state:
+    view = dict(state, ProblemType=ProblemType(state["ProblemType"], printIndexAssignmentInfo=False))
+    on.update((key, autoRules[key](view, (12, 5, 0))) for key in auto)
+  return on
+
+
 def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInternalArgs):
 
   ck = state.get("CustomKernel")
@@ -211,6 +228,8 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
   if state.get("CustomKernelName", ""):
     return state["CustomKernelName"]
 
+  # Ahead of the masks below, which the resolution must not see.
+  switches = _gfx1250Switches(state)
   gsuBackup = state["GlobalSplitU"]
   ggBackup = state["ProblemType"]["GroupedGemm"]
   wgmxccBackup = state["WorkGroupMappingXCC"]
@@ -391,6 +410,9 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # PrefetchGL2SAddr=False (vgpr-pair address) is the default; naming it would rename every kernel.
     if not state.get("PrefetchGL2SAddr", False):
       requiredParametersTemp.discard("PrefetchGL2SAddr")
+    # The gfx1250 switches are named when on (auto mode's decision included) and left out when off.
+    requiredParametersTemp.difference_update(switches)
+    requiredParametersTemp.update(key for key, on in switches.items() if on)
     # MXScaleVgprInterleaveExtraVgpr=False (interleave within the default VGPR span) is the default;
     # naming it would rename every kernel.
     if not state.get("MXScaleVgprInterleaveExtraVgpr", False):
@@ -448,9 +470,13 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
         requiredParametersTemp.discard(_factorParam)
 
     for key in sorted(requiredParametersTemp):
-      if key not in state or key == "CustomKernel":
+      if switches.get(key):
+        value = 1
+      elif key not in state or key == "CustomKernel":
         continue
-      components.append(f'{getParameterNameAbbreviation(key)}{getParameterValueAbbreviation(key, state[key])}')
+      else:
+        value = state[key]
+      components.append(f'{getParameterNameAbbreviation(key)}{getParameterValueAbbreviation(key, value)}')
 
     # Tuning-only StinkyTofu overrides change the asm, so tag the name; absent when unused.
     stinkyTune = state.get("_StinkyTofuParameters")
