@@ -31,6 +31,8 @@ if( BUILD_WITH_TENSILE )
       multiheaded_gtest.cpp
       # use of tensile based functions (gemm)
       atomics_mode_gtest.cpp
+      # Tensile library loading from paths past the Windows MAX_PATH limit
+      long_path_gtest.cpp
 
   )
 endif()

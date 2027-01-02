@@ -1,0 +1,23 @@
+---
+include: rocblas_common.yaml
+include: known_bugs.yaml
+
+# Each test copies the installed Tensile library into a directory nested past
+# MAX_PATH (260 characters) and runs a gemm in a child rocblas-test process
+# that loads it through ROCBLAS_TENSILE_LIBPATH.
+Tests:
+- name: long_path_longest_files
+  category: quick
+  function: long_path
+  precision: *single_precision
+
+- name: long_path_lazy
+  category: quick
+  function: long_path
+  precision: *single_precision
+
+- name: long_path_eager
+  category: quick
+  function: long_path
+  precision: *single_precision
+...

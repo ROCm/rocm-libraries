@@ -7,6 +7,10 @@
 - Added support for gfx1251 in the architecture list, assembler capability checks, and library serialization.
 - gfx90c is its own architecture name, so `TensileCreateLibrary` emits a `TensileLibrary_*_gfx90c` catalog instead of the gfx900 one. The kernels are the gfx900 (vega10) assembly kernels.
 
+### Resolved issues
+
+- On Windows, library (`.dat`) and code-object files whose full path is 260 characters or more are now opened through their `\\?\` form, so they load without long paths being enabled.
+
 ## Tensile 4.50.0
 
 ## Tensile 4.49.0
