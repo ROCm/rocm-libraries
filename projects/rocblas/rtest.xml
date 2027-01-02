@@ -19,11 +19,16 @@
 <test sets="ctest_standard">
   <run name="ctest standard">{TEST_BASE_OPTIONS} --gtest_filter=*quick*:*pre_checkin*-*known_bug*</run>
 </test>
+<!-- comprehensive = the math-ci extended job: *nightly*, then *HMM*, with page-fault migration (HSA_XNACK=1) on Linux and without it on Windows -->
 <test sets="ctest_comprehensive">
   <run name="ctest comprehensive">{TEST_BASE_OPTIONS} --gtest_filter=*quick*:*pre_checkin*:*nightly*-*known_bug*</run>
+  <run name="ctest comprehensive HMM xnack" os="linux" env="HSA_XNACK=1">{TEST_BASE_OPTIONS} --gtest_filter=*HMM*-*known_bug*</run>
+  <run name="ctest comprehensive HMM" os="windows">{TEST_BASE_OPTIONS} --gtest_filter=*HMM*-*known_bug*</run>
 </test>
 <test sets="ctest_full">
   <run name="ctest full">{TEST_BASE_OPTIONS} --gtest_filter=*quick*:*pre_checkin*:*nightly*-*known_bug*</run>
+  <run name="ctest full HMM xnack" os="linux" env="HSA_XNACK=1">{TEST_BASE_OPTIONS} --gtest_filter=*HMM*-*known_bug*</run>
+  <run name="ctest full HMM" os="windows">{TEST_BASE_OPTIONS} --gtest_filter=*HMM*-*known_bug*</run>
 </test>
 <!-- math-CI or devops old runs -->
 <test sets="psdb">
