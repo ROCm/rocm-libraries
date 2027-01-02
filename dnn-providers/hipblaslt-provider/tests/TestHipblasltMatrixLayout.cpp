@@ -2,12 +2,58 @@
 // SPDX-License-Identifier:  MIT
 
 #include "HipblasltMatrixLayout.hpp"
+#include <cstring>
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/TensorAttributesWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <limits>
 
+#ifdef HIPBLASLT_TEST_WRAP_LAYOUT_SET_ATTRIBUTE
+namespace
+{
+struct LayoutAttributeCall
+{
+    hipblasLtMatrixLayoutAttribute_t attribute{};
+    size_t size = 0;
+    int32_t value = 0;
+    int calls = 0;
+};
+
+thread_local LayoutAttributeCall* capturedLayoutAttribute = nullptr;
+}
+
+extern "C" hipblasStatus_t
+    realMatrixLayoutSetAttribute(hipblasLtMatrixLayout_t layout,
+                                 hipblasLtMatrixLayoutAttribute_t attribute,
+                                 const void* value,
+                                 size_t size) __asm__("__real_hipblasLtMatrixLayoutSetAttribute");
+
+extern "C" hipblasStatus_t
+    wrapMatrixLayoutSetAttribute(hipblasLtMatrixLayout_t layout,
+                                 hipblasLtMatrixLayoutAttribute_t attribute,
+                                 const void* value,
+                                 size_t size) __asm__("__wrap_hipblasLtMatrixLayoutSetAttribute");
+
+extern "C" hipblasStatus_t wrapMatrixLayoutSetAttribute(hipblasLtMatrixLayout_t layout,
+                                                        hipblasLtMatrixLayoutAttribute_t attribute,
+                                                        const void* value,
+                                                        size_t size)
+{
+    if(capturedLayoutAttribute != nullptr)
+    {
+        capturedLayoutAttribute->attribute = attribute;
+        capturedLayoutAttribute->size = size;
+        ++capturedLayoutAttribute->calls;
+        if(size == sizeof(int32_t))
+        {
+            std::memcpy(&capturedLayoutAttribute->value, value, size);
+        }
+    }
+    return realMatrixLayoutSetAttribute(layout, attribute, value, size);
+}
+#endif
 using namespace hipblaslt_plugin;
 
 TEST(TestHipblasltMatrixLayout, CanCreateAndDestroy)
@@ -154,6 +200,68 @@ TEST(TestHipblasltMatrixLayout, SetBatchCount)
         HipblasltMatrixLayout matLayout(tensorWrapper);
         matLayout.setBatchCount(2);
     });
+}
+
+#ifdef HIPBLASLT_TEST_WRAP_LAYOUT_SET_ATTRIBUTE
+TEST(TestHipblasltMatrixLayout, BatchCountUsesInt32Attribute)
+{
+    HipblasltMatrixLayout layout(HIP_R_32F, 1, 1, 1);
+    for(const int64_t count :
+        {int64_t{1}, int64_t{2}, int64_t{std::numeric_limits<int32_t>::max()}})
+    {
+        LayoutAttributeCall call;
+        capturedLayoutAttribute = &call;
+        EXPECT_NO_THROW(layout.setBatchCount(count));
+        capturedLayoutAttribute = nullptr;
+        EXPECT_EQ(call.calls, 1);
+        EXPECT_EQ(call.attribute, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
+        EXPECT_EQ(call.size, sizeof(int32_t));
+        EXPECT_EQ(call.value, count);
+    }
+    for(const int64_t count :
+        {int64_t{-1}, int64_t{std::numeric_limits<int32_t>::max()} + 1, (int64_t{1} << 32) + 1})
+    {
+        LayoutAttributeCall call;
+        capturedLayoutAttribute = &call;
+        EXPECT_THROW(layout.setBatchCount(count), hipdnn_plugin_sdk::HipdnnPluginException);
+        capturedLayoutAttribute = nullptr;
+        EXPECT_EQ(call.calls, 0);
+    }
+}
+#endif
+
+TEST(TestHipblasltMatrixLayout, BatchCountBoundaries)
+{
+    HipblasltMatrixLayout layout(HIP_R_32F, 1, 1, 1);
+    for(const int64_t count :
+        {int64_t{1}, int64_t{2}, int64_t{std::numeric_limits<int32_t>::max()}})
+    {
+        ASSERT_NO_THROW(layout.setBatchCount(count));
+        int32_t actual = 0;
+        size_t written = 0;
+        ASSERT_EQ(hipblasLtMatrixLayoutGetAttribute(layout.matrixLayout(),
+                                                    HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT,
+                                                    &actual,
+                                                    sizeof(actual),
+                                                    &written),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(written, sizeof(int32_t));
+        EXPECT_EQ(actual, count);
+    }
+
+    for(const int64_t count :
+        {int64_t{-1}, int64_t{std::numeric_limits<int32_t>::max()} + 1, (int64_t{1} << 32) + 1})
+    {
+        try
+        {
+            layout.setBatchCount(count);
+            FAIL() << "Accepted batch count " << count;
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+        {
+            EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+        }
+    }
 }
 
 TEST(TestHipblasltMatrixLayout, setStridedBatchOffset)

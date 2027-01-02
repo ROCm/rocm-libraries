@@ -4,6 +4,7 @@
 #include "HipblasltMatrixLayout.hpp"
 #include "HipblasltUtils.hpp"
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <limits>
 
 namespace hipblaslt_plugin
 {
@@ -122,8 +123,12 @@ void HipblasltMatrixLayout::setBatchCount(int64_t count)
     PLUGIN_THROW_IF_NULL(_matrixLayout,
                          HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                          "Failed to set batch count: matrixLayout is nullptr");
+    PLUGIN_THROW_IF_TRUE(count < 0 || count > std::numeric_limits<int32_t>::max(),
+                         HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                         "Batch count must be between 0 and INT32_MAX");
+    const auto batchCount32 = static_cast<int32_t>(count);
     THROW_ON_HIPBLASLT_FAILURE(hipblasLtMatrixLayoutSetAttribute(
-        _matrixLayout, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &count, sizeof(count)));
+        _matrixLayout, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batchCount32, sizeof(batchCount32)));
 }
 
 void HipblasltMatrixLayout::setStridedBatchOffset(int64_t stride)
