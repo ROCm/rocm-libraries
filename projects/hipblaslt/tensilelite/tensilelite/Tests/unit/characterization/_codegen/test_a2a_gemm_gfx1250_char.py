@@ -687,3 +687,19 @@ def test_a2a_gemm_gfx1250_halfplr_switch_sets_the_iterate_increment_with_the_pit
                     f"Kernel {base!r}: iterate increment and row pitch select opposite waves")
     assert bool(iterating) == ("iterate" in hplr_group)
 
+
+def test_a2a_gemm_gfx1250_halfplr_split_waves_consume_every_cluster_signal():
+    # The path checker follows wave 0. Disable the accumulator-init clone to
+    # exercise the separate loop that all other waves take.
+    pins = {**_HPLR_COMMON, "InitCIterWmma": [0], "ClusterDim": [[2, 1]],
+            "MatrixInstruction": _HPLR_MI[1:], "DepthU": [128]}
+    (base, src, err), = emit_kernels_from_config(_pinned_config(0, pins), arch=_ARCH, expected_fork_count=1)
+    assert err == 0, base
+    assert_assembles(src, base)
+    assert "label_LoopBeginL_CBWave0:" in src, base
+    loop = src.partition("label_LoopBeginL_CBWave0:")[2].partition("label_LoopEndL:")[0]
+    wave0, peers = re.split(r"^label_skipCBPreSignal_\w+:", loop, flags=re.M)
+    signals = wave0.count("s_barrier_signal -3")
+    assert signals > 1, base
+    assert "s_barrier_signal -3" not in peers, base
+    assert wave0.count("s_barrier_wait -3") == peers.count("s_barrier_wait -3") == signals, base

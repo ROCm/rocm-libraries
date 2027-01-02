@@ -1768,31 +1768,32 @@ std::vector<StinkyInstruction*> collectOuterRule3LoopHeads(BasicBlock& bb) {
     std::vector<StinkyInstruction*> outer;
     for (StinkyInstruction* head : heads) {
         bool inner = false;
-        for (StinkyInstruction* other : heads) {
-            if (other == head) continue;
-            StinkyInstruction* otherLatch = findLatchBranchFor(other);
-            if (otherLatch == nullptr) continue;
-            bool sawHead = false;
-            for (auto it = BasicBlock::iterator(other); it != bb.end(); ++it) {
-                if (it.getNodePtr() == head) sawHead = true;
-                if (it.getNodePtr() == otherLatch) {
-                    inner = sawHead;
-                    break;
-                }
+        // On a second pass the split parent is no longer a candidate, but its
+        // inner loops are still part of the two copies.
+        for (auto* parent = findEnclosingLoopHead(head); parent != nullptr;
+             parent = findEnclosingLoopHead(parent)) {
+            if (isSplitWaveLoopHeadName(parent->getModifier<LabelData>()->label) ||
+                std::find(heads.begin(), heads.end(), parent) != heads.end()) {
+                inner = true;
+                break;
             }
-            if (inner) break;
         }
         if (!inner) outer.push_back(head);
     }
     return outer;
 }
 
+struct SplitLabel {
+    StinkyInstruction* wave0;
+    StinkyInstruction* copy;
+};
+
 /// Duplicate \p loopHead's body and select a copy from the wave id.
 ///
 ///     label_Loop:
 ///       s_cmp_eq_u32 s[sgprWaveIdx], 0
 ///       s_cbranch_scc0 label_skipCBPreSignal_<N>      // other waves -> loop 1
-///     label_Loop_CBWave0:                             // wave 0, signal only
+///     label_Loop_CBWave0:                             // wave 0, signal and wait
 ///       <original body, latch retargeted here>
 ///       s_branch <exit>
 ///     label_skipCBPreSignal_<N>:                     // loop 1, wait only
@@ -1802,7 +1803,7 @@ std::vector<StinkyInstruction*> collectOuterRule3LoopHeads(BasicBlock& bb) {
 /// SCC live at the entrance keeps the original single loop: the compare would
 /// clobber it. A head this function already produced is left alone.
 void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID archId,
-                         LabelCounter& counter) {
+                         LabelCounter& counter, std::vector<SplitLabel>& splitLabels) {
     const auto* headData = loopHead->getModifier<LabelData>();
     if (headData == nullptr || isSplitWaveLoopHeadName(headData->label)) return;
     StinkyInstruction* latch = findLatchBranchFor(loopHead);
@@ -1910,7 +1911,13 @@ void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID 
     StinkyInstruction* nzLbl =
         (succ != nullptr) ? irBuilder.create(&labelMCID, succ) : irBuilder.create(&labelMCID);
     nzLbl->addModifier<LabelData>(LabelData{waveNzName, /*alignment=*/1});
-    for (IRBase* copied : copies) insertBeforeSucc(copied);
+    splitLabels.push_back({wave0Lbl, nzLbl});
+    for (size_t i = 0; i < copies.size(); ++i) {
+        // An inner loop keeps its own group of reduction candidates.
+        auto* inst = dyn_cast<StinkyInstruction>(copies[i]);
+        if (inst && isLabel(*inst)) splitLabels.push_back({cast<StinkyInstruction>(body[i]), inst});
+        insertBeforeSucc(copies[i]);
+    }
     if (emitJoin) {
         StinkyInstruction* join =
             (succ != nullptr) ? irBuilder.create(&labelMCID, succ) : irBuilder.create(&labelMCID);
@@ -2226,10 +2233,11 @@ class InsertClusterBarrierPassImpl : public Pass {
 
         for (BasicBlock& bb : func) {
             // Duplicate first, so the scan below sees a wave-0 body and a copy.
-            // Each copy then gets its own handshake: signal only, or wait only.
+            // Only wave 0 signals, but every wave must wait at the same triggers.
+            std::vector<SplitLabel> splitLabels;
             if (splitWaveLoop_) {
                 for (StinkyInstruction* head : collectOuterRule3LoopHeads(bb))
-                    splitLoopBodyByWave(head, bb, archId, counter);
+                    splitLoopBodyByWave(head, bb, archId, counter, splitLabels);
             }
 
             // Collect every trigger in the block before any search runs. A scan that
@@ -2350,10 +2358,13 @@ class InsertClusterBarrierPassImpl : public Pass {
                 const int reduceMaxHops = cluster_barrier::kRule3CrossLoop ? kMaxSegmentHops : 0;
                 std::vector<StinkyInstruction*> heads;
                 std::unordered_map<StinkyInstruction*, std::vector<size_t>> byHead;
+                // Seed the copies so only original heads enter the reduction order.
+                for (const auto& label : splitLabels) byHead.try_emplace(label.copy);
                 for (size_t i = 0; i < reduceCandidates.size(); ++i) {
-                    auto& group = byHead[reduceCandidates[i].head];
-                    if (group.empty()) heads.push_back(reduceCandidates[i].head);
-                    group.push_back(i);
+                    auto* head = reduceCandidates[i].head;
+                    auto [group, inserted] = byHead.try_emplace(head);
+                    if (inserted) heads.push_back(head);
+                    group->second.push_back(i);
                 }
 
                 // Wave-divergent phase clones (e.g. WmmaHiPrecPhase) execute concurrently
@@ -2438,6 +2449,18 @@ class InsertClusterBarrierPassImpl : public Pass {
                                    << "\n");
                     }
                     for (size_t k : picks) chosen[group[k]] = true;
+                }
+
+                // The copy was made after cycle estimation. Its triggers are in the same
+                // order as wave 0's, so reuse the positions chosen for wave 0.
+                for (const auto& [wave0, copy] : splitLabels) {
+                    const auto& original = byHead[wave0];
+                    const auto& peers = byHead[copy];
+                    if (original.size() != peers.size())
+                        STINKY_UNREACHABLE(
+                            "Cluster barrier: split loops have different trigger counts");
+                    for (size_t i = 0; i < original.size(); ++i)
+                        chosen[peers[i]] = chosen[original[i]];
                 }
 
                 // Back in program order, as the inline decision used to leave them.

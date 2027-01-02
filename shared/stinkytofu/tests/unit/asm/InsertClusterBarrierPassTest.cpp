@@ -3419,6 +3419,43 @@ TEST_F(InsertClusterBarrierPassTest, ReducedLoopTakesTheTriggerWithTheLongestLea
     EXPECT_EQ(blockListing(*bb), once) << "the lead-ranked reduction must be idempotent";
 }
 
+TEST_F(InsertClusterBarrierPassTest, SplitLoopsWaitAtTheSameReducedTriggers) {
+    appendGsu1Preheader();
+    openLoop();
+    // Splitting the outer loop also copies the inner loop.
+    appendHandshake(/*loadS0=*/16, /*loadS1=*/20);
+    createLabel("label_InnerLoop");
+    // The first trigger has no room for signal lead. Space the next two
+    // far enough apart for the reduction to select both of them.
+    for (int gap : {100, 250, 10}) {
+        appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        for (int i = 0; i < gap; ++i) createWMMA(80, 8, 16);
+    }
+    createGuardedBranch(GFX::s_cbranch_scc0, /*sgpr=*/93, "label_InnerLoop");
+    closeLoop();
+
+    for (int pass = 0; pass < 2; ++pass) {
+        SCOPED_TRACE(pass);
+        am.clear();
+        runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/true,
+                /*streamKMulticast=*/false, /*pgrValue=*/1,
+                /*reduceClusterBarrierPerLoop=*/true);
+
+        auto* head = findLabelNamed("label_TestLoop_CBWave0");
+        auto* exit = findLabelNamed("label_TestLoopEnd");
+        ASSERT_NE(head, nullptr);
+        ASSERT_NE(exit, nullptr);
+        std::vector<bool> waits;
+        for (auto it = BasicBlock::iterator(head); it != BasicBlock::iterator(exit); ++it) {
+            auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+            if (inst && isWorkgroupBarrierSignalInst(*inst))
+                waits.push_back(isImmediatelyPrecededByClusterBarrierWait(inst));
+        }
+        // Each copy waits at the outer trigger and the last two inner triggers.
+        EXPECT_EQ(waits, (std::vector<bool>{true, false, true, true, true, false, true, true}));
+    }
+}
+
 // A loop of about 3000 cycles takes ceil(3000 / 2000) = 2 handshakes. The first goes to the
 // earliest trigger with the longest lead; among the triggers that tie for the longest lead, the
 // second goes to the one whose distance from the first (measured around the loop) is nearest
