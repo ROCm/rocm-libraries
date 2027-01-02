@@ -7,15 +7,22 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_data_sdk/utilities/ScopedResource.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <logging/Logging.hpp>
 #include <mutex>
+#include <optional>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -897,6 +904,315 @@ TEST_F(IntegrationBackendUserLoggingApis, ReentrantLoggingPrevented)
     ASSERT_EQ(hipdnnSetUserLogCallback_ext(
                   recursiveCallback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_SYNC, &recursiveCtx),
               HIPDNN_STATUS_SUCCESS);
+}
+
+namespace
+{
+// A callback that calls a hipDNN API function, which logs, for every message it receives.
+struct ReentrantCallback
+{
+    // Without re-entry protection every call from the callback produces a new message for the
+    // same callback. Not calling hipDNN past this limit ends that loop, so the test fails
+    // instead of running forever.
+    static constexpr size_t MAX_REENTRIES = 1000;
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<std::string> messages;
+
+    static void callback(hipdnnUserLogCallbackHandle_t userHandle,
+                         hipdnnSeverity_t /*severity*/,
+                         const char* message)
+    {
+        auto* self = static_cast<ReentrantCallback*>(userHandle);
+        size_t received = 0;
+        {
+            const std::lock_guard<std::mutex> lock(self->mutex);
+            self->messages.emplace_back(message);
+            received = self->messages.size();
+        }
+        if(received <= MAX_REENTRIES)
+        {
+            hipdnnGetErrorString(HIPDNN_STATUS_SUCCESS);
+        }
+        self->cv.notify_all();
+    }
+
+    bool waitForMessageCount(size_t count, std::chrono::milliseconds timeout)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        return cv.wait_for(lock, timeout, [&] { return messages.size() >= count; });
+    }
+
+    std::vector<std::string> received()
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return messages;
+    }
+};
+
+// Unregisters a callback however the test exits.
+auto removeCallbackOnExit(hipdnnUserLogCallback_t callback,
+                          hipdnnUserLogCallbackHandle_t userHandle)
+{
+    return hipdnn_data_sdk::utilities::ScopedResource<hipdnnUserLogCallbackHandle_t>(
+        userHandle, [callback](hipdnnUserLogCallbackHandle_t handle) {
+            hipdnnSetUserLogCallback_ext(
+                callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_ASYNC, handle);
+        });
+}
+
+// Runs as the statement of a threadsafe death test, in a fresh process, because a deadlocked
+// logger can be neither recovered nor shut down. Parks the worker in a callback, fills the
+// message queue behind it, then lets the callback call hipDNN. Exits with 0 when every
+// logging thread finishes.
+[[noreturn]] void logFromAsyncCallbackWithFullQueue()
+{
+    constexpr int QUEUE_CAPACITY = 8192;
+    constexpr int THREAD_COUNT = 4;
+    constexpr int MESSAGES_PER_THREAD = 3000;
+    static_assert(THREAD_COUNT * MESSAGES_PER_THREAD > QUEUE_CAPACITY);
+
+    struct State
+    {
+        WorkerBlocker blocker;
+        std::atomic<int> queued{0};
+        std::atomic<int> finishedThreads{0};
+    } state;
+
+    const auto callback = [](hipdnnUserLogCallbackHandle_t userHandle,
+                             hipdnnSeverity_t severity,
+                             const char* message) {
+        // Returns at once after the blocker was released
+        WorkerBlocker::callback(&static_cast<State*>(userHandle)->blocker, severity, message);
+        hipdnnGetErrorString(HIPDNN_STATUS_SUCCESS);
+    };
+
+    const auto waitFor = [](const auto& condition) {
+        const auto deadline = std::chrono::steady_clock::now() + ASYNC_LOG_TIMEOUT;
+        while(!condition())
+        {
+            if(std::chrono::steady_clock::now() > deadline)
+            {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    };
+
+    if(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO) != HIPDNN_STATUS_SUCCESS
+       || hipdnnSetUserLogCallback_ext(callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &state)
+              != HIPDNN_STATUS_SUCCESS)
+    {
+        std::_Exit(2);
+    }
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "park the worker");
+    if(!state.blocker.waitUntilEntered(ASYNC_LOG_TIMEOUT))
+    {
+        std::_Exit(3);
+    }
+
+    std::vector<std::thread> threads;
+    threads.reserve(THREAD_COUNT);
+    for(int i = 0; i < THREAD_COUNT; ++i)
+    {
+        threads.emplace_back([&state]() {
+            for(int j = 0; j < MESSAGES_PER_THREAD; ++j)
+            {
+                hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "fill the queue");
+                state.queued.fetch_add(1);
+            }
+            state.finishedThreads.fetch_add(1);
+        });
+    }
+    if(!waitFor([&] { return state.queued.load() >= QUEUE_CAPACITY; }))
+    {
+        std::_Exit(4);
+    }
+    // Verify the queue actually filled and blocked the producers at QUEUE_CAPACITY.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if(state.queued.load() > QUEUE_CAPACITY)
+    {
+        std::_Exit(6);
+    }
+
+    state.blocker.release();
+    if(!waitFor([&] { return state.finishedThreads.load() == THREAD_COUNT; }))
+    {
+        std::_Exit(5); // Deadlock: the worker waits for space in the queue that it drains
+    }
+    for(auto& thread : threads)
+    {
+        thread.join();
+    }
+    std::_Exit(0);
+}
+
+// Runs in a fresh process with HIPDNN_LOG_FILE already set so the logger writes to a known file
+// and flushes it cleanly on std::exit(0).
+[[noreturn]] void logFromAsyncCallbackToFile()
+{
+    ReentrantCallback reentrant;
+    if(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO) != HIPDNN_STATUS_SUCCESS
+       || hipdnnSetUserLogCallback_ext(
+              &ReentrantCallback::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &reentrant)
+              != HIPDNN_STATUS_SUCCESS)
+    {
+        std::exit(2);
+    }
+
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "outer message");
+    if(!reentrant.waitForMessageCount(1, ASYNC_LOG_TIMEOUT))
+    {
+        std::exit(3);
+    }
+
+    hipdnnSetUserLogCallback_ext(
+        &ReentrantCallback::callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_ASYNC, &reentrant);
+    std::exit(0);
+}
+} // namespace
+
+// Test: An ASYNC callback that calls hipDNN receives each message once, and the messages of
+// its own calls never reach it
+TEST_F(IntegrationBackendUserLoggingApis, AsyncCallbackCallingHipdnnDoesNotLoop)
+{
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    ReentrantCallback reentrant;
+    const auto remover = removeCallbackOnExit(&ReentrantCallback::callback, &reentrant);
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(
+            &ReentrantCallback::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &reentrant),
+        HIPDNN_STATUS_SUCCESS);
+
+    // Registering must not log to the new callback.
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "first message");
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "second message");
+    ASSERT_TRUE(reentrant.waitForMessageCount(2, ASYNC_LOG_TIMEOUT));
+
+    // Idle: nothing else may arrive
+    EXPECT_FALSE(reentrant.waitForMessageCount(3, NEGATIVE_ASSERT_TIMEOUT));
+    EXPECT_THAT(reentrant.received(),
+                ::testing::ElementsAre(::testing::HasSubstr("first message"),
+                                       ::testing::HasSubstr("second message")));
+
+    // The worker thread still delivers messages logged after a re-entrant call
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "third message");
+    ASSERT_TRUE(reentrant.waitForMessageCount(3, ASYNC_LOG_TIMEOUT));
+    EXPECT_THAT(reentrant.received().back(), ::testing::HasSubstr("third message"));
+}
+
+// Test: The messages of hipDNN calls made in an ASYNC callback reach no other callback, while
+// every callback still receives the original message
+TEST_F(IntegrationBackendUserLoggingApis, AsyncCallbackCallingHipdnnDoesNotReachOtherCallbacks)
+{
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    ReentrantCallback async1;
+    ReentrantCallback async2;
+    ReentrantCallback sync;
+    const auto remover1 = removeCallbackOnExit(&ReentrantCallback::callback, &async1);
+    const auto remover2 = removeCallbackOnExit(&ReentrantCallback::callback, &async2);
+    const auto remover3 = removeCallbackOnExit(&ReentrantCallback::callback, &sync);
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(
+            &ReentrantCallback::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &async1),
+        HIPDNN_STATUS_SUCCESS);
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(
+            &ReentrantCallback::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &async2),
+        HIPDNN_STATUS_SUCCESS);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  &ReentrantCallback::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &sync),
+              HIPDNN_STATUS_SUCCESS);
+
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "only message");
+
+    for(auto* recorded : {&async1, &async2, &sync})
+    {
+        ASSERT_TRUE(recorded->waitForMessageCount(1, ASYNC_LOG_TIMEOUT));
+    }
+    for(auto* recorded : {&async1, &async2, &sync})
+    {
+        EXPECT_FALSE(recorded->waitForMessageCount(2, NEGATIVE_ASSERT_TIMEOUT));
+        EXPECT_THAT(recorded->received(),
+                    ::testing::ElementsAre(::testing::HasSubstr("only message")));
+    }
+}
+
+// Test: A thread can log while an ASYNC callback is running; only calls made in the callback
+// are dropped
+TEST_F(IntegrationBackendUserLoggingApis, OtherThreadsLogWhileAsyncCallbackRuns)
+{
+    auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+    registerIsolatedCallback(HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC);
+
+    WorkerBlocker blocker;
+    const WorkerBlockerGuard blockerGuard(blocker);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  &WorkerBlocker::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &blocker),
+              HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "park the worker");
+    ASSERT_TRUE(blocker.waitUntilEntered(ASYNC_LOG_TIMEOUT));
+
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "logged during the callback");
+    blocker.release();
+
+    EXPECT_TRUE(recorder.waitForLogsContaining({"logged during the callback"}, ASYNC_LOG_TIMEOUT))
+        << "Recorded logs:\n"
+        << recorder.getRecordedLogsAsString();
+}
+
+// Test: An ASYNC callback that calls hipDNN while the message queue is full does not block the
+// worker thread that drains the queue
+TEST_F(IntegrationBackendUserLoggingApis, AsyncCallbackCallingHipdnnWithFullQueueDoesNotDeadlock)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    // EXPECT_EXIT expands to a switch over AssumeRole() carrying no default label. The
+    // diagnostic is attributed to this expansion site rather than to the GoogleTest
+    // header, so -isystem does not suppress it and -Werror makes it fatal.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wswitch-default"
+    EXPECT_EXIT(logFromAsyncCallbackWithFullQueue(), testing::ExitedWithCode(0), "");
+#pragma clang diagnostic pop
+}
+
+// Test: Messages logged from an ASYNC callback go to stderr with the recursion warning and
+// severity, and are not written to HIPDNN_LOG_FILE
+TEST(TestBackendUserLoggingApisFreshProcess, AsyncCallbackNestedMessageGoesToStderrNotLogFile)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    // The child runs this test body again, so it takes the path from the parent.
+    constexpr const char* PATH_ENV = "HIPDNN_TEST_ASYNC_CALLBACK_LOG_FILE";
+    std::filesystem::path logFile = hipdnn_data_sdk::utilities::getEnv(PATH_ENV);
+    std::optional<ScopedDirectory> directory;
+    if(logFile.empty())
+    {
+        directory.emplace(claimScratchDirectory("async_callback_log"));
+        logFile = directory->path() / "hipdnn.log";
+    }
+
+    const ScopedEnvironmentVariableSetter pathGuard(PATH_ENV, logFile.string());
+    const ScopedEnvironmentVariableSetter logLevelGuard("HIPDNN_LOG_LEVEL", "info");
+    const ScopedEnvironmentVariableSetter logFileGuard("HIPDNN_LOG_FILE", logFile.string());
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wswitch-default"
+    EXPECT_EXIT(logFromAsyncCallbackToFile(),
+                testing::ExitedWithCode(0),
+                "Recursive logging detected.*\\[info\\]");
+#pragma clang diagnostic pop
+
+    std::ifstream in(logFile);
+    ASSERT_TRUE(in.is_open()) << "Log file was not created: " << logFile;
+    std::ostringstream contents;
+    contents << in.rdbuf();
+    const std::string text = contents.str();
+    EXPECT_THAT(text, ::testing::HasSubstr("outer message"));
+    EXPECT_THAT(text, ::testing::Not(::testing::HasSubstr("hipdnnGetErrorString")));
 }
 
 // Test: Multiple callbacks (2 async + 2 sync) all receive logs independently
