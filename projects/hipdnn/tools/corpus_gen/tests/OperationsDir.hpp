@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -132,8 +133,9 @@ inline ProblemPoint convolutionPoint(const OperationMetadata& metadata,
 }
 
 /// The facets a narrow `--keep` names on the shipped forward: one value of each of form, layout,
-/// scale, window, dtype, value_head_dim and sink_dtype, which leaves is_causal x alignment x
-/// generate_stats (8 combinations, 6 of them able to hold a problem) of the forward's product.
+/// scale, window, dtype, value_head_dim, sink_dtype, bias_dtype and bias_shape, which leaves
+/// is_causal x alignment x generate_stats (8 combinations, 6 of them able to hold a problem) of
+/// the forward's product.
 inline std::vector<KeepClause> narrowSdpaFwdKeeps()
 {
     return {{"form", "plain"},
@@ -142,7 +144,9 @@ inline std::vector<KeepClause> narrowSdpaFwdKeeps()
             {"window", "none"},
             {"dtype", "fp16"},
             {"value_head_dim", "same"},
-            {"sink_dtype", "fp32"}};
+            {"sink_dtype", "fp32"},
+            {"bias_dtype", "same"},
+            {"bias_shape", "plane"}};
 }
 
 /// What the tool's search admits for a keep: only the points the clauses keep. @p keep must
@@ -155,7 +159,7 @@ inline std::function<bool(const ProblemPoint&)>
 
 /// The categorical products of the shipped SDPA declarations; a form or facet the declaration
 /// gains changes them here, in the CLI pin (CMakeLists.txt) and in corpus-facets.md.
-inline constexpr size_t SDPA_FWD_COMBINATIONS = 201600;
+inline constexpr size_t SDPA_FWD_COMBINATIONS = 3628800;
 inline constexpr size_t SDPA_BWD_COMBINATIONS = 47520;
 
 /// The budget the shipped attention declarations' focused searches run under: 600 proposals for
@@ -188,14 +192,22 @@ inline ExplorationRequest shortWalk(int64_t points, uint64_t seed)
     return request;
 }
 
-/// Each value of @p axis holds at least half its due share of @p sampled: the share it has of
-/// @p liveCombinations, the combinations that can hold a problem. A stride through the product
-/// ties some digits of the index together and starves a value its constraints tie to one value
-/// of another axis.
-inline void expectEveryValueAtHalfItsDueShare(const std::vector<ProblemPoint>& liveCombinations,
-                                              const std::vector<ProblemPoint>& sampled,
-                                              const std::string& axis,
-                                              const std::string& context)
+/// Each value of @p axis holds at least its due share of @p sampled less four standard
+/// deviations (never below 0). Its due share is the share it has of @p liveCombinations, the
+/// combinations that can hold a problem, times n = sampled.size(). A standard deviation is that
+/// of drawing n of N = liveCombinations.size() without replacement: sqrt(n * p * (1 - p) *
+/// (N - n) / (N - 1)), with p = K / N for a value of K live combinations.
+///
+/// A fixed fraction of the due share is a different number of deviations for each value. Half of
+/// it, the old floor, sat only 2.2 deviations below the mean of the ragged form (about 1% chance
+/// per seed), so a later change to a value set could fail it by luck. Four deviations fail about
+/// once in 30000 draws. They still catch a stride through the product that ties some digits of
+/// the index together and starves a value its constraints tie to one value of another axis (1
+/// held where 24 were due).
+inline void expectEveryValueNearItsDueShare(const std::vector<ProblemPoint>& liveCombinations,
+                                            const std::vector<ProblemPoint>& sampled,
+                                            const std::string& axis,
+                                            const std::string& context)
 {
     std::map<std::string, double> live;
     for(const auto& combination : liveCombinations)
@@ -207,12 +219,23 @@ inline void expectEveryValueAtHalfItsDueShare(const std::vector<ProblemPoint>& l
     {
         held[std::get<std::string>(combination.at(axis))] += 1.0;
     }
+    const auto population = static_cast<double>(liveCombinations.size());
+    const auto drawn = static_cast<double>(sampled.size());
     for(const auto& [value, count] : live)
     {
-        const auto due = count / static_cast<double>(liveCombinations.size())
-                         * static_cast<double>(sampled.size());
-        EXPECT_GE(held[value], due / 2.0) << context << " " << axis << "=" << value << ": "
-                                          << held[value] << " of " << due << " due";
+        const auto share = count / population;
+        const auto due = share * drawn;
+        double spread = 0.0;
+        if(population > 1.0)
+        {
+            spread = std::sqrt(drawn * share * (1.0 - share) * std::max(0.0, population - drawn)
+                               / (population - 1.0));
+        }
+        const auto lowest = std::max(0.0, due - 4.0 * spread);
+        EXPECT_GE(held[value], lowest)
+            << context << " " << axis << "=" << value << ": " << held[value] << " of " << due
+            << " due (at least " << lowest << ", four standard deviations of " << spread
+            << " below)";
     }
 }
 

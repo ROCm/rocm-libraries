@@ -73,9 +73,9 @@ namespace
 
 // The KMD fields both engines' schemas carry and this file reads. The KMD carries only
 // what varies between candidates; a variant that moved a field absent from it would
-// collide on the catalog key and the loader would drop one. The metadata's batch and
-// sequence lengths are canonical build inputs of a shape-generic kernel and are never
-// read here.
+// collide on the catalog key and the state manager would throw (neither engine has slots), so
+// the loader would drop the whole engine. The metadata's batch and sequence lengths are
+// canonical build inputs of a shape-generic kernel and are never read here.
 constexpr std::string_view DTYPE_FIELD = "dtype";
 constexpr std::string_view HEAD_SIZE_FIELD = "head_size";
 constexpr std::string_view CAUSAL_FIELD = "causal";

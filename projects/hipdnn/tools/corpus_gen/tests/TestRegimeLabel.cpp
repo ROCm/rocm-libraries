@@ -319,7 +319,7 @@ TEST(TestRegimeFocus, ARegimeTheEngineDoesNotServeIsNotReachedRatherThanSaturate
 TEST(TestRegimeFocus, ARegimeInACorpusWhoseEveryCombinationIsEmptyIsSaturated)
 {
     // The ragged form is declared only with bshd, so every combination of these two keeps is
-    // empty: nothing is left to search, which is a proof. The two keeps leave 1344 combinations
+    // empty: nothing is left to search, which is a proof. The two keeps leave 60480 combinations
     // (seven dtypes since fp8), past the default bound of 1024, where the sample holds only
     // combinations that can hold a problem, here none: the proof is the count of empty ones.
     const auto metadata = shippedSdpa();

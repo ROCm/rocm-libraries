@@ -275,6 +275,10 @@ inline double rarestValueRatio(const Parameter& parameter,
 /// out of the cut: the one the constraints confine most (rarestValueRatio: a facet only one form
 /// reads, whose other values that form alone holds, rather than the form) whose release alone
 /// lets the raking settle, else the most confined, ties going to the furthest from equal shares.
+/// A parameter that is an axis of the declaration's form label is the stratum the cut keeps even
+/// (--form-floor counts by it), so it is never left out while another parameter can be: a facet
+/// only one form reads (the bias's dtype and shape) is left out instead, since equal shares of it
+/// would take half of every cut for that one form.
 /// A declaration with no weights is left unweighed. Only
 /// for pools of generated problems; recorded shapes (a model's, a kernel pack's) are what they
 /// are and are cut in proportion to what the pool holds.
@@ -320,13 +324,20 @@ inline GroupWeighing weighGroups(std::vector<PoolEntry>& pool, const OperationMe
     }
     bool settled = false;
     auto sizes = detail::combinationSizes(metadata, combinations, even, &settled);
+    const auto isFormAxis = [&metadata](const std::string& name) {
+        return std::any_of(metadata.formLabel.begin(),
+                           metadata.formLabel.end(),
+                           [&name](const RegimeAxis& axis) { return axis.name == name; });
+    };
     while(!settled && !even.empty())
     {
         // (rarest value ratio, gap from equal shares, parameter)
         std::vector<std::tuple<double, double, const Parameter*>> candidates;
+        const bool onlyTheFormAxisIsLeft = std::all_of(even.begin(), even.end(), isFormAxis);
         for(const auto& parameter : metadata.parameters)
         {
-            if(even.count(parameter.name) != 0)
+            if(even.count(parameter.name) != 0
+               && (onlyTheFormAxisIsLeft || !isFormAxis(parameter.name)))
             {
                 candidates.emplace_back(detail::rarestValueRatio(parameter, combinations),
                                         detail::gapFromEqualShares(parameter, combinations, sizes),
