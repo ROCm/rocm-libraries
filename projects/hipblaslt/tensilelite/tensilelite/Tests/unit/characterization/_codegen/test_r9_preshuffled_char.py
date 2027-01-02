@@ -538,19 +538,23 @@ def test_r9_depth_u_ceiling_follows_the_dtl_immediate():
 
 
 def test_r9_swizzled_tensor_gate_is_the_subtile_operand_read():
-    """The gate answers "subtile pre-swizzled A or B", not "pre-swizzled anything".
+    """The gate answers "subtile pre-swizzled operand tc", not "pre-swizzled anything".
 
-    It currently delegates to ``isMxf4SubtilePath`` because MXFP8 and BF16 are
-    untuned here, so it must answer alike on every input rather than drift.
+    It is the MXF4 subtile path narrowed to the operand that has SwizzleTensor set.
     """
-    from tensilelite.Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor
+    from tensilelite.Common.Utilities import isSubtileSwizzledMxf4Tensor
 
-    kernels = [_streamk_kernel(swizzleA=True), _streamk_kernel(swizzleB=True), _kernel()]
+    cases = [
+        (_streamk_kernel(swizzleA=True), (True, False)),
+        (_streamk_kernel(swizzleB=True), (False, True)),
+        (_streamk_kernel(), (False, False)),
+        (_kernel(swizzleA=True), (False, False)),
+    ]
     for off in ("UseSubtileImpl", "TransposeA", "DataTypeA", "DestDataType"):
         kernel = _streamk_kernel(swizzleA=True)
         kernel["ProblemType"].pop(off, None)
         kernel.pop(off, None)
-        kernels.append(kernel)
+        cases.append((kernel, (False, False)))
 
-    for kernel in kernels:
-        assert isSubtileSwizzledTensor(kernel) == isMxf4SubtilePath(kernel)
+    for kernel, expected in cases:
+        assert tuple(isSubtileSwizzledMxf4Tensor(kernel, tc) for tc in ("A", "B")) == expected

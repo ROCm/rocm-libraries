@@ -17,6 +17,7 @@ back off the writer as ``ldsStartOffset<tc>`` / ``ldsTotalSize``.
 
 import math
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Dict, Tuple
 
 from ...Common import roundUpToNearestMultiple
@@ -239,6 +240,26 @@ def lsuReductionBytes(kernel: dict) -> int:
   return maxLds if full > maxLds else full
 
 
+def _ldsNumBytes(layout: SubtileLdsLayout, kernel: dict) -> int:
+  # The reduction region is not laid out alongside the operands: it reuses the
+  # whole allocation once the loop is done with it.  So it enters as a floor on
+  # the total rather than as another region, which is how Solution.py folds it
+  # into the LdsNumBytes the subtile layout overwrites.
+  return max(1, int(layout.totalSize * kernel["NumLdsBlk"]),
+             lsuReductionBytes(kernel))
+
+
+def subtileLdsNumBytes(kernel: dict, archCaps: dict) -> int:
+  """LdsNumBytes applyLdsLayout will give the kernel, for Solution validation,
+  which has no kernel writer."""
+  # The stand-in writer must carry everything initSubtileInfos reads.
+  states = SimpleNamespace(archCaps=archCaps, **{slot: SimpleNamespace()
+                                                 for slot in ('a', 'b', 'd', 'mxsa', 'mxsb')})
+  writer = SimpleNamespace(states=states)
+  initSubtileInfos(writer, kernel)
+  return _ldsNumBytes(computeLdsLayout(writer, kernel), kernel)
+
+
 def applyLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
   """Build the subtile TileInfos, lay out LDS, and publish the result.
 
@@ -254,12 +275,7 @@ def applyLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
     setattr(writer, _LDS_GROUP_STRIDE_ATTR[tc], stride)
   writer.ldsTotalSize = layout.totalSize
 
-  # The reduction region is not laid out alongside the operands: it reuses the
-  # whole allocation once the loop is done with it.  So it enters as a floor on
-  # the total rather than as another region, which is how Solution.py folds it
-  # into the LdsNumBytes this line overwrites.
-  kernel["LdsNumBytes"] = max(1, int(layout.totalSize * kernel["NumLdsBlk"]),
-                              lsuReductionBytes(kernel))
+  kernel["LdsNumBytes"] = _ldsNumBytes(layout, kernel)
   if kernel["LdsNumBytes"] > writer.states.archCaps["DeviceLDS"]:
     writer.states.overflowedResources = _LDS_OVERFLOW_RESOURCE_CODE
   return layout

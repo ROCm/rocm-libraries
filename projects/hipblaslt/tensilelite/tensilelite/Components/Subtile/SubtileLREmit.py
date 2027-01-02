@@ -485,11 +485,17 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
 def _lraTileAssignment_fp6(writer, kernel, module):
   """fp6 LR offsets for MFMA 16x16x128.
 
-  A tile's LDS image is 1536 B, packed (see _grComputeOffsetsFp6Rows); lane l
-  reads row r = l % 16 and K group g = l / 16 (24 B).  Rows are packed at
-  96 B, and rows 8-15 are rotated by two groups, so the operand is at
+  A tile's LDS image is 1536 B, packed (see _grComputeOffsetsFp6Rows and
+  _grComputeOffsetsPreShuffledFp6); lane l reads row r = l % 16 and K group g = l / 16
+  (24 B).
+
+  Canonical operand: rows are packed at 96 B, and rows 8-15 are rotated by
+  two groups, so the operand is at
       r * 96 + ((g + 2 * (r / 8)) % 4) * 24
   read as three b64 from offset[0].
+
+  Pre-shuffled operand: the lanes' 16 B plane, then their 8 B plane, so
+  offset[0] = 16 * lane and offset[1] = 1024 + 8 * lane.
   """
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
@@ -517,8 +523,16 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(2), src=vgpr(tmp), comment=f"row in block * {groups * groupBytes}"))
   module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment="canonical fp6 operand"))
   for tileInfo in (tileInfoA, tileInfoB):
-    for off in tileInfo.sharedVgprLROffset:
-      module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
+    for i, off in enumerate(tileInfo.sharedVgprLROffset):
+      if tileInfo.isPreShuffledFp6 and i % 2 == 0:
+        module.add(VLShiftLeftB32(dst=vgpr(off), shiftHex=hex(4), src=vgpr(laneId),
+                   comment=f"{tileInfo.tc}: 16 B plane = 16 * lane"))
+      elif tileInfo.isPreShuffledFp6:
+        module.add(VLShiftLeftB32(dst=vgpr(off), shiftHex=hex(3), src=vgpr(laneId), comment=""))
+        module.add(VAddU32(dst=vgpr(off), src0=16 * wavesize, src1=vgpr(off),
+                   comment=f"{tileInfo.tc}: 8 B plane = {16 * wavesize} + 8 * lane"))
+      else:
+        module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
   writer.vgprPool.checkIn(tmpVgpr)
   _lraWavePartitioning_legacy(module, writer, kernel)
   for off in tileInfoB.sharedVgprLROffset:
@@ -528,10 +542,16 @@ def _lraTileAssignment_fp6(writer, kernel, module):
 
 
 def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
-  """Read one fp6 MFMA operand (6 VGPRs): the 24 B packed in its row, as
-  three b64."""
+  """Read one fp6 MFMA operand (6 VGPRs): pre-shuffled, its 16 B plane as one b128
+  and its 8 B plane as one b64; canonical, its 24 B as three b64."""
   module = Module()
   slot0 = addrVgprs[0]
+  if tileInfo.isPreShuffledFp6:
+    module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=offset),
+                          comment="%s 16 B plane" % tag))
+    module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(addrVgprs[1]), ds=DSModifiers(offset=offset),
+                         comment="%s 8 B plane" % tag))
+    return module
   for dw in range(0, 6, 2):
     module.add(DSLoadB64(dst=vgpr(dstVgpr + dw, 2), src=vgpr(slot0), ds=DSModifiers(offset=offset + 4 * dw),
                          comment="%s dw%u-%u" % (tag, dw, dw + 1)))
