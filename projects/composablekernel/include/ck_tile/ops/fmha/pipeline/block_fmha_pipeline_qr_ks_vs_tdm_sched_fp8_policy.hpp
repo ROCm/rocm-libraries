@@ -1011,7 +1011,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8Policy : BlockFmhaPipelineQRKSVSTdmDefa
     {
         static_assert(IsSupportedProblem<Problem>(),
                       "qr_tdm_fp8_sched policy geometry does not match the problem");
-        constexpr index_t kKPack = BasePolicy::template GetSmemKPackK<Problem>();
+        constexpr index_t kKPack = Geometry::kKLdsReadBytes / sizeof(typename Problem::KDataType);
         return make_naive_tensor_descriptor(make_tuple(number<kLdsRows>{}, number<kKValidWidth>{}),
                                             make_tuple(number<kKPhysicalStride>{}, number<1>{}),
                                             number<kKPack>{},
