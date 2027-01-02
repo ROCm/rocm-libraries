@@ -95,7 +95,10 @@ namespace rocwmma
             // Current offset from wave tile origin (0, 0)
             auto currentOffset2d = MatrixLayout::baseOffset(Scheduler::waveIndex());
 
-            BaseImpl::unroll_impl(forward<BufferT>(buffer), currentOffset2d, dataPtr, ldm);
+            BaseImpl::unroll_impl(forward<BufferT>(buffer),
+                                  currentOffset2d,
+                                  dataPtr + DataLayout::fromMatrixCoord(currentOffset2d, ldm),
+                                  ldm);
         }
         // Non-cooperative
         else

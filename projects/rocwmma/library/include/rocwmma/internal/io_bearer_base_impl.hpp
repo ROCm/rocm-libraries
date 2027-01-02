@@ -264,16 +264,20 @@ namespace rocwmma
                    auto*  dataPtr,
                    auto   ldm) {
                     // Current offset from wave tile origin (0, 0)
-                    auto currentOffset2d
-                        = baseOffset2d + decay_t<decltype(idx)>::value * offsetStep2d;
+                    auto currentStep2d   = decay_t<decltype(idx)>::value * offsetStep2d;
+                    auto currentOffset2d = baseOffset2d + currentStep2d;
 
                     // Check bounds conditions for minimum 1x1 valid area. If the minimum area isn't valid,
                     // there are no partials and entire transaction should be treated as boundary violation.
                     constexpr auto dataSize2d = make_coord2d(1u, 1u);
                     if(!BoundsCtrl::checkBounds(currentOffset2d, dataSize2d))
                     {
-                        // Unroll to next layer
-                        unroll_impl<Depth + 1u>(buff, currentOffset2d, dataPtr, ldm);
+                        // Unroll to next layer, with the data pointer moved to currentOffset2d
+                        unroll_impl<Depth + 1u>(
+                            buff,
+                            currentOffset2d,
+                            dataPtr + DataLayout::fromMatrixCoord(currentStep2d, ldm),
+                            ldm);
                     }
                     else
                     {
@@ -300,8 +304,8 @@ namespace rocwmma
                    auto*    dataPtr,
                    uint32_t ldm) {
                     // Current offset from wave tile origin (0, 0)
-                    auto currentOffset2d
-                        = baseOffset2d + decay_t<decltype(idx)>::value * offsetStep2d;
+                    auto currentStep2d   = decay_t<decltype(idx)>::value * offsetStep2d;
+                    auto currentOffset2d = baseOffset2d + currentStep2d;
 
                     // Each load of the bearer is linear.
                     // Expand into 2d offset area to check rectangular bounds
@@ -309,8 +313,11 @@ namespace rocwmma
                                                     ? make_coord2d(TransactionSize, 1u)
                                                     : make_coord2d(1u, TransactionSize);
 
-                    // Cache 1d data address offset
-                    uint32_t dataOffset = DataLayout::fromMatrixCoord(currentOffset2d, ldm);
+                    // Data address of currentOffset2d. The 1d offset is 64-bit, because
+                    // row * ldm can exceed 32 bits for large ldm. dataPtr already points to
+                    // baseOffset2d, so only the step is added here: the step is the same for
+                    // all lanes, which keeps the per-transaction address math cheap.
+                    auto* dataAddr = dataPtr + DataLayout::fromMatrixCoord(currentStep2d, ldm);
 
                     // The outer loop layers guarantee that the baseOffset2d is at least within the boundary area,
                     // and has at least one partial (1x1).
@@ -329,7 +336,7 @@ namespace rocwmma
                             // There are no possible boundary violations
                             // because we already have 1 valid partial!
                             using Bearer = BearerPolicy<DataT, TransactionSize>;
-                            Bearer::exec(buff, dataPtr + dataOffset);
+                            Bearer::exec(buff, dataAddr);
                         }
                         // Special case of VW == 2u on iteration 0
                         else if constexpr(TransactionSize == 2u)
@@ -339,7 +346,7 @@ namespace rocwmma
                             if(!BoundsCtrl::checkBounds(currentOffset2d, dataSize2d))
                             {
                                 using Bearer = BearerPolicy<DataT, TransactionSize>;
-                                Bearer::exec(buff, dataPtr + dataOffset);
+                                Bearer::exec(buff, dataAddr);
                             }
                             // On high mask treat boundary violations
                             else
@@ -348,7 +355,7 @@ namespace rocwmma
                                 // at least 1 boundary violation, in addition to at least 1 partial.
 
                                 // Handle partial transaction
-                                partial_impl<1u>(buff, dataPtr + dataOffset);
+                                partial_impl<1u>(buff, dataAddr);
 
                                 // Handle boundary violations
                                 bounds_impl<1u>(buff, boundsValue);
@@ -363,7 +370,7 @@ namespace rocwmma
                         if(!BoundsCtrl::checkBounds(currentOffset2d, dataSize2d))
                         {
                             using Bearer = BearerPolicy<DataT, TransactionSize>;
-                            Bearer::exec(buff, dataPtr + dataOffset);
+                            Bearer::exec(buff, dataAddr);
                         }
                         // On high mask, we must treat boundary violations
                         else
@@ -390,8 +397,7 @@ namespace rocwmma
                                    auto&& partialCount,
                                    auto&  processedFlag,
                                    auto&& boundsValue,
-                                   auto&& dataPtr,
-                                   auto&& dataOffset) {
+                                   auto*  dataAddr) {
                                     // Calculate potential partial and bound count match
                                     constexpr auto PartialCount = decay_t<decltype(idx)>::value;
                                     constexpr auto BoundCount   = TransactionSize - PartialCount;
@@ -400,7 +406,7 @@ namespace rocwmma
                                     if(partialCount == PartialCount && !processedFlag)
                                     {
                                         // Handle partial transactions
-                                        partial_impl<PartialCount>(buff, dataPtr + dataOffset);
+                                        partial_impl<PartialCount>(buff, dataAddr);
 
                                         // Handle boundary violations
                                         // Note: Give a value of 0 if ClipAndReplace is used
@@ -414,8 +420,7 @@ namespace rocwmma
                                 partialCount,
                                 processed,
                                 boundsValue,
-                                dataPtr,
-                                dataOffset);
+                                dataAddr);
                         }
                     }
                 },
@@ -437,7 +442,10 @@ namespace rocwmma
         auto currentOffset2d = MatrixLayout::baseOffset();
 
         // Start unrolling from the base offset of matrix layout
-        unroll_impl(forward<BufferT>(buff), currentOffset2d, dataPtr, ldm);
+        unroll_impl(forward<BufferT>(buff),
+                    currentOffset2d,
+                    dataPtr + DataLayout::fromMatrixCoord(currentOffset2d, ldm),
+                    ldm);
     }
 
 #undef IOBearerBaseTypesDecl
