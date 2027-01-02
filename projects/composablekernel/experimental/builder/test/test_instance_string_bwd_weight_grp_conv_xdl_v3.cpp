@@ -12,11 +12,12 @@ namespace {
 namespace ckr = ck_tile::reflect;
 
 using InstanceTuple = ck::tensor_operation::device::instance::
-    device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_f16_instances<
+    device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_instances<
         2,                                                            // NDimSpatial
         ck::tensor_operation::device::instance::GNHWC,                // InLayout
         ck::tensor_operation::device::instance::GKYXC,                // WeiLayout
         ck::tensor_operation::device::instance::GNHWK,                // OutLayout
+        ck::half_t,                                                   // DataType
         ck::tensor_operation::device::instance::ConvBwdWeightDefault, // ConvBwdWeightSpecialization
         ck::BlockGemmPipelineScheduler::Intrawave,                    // BlkGemmPipeSched
         ck::BlockGemmPipelineVersion::v1>;                            // BlkGemmPipelineVer
@@ -69,8 +70,9 @@ std::string expected_str =
     ",v1"           // BlkGemmPipelineVer
     ",fp16"         // ComputeTypeA
     ",fp16"         // ComputeTypeB
-    ",0"            // DirectLoad
+    ",false"        // DirectLoad
     ",1"            // NumGroupsToMerge
+    ",false"        // LargeTensors
     ">";
 
 // Test describe() through base class pointer for XDL V3 variant

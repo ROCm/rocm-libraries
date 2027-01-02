@@ -24,31 +24,34 @@ void add_device_grouped_conv2d_fwd_dl_gnhwc_gkyxc_gnhwk_f16_instances(
                                                                 PassThrough>>>& instances)
 {
     add_device_operation_instances(instances,
-                                   device_grouped_conv2d_fwd_dl_f16_instances<GNHWC,
-                                                                              GKYXC,
-                                                                              Empty_Tuple,
-                                                                              GNHWK,
-                                                                              Empty_Tuple,
-                                                                              PassThrough,
-                                                                              ConvFwdDefault>{});
+                                   device_grouped_conv2d_fwd_dl_instances<GNHWC,
+                                                                          GKYXC,
+                                                                          Empty_Tuple,
+                                                                          GNHWK,
+                                                                          Empty_Tuple,
+                                                                          PassThrough,
+                                                                          F16,
+                                                                          ConvFwdDefault>{});
 
     add_device_operation_instances(instances,
-                                   device_grouped_conv2d_fwd_dl_f16_instances<GNHWC,
-                                                                              GKYXC,
-                                                                              Empty_Tuple,
-                                                                              GNHWK,
-                                                                              Empty_Tuple,
-                                                                              PassThrough,
-                                                                              ConvFwd1x1P0>{});
+                                   device_grouped_conv2d_fwd_dl_instances<GNHWC,
+                                                                          GKYXC,
+                                                                          Empty_Tuple,
+                                                                          GNHWK,
+                                                                          Empty_Tuple,
+                                                                          PassThrough,
+                                                                          F16,
+                                                                          ConvFwd1x1P0>{});
 
     add_device_operation_instances(instances,
-                                   device_grouped_conv2d_fwd_dl_f16_instances<GNHWC,
-                                                                              GKYXC,
-                                                                              Empty_Tuple,
-                                                                              GNHWK,
-                                                                              Empty_Tuple,
-                                                                              PassThrough,
-                                                                              ConvFwd1x1S1P0>{});
+                                   device_grouped_conv2d_fwd_dl_instances<GNHWC,
+                                                                          GKYXC,
+                                                                          Empty_Tuple,
+                                                                          GNHWK,
+                                                                          Empty_Tuple,
+                                                                          PassThrough,
+                                                                          F16,
+                                                                          ConvFwd1x1S1P0>{});
 }
 
 } // namespace instance

@@ -79,13 +79,17 @@ using Reference = ckb::ConvBuilder<SIGNATURE, ckt::ConvAlgorithm_Reference{}>::I
 
 TEST(BwdWeight_2D_FP16_NHWGC, Create)
 {
+    // gfx1250 uses a 16x16x32 WMMA instruction for fp16
+    const char* warp_tile =
+        ck_tile::get_device_name().starts_with("gfx1250") ? "16x16x32" : "16x16x16";
+
     cku::run_ck_tile_test<Builder>({
         "grouped_convolution_backward_weight",
         "fp16",
         "NHWGC_GKYXC_NHWGK",
         "64x64x64",
         "2x2",
-        "16x16x16",
+        warp_tile,
         //    "4x4x4", // TODO: Enable this check
         "Default",
         "Intrawave",

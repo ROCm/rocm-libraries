@@ -14,19 +14,20 @@ namespace ckr = ck_tile::reflect;
 
 // Use the template helper to get a working instance configuration
 using InstanceTuple =
-    ck::tensor_operation::device::instance::device_grouped_conv_fwd_xdl_f16_comp_instances<
+    ck::tensor_operation::device::instance::device_grouped_conv_fwd_xdl_comp_instances<
         2,                                                       // NDimSpatial
         ck::tensor_operation::device::instance::GNHWC,           // ALayout
         ck::tensor_operation::device::instance::GKYXC,           // BLayout
         ck::tensor_operation::device::instance::Empty_Tuple,     // DsLayout
         ck::tensor_operation::device::instance::GNHWK,           // ELayout
+        ck::half_t,                                              // DataType
         ck::tensor_operation::device::instance::ConvFwdDefault>; // ConvForwardSpecialization
 
 // Get the first instance from the tuple
 using DeviceInstance = typename std::tuple_element<0, InstanceTuple>::type;
 
 // Expected complete instance string based on the first instance from
-// device_grouped_conv_fwd_xdl_f16_comp_instances This corresponds to the configuration with
+// device_grouped_conv_fwd_xdl_comp_instances (half_t). This corresponds to the configuration with
 // BlockSize=256, MPerBlock=128, NPerBlock=128, KPerBlock=64, etc.
 std::string expected_str = "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3"
                            "<2"             // NDimSpatial
@@ -78,7 +79,8 @@ std::string expected_str = "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3"
                            ",fp16"          // AComputeDataType
                            ",fp16"          // BComputeDataType
                            ",false"         // DirectLoad
-                           ",1>";           // NumGroupsToMerge
+                           ",1"             // NumGroupsToMerge
+                           ",false>";       // LargeTensors
 
 // Test describe() through base class pointer for V3 variant
 TEST(InstanceString, DescribeReturnsCorrectValueForFwdGrpConvV3)
