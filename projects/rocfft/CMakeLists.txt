@@ -262,6 +262,11 @@ if( BUILD_CLIENTS_SAMPLES
       set(FFTW_RPM "fftw-libs")
     endif()
   endif()
+  # the tests only depend on FFTW if it is their reference FFT library
+  if(DEFINED ROCFFT_REFERENCE_FFT AND NOT ROCFFT_REFERENCE_FFT STREQUAL "FFTW")
+    unset(FFTW_DEB)
+    unset(FFTW_RPM)
+  endif()
   rocm_package_setup_component(clients)
   if( USE_HIPRAND )
     set( HIPRAND_DEP hiprand )
