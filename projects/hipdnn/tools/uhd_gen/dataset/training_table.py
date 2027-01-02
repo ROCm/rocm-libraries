@@ -21,6 +21,7 @@ from collections import Counter
 from typing import Any
 
 from .. import addressing
+from ..correctness import VERDICT, numerical_verdict
 
 #: The statistic a repeat is judged by, lowest kept.
 BEST_STATISTIC = "avgTimeMs"
@@ -33,6 +34,27 @@ SLOT_REFERENCE = "slot_reference"
 #: They describe the engine's own buffer layout, not the problem, so no training row carries
 #: them (RFC 0021 §6).
 WORKSPACE_PREFIX = "ws."
+
+#: The prefix of a published row's configuration fields (`kernel.<field>`).
+PUBLISHED_PREFIX = addressing.KERNEL_PREFIX
+
+#: Every field `measurement_key`, `measurement_error` and `best_per_shape` read, besides the
+#: `PUBLISHED_PREFIX` fields: a row narrowed to these is kept or removed exactly as the whole
+#: row is, which is how the store builds its training view without reading every column. A
+#: field any of them starts reading belongs here.
+DECISION_FIELDS = (
+    "benchmark",
+    "arch",
+    "device",
+    "kernel",
+    "knob_settings",
+    "binding",
+    VERDICT,
+    "is_valid",
+    "succeeded",
+    "error",
+    BEST_STATISTIC,
+)
 
 
 def slot_kernels(identity: object) -> dict[str, str]:
@@ -125,7 +147,9 @@ def measurement_key(row: dict) -> tuple:
     `kernel.*` fields. An L1 row carries no configuration, so its key is the graph and device.
     """
     published = tuple(
-        (name, str(row[name])) for name in sorted(row) if name.startswith("kernel.")
+        (name, str(row[name]))
+        for name in sorted(row)
+        if name.startswith(PUBLISHED_PREFIX)
     )
     return (
         str(row["benchmark"]),
@@ -144,8 +168,6 @@ def _false(value: Any) -> bool:
 def measurement_error(row: dict) -> str | None:
     """Why `row` cannot be a label, or None when it can: checked wrong (§13.2), not measured
     (`is_valid`), not run (`succeeded`), errored, or no finite positive `avgTimeMs`."""
-    from ..correctness import VERDICT, numerical_verdict
-
     if numerical_verdict(row.get(VERDICT)) is False:
         return "numerically_wrong"
     if "is_valid" in row and _false(row["is_valid"]):
@@ -176,15 +198,19 @@ def best_per_shape(measured: list) -> tuple[list[int], int, dict[str, int]]:
 
     best: dict = {}
     binding: dict = {}
+    # One collection's rows share one binding text: decode each text once, not once a row.
+    decoded: dict[str, dict] = {}
     excluded: Counter = Counter()
     usable = 0
     for index, (_, row) in enumerate(measured):
         key = measurement_key(row)
         current = row.get("binding")
-        if current is not None:
-            current = binding_identity(
-                json.loads(current) if isinstance(current, str) else current
-            )
+        if isinstance(current, str):
+            if current not in decoded:
+                decoded[current] = binding_identity(json.loads(current))
+            current = decoded[current]
+        elif current is not None:
+            current = binding_identity(current)
         if binding.setdefault(key, current) != current:
             raise ValueError(
                 f"{key[0]} on {key[1]} was measured under two engine bindings; "
