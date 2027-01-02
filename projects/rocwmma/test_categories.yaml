@@ -30,6 +30,7 @@ test_categories:
     test_patterns:
       - "regression_tests"
       - "regression_gfx1251_wmma"
+      - "regression_half_conversions"
       - ".* regression$"
     exclude:
       # Flaky/problematic tests excluded
@@ -91,6 +92,7 @@ test_categories:
       - "regression_tests"
       - "float_test"
       - "regression_gfx1251_wmma"
+      - "regression_half_conversions"
       - "vector_test smoke"
       - "vector_util_test smoke"
       - "vector_iterator_test smoke"
