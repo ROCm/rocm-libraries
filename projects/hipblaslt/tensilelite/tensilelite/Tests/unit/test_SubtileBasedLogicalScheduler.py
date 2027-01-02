@@ -270,7 +270,7 @@ def create_kernel_fp8(MT0, MT1, waveGroup, depthU=128):
 def make_cfg_fp8(MT0, MT1, waveGroup, depthU=128, pgr=2,
                  partSizeM=0, partSizeN=0, plr=-1,
                  doubleBufferTensors=(), prefetchNextPartition=False,
-                 partitionOrder="m-major"):
+                 partitionOrder="m-major", trimOperandSets=False):
     """Build plain FP8 config (AB_B8, matrixInstK=128, no scale tensors).
 
     GR granularity matches production: mn=subtileShape[0]=1, k=subtileShape[1]=1.
@@ -294,6 +294,7 @@ def make_cfg_fp8(MT0, MT1, waveGroup, depthU=128, pgr=2,
         doubleBufferTensors=doubleBufferTensors,
         prefetchNextPartition=prefetchNextPartition,
         partitionOrder=partitionOrder,
+        trimOperandSets=trimOperandSets,
     )
 
 
@@ -537,6 +538,40 @@ class TestPartitionDirectedPLR:
         assert ids(2, 'A') == ids(3, 'A') == set(range(4, 8))
         assert ids(0, 'B') == ids(2, 'B') == set(range(0, 4))
         assert ids(1, 'B') == ids(3, 'B') == set(range(4, 8))
+
+    @pytest.mark.parametrize(
+        "mt,part,untrimmed,trimmed",
+        [((256, 256), (4, 4), {'A': 8, 'B': 8}, {'A': 8, 'B': 8}),       # 8 -> [4, 4]
+         ((256, 320), (4, 6), {'A': 8, 'B': 12}, {'A': 8, 'B': 10}),     # 10 -> [6, 4]
+         ((320, 256), (6, 4), {'A': 12, 'B': 8}, {'A': 10, 'B': 8}),
+         ((288, 288), (5, 5), {'A': 10, 'B': 10}, {'A': 9, 'B': 9})],    # 9 -> [5, 4]
+    )
+    def test_trimmed_operand_sets_hold_their_own_piece(self, mt, part, untrimmed, trimmed):
+        """Both sets are sized to the larger piece of an uneven split; trimming sizes the last set to the piece it holds."""
+        for trim, expected in ((False, untrimmed), (True, trimmed)):
+            cfg = make_cfg_fp8(
+                mt[0], mt[1], [2, 2],
+                partSizeM=part[0], partSizeN=part[1],
+                plr=0,
+                doubleBufferTensors=('A', 'B'),
+                prefetchNextPartition=True,
+                partitionOrder="n-major",
+                trimOperandSets=trim,
+            )
+            sched = LogicalScheduler(cfg)
+            sched.place_LRs()
+            sched.assign_vgpr_tiles()
+            assert sched.tile_peaks == expected
+            used = {t: set() for t in ('A', 'B')}
+            for slots in sched._partitions:
+                for slot in slots:
+                    for t in used:
+                        used[t] |= set(slot.mfma.vgpr_tile_maps[t][0].values())
+                        for lr in slot.lrs:
+                            if lr.tensor == t:
+                                used[t] |= set(lr.vgpr_tile_map[0].values())
+            # No MFMA or local read names a tile past the trimmed peak, trimmed or not.
+            assert {t: max(ids) + 1 for t, ids in used.items()} == trimmed
 
     @pytest.mark.parametrize(
         "part_m,part_n,expected_grid",
