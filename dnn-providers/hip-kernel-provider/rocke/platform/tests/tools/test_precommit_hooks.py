@@ -49,6 +49,8 @@ ROCKE_HOOK_IDS = frozenset(
         "rocke-arch-table-engine-parity",
         "rocke-compliance",
         "rocke-compliance-rules",
+        "rocke-emission-order",
+        "rocke-emission-order-tests",
         "rocke-emitter-pair-files",
         "rocke-emitter-pair-parity",
         "rocke-gemm-spec-dict-binding-parity",

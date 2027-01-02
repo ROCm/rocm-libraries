@@ -101,12 +101,14 @@ static void rocke_g950_reason(char* reason, size_t reason_cap, const char* m)
 }
 
 /* ===================================================================== *
- *  Module-level 32x32 C-distribution helpers (Python lines 79-133).
+ *  Module-level 32x32 C-distribution helpers
+ *  (kernels/common/_attention_tiled_shared.py: mfma_32x32_c_row / _col,
+ *   aliased as _mfma_32x32_c_row / _col in gfx950/attention_tiled_2d.py).
  *
  *  The C-warp distribution of the f16 32x32x16 atom is dtype-independent and
- *  identical across gfx942/gfx950; the gfx942 sibling already ports it
- *  byte-faithfully (same div/mod consts, same _C32_DIST.calculate_x ys/ps
- *  wiring, same trailing N-tile add). Forward to it.
+ *  identical across gfx942/gfx950, so the shared rocke_mfma_32x32_c_* helpers
+ *  in helpers/attention_ext.cpp own it. These two stay as exported forwarders:
+ *  they are part of the installed gfx950 header's surface.
  * ===================================================================== */
 rocke_value_t* rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row(rocke_ir_builder_t* b,
                                                                 rocke_value_t* lane,

@@ -181,6 +181,12 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
          * with the K group pad on, D128 is 4. */
         ROW(113, b->head_size = 64; b->block_m = 128; s->kv_storage_dtype = "fp8e4m3");
         ROW(114, b->block_m = 128; s->kv_storage_dtype = "fp8e4m3");
+        /* 115: the hipDNN catalog's shipping bias tile, and the only config that
+         * reaches HOIST_BIAS_LOADS (bias + runtime shape + D128 + 128/64 + iglp
+         * off). Every other BIAS row keeps the default 256 block_m or drops to
+         * D64, so without this row the cross-engine gate cannot see the grouped
+         * bias loads at all. */
+        ROW(115, BIAS; b->block_m = 128; b->block_n = 64);
     default:
         return -1;
     }

@@ -11,7 +11,7 @@
 # exclusions belong in this file.
 #
 # The `[extend]` section inherits Gitleaks' built-in rules, and the
-# `[[allowlists]]` below apply to every rule.
+# `[[allowlists]]` below apply to every rule unless they set `targetRules`.
 #
 # Ways to suppress a finding, narrowest first:
 #
@@ -79,4 +79,27 @@ regexes = [
   '''[A-Z][A-Z0-9_]*SHA256\s*[=:]''',
   '''[A-Z][A-Z0-9_]*SHA512\s*[=:]''',
   '''[A-Z][A-Z0-9_]*MD5\s*[=:]''',
+]
+
+[[allowlists]]
+description = "rocKE attention-backward sweep record ids (content hashes)"
+# rdna_entries_manifest.json records the sweep finalist behind every shipped
+# RDNA tuned-table entry. Each record's "key" is that record's own content
+# hash, sha256(record)[:20] (Candidate.key() in
+# library/benchmarks/common/attention_bwd_sweep.py), and
+# library/tests/dispatch/attention_bwd/test_tuned_tables.py fails unless the
+# record hashes to the id it is filed under and its "key" field repeats that
+# id. It is a digest of public data, not a credential. The
+# field name plus a high-entropy value is what generic-api-key keys on, and
+# only on the ids whose entropy clears its threshold, so a new entry can trip
+# it at any time. Both conditions must hold: anything else in that file, and
+# the same line shape in any other file, is still reported.
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^dnn-providers/hip-kernel-provider/rocke/library/dispatch/attention_bwd/rdna_entries_manifest\.json$''',
+]
+regexTarget = "line"
+regexes = [
+  '''^\s*"key":\s*"[0-9a-f]{20}",?\s*$''',
 ]

@@ -53,6 +53,17 @@ void Grid::configure()
     PV_FENCE = rocke_gfx950_attention_dense_resolved_pv_sched_fence(&spec);
     PV_FENCE_MASK = spec.pv_sched_fence_mask;
     IGLP = rocke_gfx950_attention_dense_resolved_iglp_mode(&spec);
+    // The x4 bias loads lift the D128 LSE kernels past the 256-VGPR budget into a
+    // scratch spill; those and the ragged body keep the scalar loads.
+    BIAS_X4 = !RAGGED && !(spec.emit_lse && D == 128);
+    // Bias on, runtime-shape D128 at the 128/64 tile (the catalog's): the x4 loads
+    // are issued as a group, apart from the arithmetic that uses them. The default
+    // 256/64 tile keeps the loads where the arithmetic is: its loop already waits
+    // for them once, and grouped it would leave a single VGPR of headroom on LLVM
+    // 20. An explicit iglp_opt mode owns the loop's scheduling, so it keeps the old
+    // order. runtime_shape already excludes paged K/V.
+    HOIST_BIAS_LOADS = USE_BIAS && BIAS_X4 && runtime_shape && D == 128 && BLOCK_M == 128
+                       && BN == 64 && IGLP == -1;
     K_STEPS = D / 16;
     D_TILES = D / 32;
     N_SUB = BN / 32;

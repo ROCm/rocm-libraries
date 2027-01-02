@@ -656,6 +656,51 @@ FNUZ_FP8_KV_DTYPE = "fp8e4m3fnuz"
 OCP_FP8_TORCH_DTYPE = "torch.float8_e4m3fn"
 
 
+class RuntimeShapeSpecMixin:
+    """What a runtime-shape dense body changes in its spec's identity.
+
+    One runtime-shape binary serves every batch, sequence length and head
+    count: it reads them as kernel params, so they leave the cache key
+    (:attr:`runtime_param_fields`) and the symbol must not claim ``sq``/``sk``
+    or ``hq``/``kv``. Mix in ahead of :class:`AttentionDenseSpec`; the per-arch
+    dense specs share it.
+    """
+
+    runtime_shape: bool
+
+    @property
+    def runtime_param_fields(self) -> tuple[str, ...]:
+        """The shape fields this body reads *only* from its kernel params, and so
+        the fields ``attention_dense_cache_key`` may drop.
+
+        Gated on ``runtime_shape``, not on ``_has_shape_params``: taking a field as
+        a kernarg is necessary but not sufficient: a sub-mode that also bakes the
+        field elsewhere would be a cache collision if it declared it here.
+
+        The tuple also opens the ABI: the body declares one i32 param per field, in
+        this order, after ``scale`` (then the fast-division params of
+        :attr:`runtime_kernarg_fields`), and :func:`attention_dense_signature` /
+        :func:`attention_dense_runtime_args` read the same tuple -- so the kernel and
+        its launchers cannot skew. Kept in sync with ``kernel_name`` by hand, which
+        drops ``sq``/``sk`` (via :meth:`_shape_name_parts`), ``hq``/``kv`` (via
+        :meth:`_head_name_parts`) and ``b{batch}`` for exactly this tuple.
+
+        The head counts ride along: one binary serves every (num_query_heads,
+        num_kv_heads) pair by reading them as kernargs and deriving the token
+        strides and GQA ratio at launch. The grid still takes num_query_heads
+        host-side, which never bakes into the binary.
+        """
+        if not self.runtime_shape:
+            return ()
+        return ("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")
+
+    def _shape_name_parts(self) -> tuple[str, ...]:
+        return () if self.runtime_shape else super()._shape_name_parts()
+
+    def _head_name_parts(self) -> tuple[str, ...]:
+        return () if self.runtime_shape else super()._head_name_parts()
+
+
 def declares_ocp_fp8(array) -> bool:
     """True when ``array`` NAMES the OCP e4m3 encoding, as only a torch tensor can.
 
@@ -1222,7 +1267,7 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
        buffer resource, so they are bounded in bytes. Q is bounded in bytes only
        when ``ragged`` (the buffer-resource path, whose voffset is ``addr * 2``)
        and in elements otherwise (``global_load_vN`` takes an element index). O is
-       element-addressed in every mode, despite ``_emit_o_store`` naming its
+       element-addressed in every mode, despite ``emit_o_store`` naming its
        address argument ``q_row_byte``. Bounding ragged Q in elements lets a spec
        between 2**30 and 2**31 elements through to a byte offset that overflows.
 
@@ -1300,6 +1345,7 @@ __all__ = [
     "DENSE_MIN_SCALE",
     "DENSE_TILE_GEOMETRIES",
     "INT32_LIMIT",
+    "RuntimeShapeSpecMixin",
     "attention_dense_cache_key",
     "check_dense_scale",
     "check_dense_spec_preflight",

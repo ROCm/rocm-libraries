@@ -61,9 +61,22 @@ void Grid::run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev)
 
         rocke_b_s_waitcnt(b, LOOP_VMCNT, -1, -1);
         rocke_b_s_barrier_bare(b);
+        BiasVecs bias_vecs{};
+        if(HOIST_BIAS_LOADS)
+        {
+            // stride_k is a runtime kernarg, so LLVM 20 and 22 serialize each of the
+            // 8 bias loads behind its own vmcnt(0). Issued here as one group, after
+            // the vmcnt/barrier above and before QK, they overlap the QK LDS reads
+            // and MFMAs, and the steady loop keeps a single vmcnt(0). Only the
+            // kernels HOIST_BIAS_LOADS names do this: every other kernel's IR stays
+            // byte-identical. Every loop phase (masked and window ones too) comes
+            // through here; add_bias's own group is only the prologue's tile 0.
+            bias_vecs = load_bias_x4(j);
+            rocke_b_sched_barrier(b, 0);
+        }
         Scores s = do_qk(kbuf);
         if(USE_BIAS)
-            add_bias(s, j);
+            add_bias(s, j, HOIST_BIAS_LOADS ? &bias_vecs : nullptr);
         if(lower || upper)
             do_mask(s, j, lower, upper);
         if(kbound)
