@@ -619,6 +619,7 @@ template <typename ODataType,
           index_t kBlockSize,
           index_t kMPerBlock,
           index_t kNPerBlock,
+          bool kFlushLds = false,
           typename DramWindow,
           typename AccTile>
 CK_TILE_DEVICE void tdm_store_2d(DramWindow& dram_window, const AccTile& acc_tile, void* p_smem)
@@ -651,6 +652,18 @@ CK_TILE_DEVICE void tdm_store_2d(DramWindow& dram_window, const AccTile& acc_til
 
     store_tile(in, cast_tile_pk<ODataType>(acc_tile));
     block_sync_lds();
+    if constexpr(kFlushLds)
+    {
+        // Each wave flushes a dword in its own disjoint row slice so queued DS stores from all
+        // waves reach the LDS banks before that wave issues its TDM store, without colliding with
+        // another wave's TDM read or serializing all waves on one bank.
+        constexpr index_t kWaves       = kBlockSize / get_warp_size();
+        constexpr index_t kRowsPerWave = kMPerBlock / kWaves;
+        static_assert(kBlockSize % get_warp_size() == 0 && kMPerBlock % kWaves == 0,
+                      "every wave flushes a slice of as many rows");
+        const index_t i_wave = amd_wave_read_first_lane(static_cast<index_t>(get_warp_id()));
+        lds_flush(static_cast<const ODataType*>(p_smem) + i_wave * kRowsPerWave * kPitch);
+    }
 
     store_tile_tdm(tdm_config, dram, out);
     // The store reads p_smem asynchronously; retire it before the workgroup's LDS is released.

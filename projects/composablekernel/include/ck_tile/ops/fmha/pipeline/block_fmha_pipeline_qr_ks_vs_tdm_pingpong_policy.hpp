@@ -67,6 +67,27 @@ struct QrTdmPingPongTileSchedule
     // tile keeps the two ranks of the pipeline's kGemmPriority.
     static constexpr bool kPhasePriority = kFp8P && kM0 >= 128 && kHeaddim <= 128;
 
+    // 128-row 16-bit tiles from d64 up fit Q, Bank-0 O, and P in Bank 0 at opposite mod-8
+    // parities without spills, except d64 with logits soft cap under the 256-VGPR (4 waves/SIMD)
+    // budget. d32's 128-key P leaves no Bank-0 headroom, and fp8 keeps Q, S, and P in Bank 1.
+    static constexpr bool kPinWmmaParity =
+        kM0 >= 128 && kHeaddim >= 64 && !kFp8P && !(kHeaddim <= 64 && Problem::kHasLogitsSoftCap);
+
+    // Tiles with >= 32 KiB of O replace 16..32 buffer stores and LDS read-backs per wave with one
+    // TDM store per wave; smaller O tiles keep buffer stores to avoid the TDM LDS-drain wait.
+    static constexpr bool kTdmOStore =
+        kM0 >= 64 && kHeaddim <= 256 &&
+        kM0 * Shape::kN1 * static_cast<index_t>(sizeof(typename Problem::ODataType)) >= 32768;
+
+    // The same tiles normalize O in fp32x2 pairs, ahead of the LSE.
+    static constexpr bool kPackedNormalizeO = kTdmOStore;
+
+    // Large 16-bit double-V tiles (>= 24 KiB per V tile, reading V before softmax) retire K(0)
+    // alone on trip 0 so V(0) finishes under QK(0); smaller V and fp8 tiles skip the in-loop test.
+    static constexpr bool kSplitV0Wait =
+        kM0 >= 128 && !kFp8P &&
+        kN0 * Shape::kN1 * static_cast<index_t>(sizeof(typename Problem::VDataType)) >= 24576;
+
     // Resident blocks a CU (waves a SIMD) of the tile, as many as the registers of the
     // tile's live state allow; a problem that names an occupancy names this one (the
     // pipeline asserts it). plain_softmax, row_max_by_sum: the pipeline's kPlainSoftmaxTile

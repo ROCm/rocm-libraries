@@ -5318,9 +5318,13 @@ struct FmhaFwdKernel
                                                           FmhaPipeline::kN1>() <= GetSmemSize(),
                               "the padded O tile must fit the pipeline's LDS arena");
                 auto store_o_through_arena = [&](const auto& o_acc, void* smem_arena) {
-                    auto o_dram_window = make_o_dram_window();
-                    tdm_store_2d<ODataType, kBlockSize, FmhaPipeline::kM0, FmhaPipeline::kN1>(
-                        o_dram_window, o_acc, smem_arena);
+                    auto o_dram_window             = make_o_dram_window();
+                    constexpr bool kFlushTdmOStore = kPipelineName == "qr_tdm_pingpong";
+                    tdm_store_2d<ODataType,
+                                 kBlockSize,
+                                 FmhaPipeline::kM0,
+                                 FmhaPipeline::kN1,
+                                 kFlushTdmOStore>(o_dram_window, o_acc, smem_arena);
                 };
 
                 // Declared here so the epilogue can reuse the pipeline's LDS. The
@@ -5565,8 +5569,8 @@ struct FmhaFwdKernel
                 }
                 // qr_tdm_pingpong and its epilogue write LDS with DS stores: none may stay
                 // queued when the next workgroup takes this LDS (see lds_flush). (The persistent
-                // kernel's last DS stores are flushed ahead of the O copy.)
-                if constexpr(kPipelineName == "qr_tdm_pingpong")
+                // kernel's and kTdmOStore's last DS stores are flushed ahead of the O copy.)
+                if constexpr(kPipelineName == "qr_tdm_pingpong" && !kTdmOStore)
                     lds_flush(smem_ptr);
             };
 

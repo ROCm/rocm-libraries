@@ -4,8 +4,10 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/epilogue/tdm_epilogue.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_o_tile_async_store.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_tdm_pingpong_parity.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_common.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_policy.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_quant_scale.hpp"
@@ -295,9 +297,15 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static_assert(!Problem::kUseDoubleKVLdsBuffer && !Problem::kProgressiveDsLoadK,
                   "qr_tdm_pingpong has its own K/V buffering");
 
-    using TileSchedule             = QrTdmPingPongTileSchedule<Problem>;
-    using Layout                   = typename Policy::template LdsArenaLayout<Problem>;
-    static constexpr bool kDoubleV = Layout::kDoubleV;
+    using TileSchedule                      = QrTdmPingPongTileSchedule<Problem>;
+    using Layout                            = typename Policy::template LdsArenaLayout<Problem>;
+    static constexpr bool kDoubleV          = Layout::kDoubleV;
+    static constexpr bool kPinWmmaParity    = TileSchedule::kPinWmmaParity;
+    static constexpr bool kPackedNormalizeO = TileSchedule::kPackedNormalizeO;
+    static constexpr bool kTdmOStore =
+        TileSchedule::kTdmOStore && !Policy::kPersistent && !Problem::kMergeNumHeadGroupsSeqLenQ &&
+        sizeof(ODataType) == 2 &&
+        tdm_store_2d_smem_bytes<ODataType, kM0, kN1>() <= Layout::kArenaBytes;
     // one K buffer (Layout::kSingleK): K_{i+1} is issued past trip i's QK gemm
     static constexpr bool kSingleK = Layout::kSingleK;
     static_assert(!kSingleK || !kDoubleV, "one K buffer takes the single-V trip schedule");
@@ -1358,10 +1366,35 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                     // the hardware reciprocal (1 ulp; O is rounded to 16 bits)
                     return v_descale * __builtin_amdgcn_rcpf(l[i_idx]);
             }();
-            sweep_tile_span(o_spans[I1], [&](auto idx1) {
-                constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                o_acc(i_j_idx) *= tmp;
-            });
+            if constexpr(kPackedNormalizeO && std::is_same_v<OaccDataType, float>)
+            {
+                // Multiply in fp32x2 pairs so NormalizeO emits packed v_pk_mul_f32.
+                const fp32x2_t tmp2{tmp, tmp};
+                constexpr index_t kCols = detail::qr_tdm_tile_span_size(o_spans[I1]);
+                static_assert(kCols % 2 == 0);
+                constexpr index_t kRowPos = detail::qr_tdm_tile_span_position(o_spans[I0], idx0);
+                sweep_tile_span(o_spans[I1], [&](auto idx1) {
+                    constexpr auto kYs =
+                        OaccTile::get_tile_distribution().get_y_indices_from_distributed_indices(
+                            make_tuple(idx0, idx1));
+                    static_assert(typename OaccTile::ThreadTensorDesc{}.calculate_offset(kYs) ==
+                                      kRowPos * kCols +
+                                          detail::qr_tdm_tile_span_position(o_spans[I1], idx1),
+                                  "a row's columns must follow each other in the thread buffer");
+                });
+                static_for<0, kCols / 2, 1>{}([&](auto ip) {
+                    constexpr index_t kPair = kRowPos * (kCols / 2) + decltype(ip)::value;
+                    auto p = o_acc.get_thread_buffer().template get_as<fp32x2_t>(number<kPair>{});
+                    o_acc.get_thread_buffer().template set_as<fp32x2_t>(number<kPair>{}, p * tmp2);
+                });
+            }
+            else
+            {
+                sweep_tile_span(o_spans[I1], [&](auto idx1) {
+                    constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                    o_acc(i_j_idx) *= tmp;
+                });
+            }
         });
     }
 
@@ -1981,6 +2014,26 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             SaccBlockTileType{}, sequence<1>{}, f_max, SaccDataType{0}));
         [[maybe_unused]] auto row_scale = SaccRowTileType{};
         auto q_tile                     = LoadQTile(q_lds_read_window, scale_s, row_scale);
+        if constexpr(kPinWmmaParity)
+        {
+            // Place Q (QK B-operand) at 4 mod 8 (bit 2 == 1) and Bank-0 O accumulators at 0 mod 8
+            // (bit 2 == 0), reserving the upper Bank-0 window [244 - 8*kPTuples .. 243] (4 mod 8)
+            // for P so both QK and PV WMMAs avoid %8 VGPR bank parity collisions.
+            constexpr index_t kQTuples =
+                static_cast<index_t>(sizeof(q_tile.get_thread_buffer())) / 32;
+            constexpr index_t kOTuples =
+                static_cast<index_t>(sizeof(o_acc.get_thread_buffer())) / 32;
+            constexpr index_t kPTuples =
+                (kM0 * kN0 * static_cast<index_t>(sizeof(PDataType))) /
+                (BlockFmhaShape::Gemm0BlockWarps::at(I0) * kNWarp * 32 * 32);
+            constexpr index_t kOBase  = 8 + kQTuples * 8;
+            constexpr index_t kPLimit = 240 - kPTuples * 8;
+            constexpr index_t kOLoCap = (kOBase < kPLimit) ? ((kPLimit - kOBase) / 8) : 0;
+            constexpr index_t kOLo    = (kOTuples < kOLoCap) ? kOTuples : kOLoCap;
+            detail::pin_dist_tile_vgpr8<4, kQTuples>(q_tile);
+            if constexpr(kOLo > 0)
+                detail::pin_dist_tile_vgpr8<kOBase, kOLo>(o_acc);
+        }
         quant_scales.template Begin<decltype(q_tile),
                                     decltype(load_tile(k_lds_read_window)),
                                     decltype(load_tile_transpose(v_lds_read_window))>(
@@ -2118,13 +2171,40 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             KDataType* const k_write_ptr = k_buf_is_even ? k_smem_buf1 : k_smem_buf0;
             const bool has_next_tile     = i_total_loops + 1 < num_total_loop;
 
+            // V(0) is waited for where trip 0 first reads it, not at the loop head
+            constexpr bool kSplitV0Wait = TileSchedule::kSplitV0Wait && kDoubleV &&
+                                          !Layout::kQOnBothV && !Carry::kEnabled && !kHasDropout;
+            const auto wait_v0 = [&]() {
+                if constexpr(kSplitV0Wait)
+                    if(__builtin_expect(i_total_loops == 0, 0))
+                    {
+                        // in flight: V(0), then V(1) and K(1) if there is a next tile
+                        s_wait_tensorcnt<2>();
+                        if(!has_next_tile)
+                            s_wait_tensorcnt<0>();
+                        block_sync_lds<waitcnt_arg::kMaxLgkmCnt>();
+                    }
+            };
+
             // One barrier for two hazards: the V transfer below overwrites what the last
             // trip's gemm_1 (or, on the first trip, the Q load) read, and gemm_0 needs this
             // trip's K. The only TDM in flight here is K_i (and, with double V, V_i), so the
             // count is <0>; dscnt 0 also retires the Q reads.
             // (and this trip's staged scales, which the barrier makes visible)
             QuantScales::WaitTrip(i_total_loops + 1 >= num_total_loop);
-            s_wait_tensorcnt_barrier<0, 0>();
+            if constexpr(kSplitV0Wait)
+            {
+                // On trip 0, retire K(0) alone (<1>) so V(0) continues under QK(0) + Soft(0),
+                // sharing one unconditional workgroup barrier so K address setup still hides in it.
+                s_wait_tensorcnt<1>();
+                if(__builtin_expect(i_total_loops != 0, 1))
+                    s_wait_tensorcnt<0>();
+                block_sync_lds<0>();
+            }
+            else
+            {
+                s_wait_tensorcnt_barrier<0, 0>();
+            }
             // every wave holds its Q: the region takes the next tile's
             if constexpr(Carry::kEnabled)
             {
@@ -2216,6 +2296,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             auto v_tile = decltype(load_tile_transpose(v_lds_read_window)){};
             if constexpr(kReadVBeforeSoftmaxOn<kEdgeTrip>)
             {
+                wait_v0();
                 v_tile = load_tile_transpose(v_lds_read_window);
                 __builtin_amdgcn_sched_barrier(0);
             }
@@ -2279,18 +2360,17 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 if(num_sink_loop > 0 && i_total_loops == num_sink_loop)
                     move_tile_window(randval_dram_window, {0, seqlen_k_start - sink_seq_end});
             }
-            const auto p_tile =
-                RunSoftmaxStage(s_new,
-                                m,
-                                m_base,
-                                l,
-                                l_lse,
-                                o_acc,
-                                scale_s,
-                                dropout,
-                                randval_dram_window,
-                                static_cast<char*>(smem_arena) + Layout::kRandValOffset,
-                                kv_tile_start);
+            auto p_tile = RunSoftmaxStage(s_new,
+                                          m,
+                                          m_base,
+                                          l,
+                                          l_lse,
+                                          o_acc,
+                                          scale_s,
+                                          dropout,
+                                          randval_dram_window,
+                                          static_cast<char*>(smem_arena) + Layout::kRandValOffset,
+                                          kv_tile_start);
 
             // In flight: V, then the next K. <1> retires V and leaves K running
             // under the PV gemm; on the last trip only V is in flight. With double
@@ -2302,10 +2382,21 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 else
                     s_wait_tensorcnt_barrier<0>();
             }
+            else if constexpr(!kReadVBeforeSoftmaxOn<kEdgeTrip>)
+                wait_v0();
 
             if constexpr(!kReadVBeforeSoftmaxOn<kEdgeTrip>)
                 v_tile = load_tile_transpose(v_lds_read_window);
             SetGemmPriority<true, kEdgeTrip, TripPhase::PvGemm>();
+
+            if constexpr(kPinWmmaParity)
+            {
+                constexpr index_t kPTuples =
+                    static_cast<index_t>(sizeof(p_tile.get_thread_buffer())) / 32;
+                constexpr index_t kPBase = 244 - kPTuples * 8;
+                if constexpr(kPBase >= 124 && kPBase + kPTuples * 8 <= 244)
+                    detail::pin_dist_tile_vgpr8<kPBase, kPTuples>(p_tile);
+            }
 
             RunPvStage(quant_scales,
                        p_tile,
@@ -2373,9 +2464,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             ReduceRowSync(l_lse, [](auto e0, auto e1) { return e0 + e1; });
         if constexpr(kKeySplit)
             MergeKeySplit(m_base, l, o_acc, smem_arena, scale_s, quant_scales.TakeOUnit());
-        if(__builtin_isinf_sign(sink_v) >= 0)
+        // (the large O tiles, kPackedNormalizeO, normalize ahead of the LSE)
+        const bool has_sink = __builtin_isinf_sign(sink_v) >= 0;
+        if(kPackedNormalizeO ? __builtin_expect(has_sink, 0) : has_sink)
             MergeSink(
                 m_base, l, l_lse, o_acc, sink_v, scale_s, quant_scales.GetArgs(), q_origin.at(I0));
+        if constexpr(kPackedNormalizeO)
+            NormalizeO(o_acc, l, quant_scales.GetOScale());
         if constexpr(kStoreLSE)
         {
             // the fp32 sum, normalised to m_base, validated as in the loop (a fully
@@ -2395,8 +2490,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             else
                 StoreLse(lse_acc_dram_window_tmp, m_lse, l, scale_s);
         }
-
-        NormalizeO(o_acc, l, quant_scales.GetOScale());
+        if constexpr(!kPackedNormalizeO)
+            NormalizeO(o_acc, l, quant_scales.GetOScale());
         return o_acc;
     }
 
