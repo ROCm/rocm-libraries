@@ -101,7 +101,7 @@ New changes should include test coverage. Our testing infrastructure is located 
 The following guidelines apply:
 
 * New functionality will only be merged with new unit tests.
-* New unit tests should integrate within the existing [googletest framework](https://github.com/google/googletest/blob/master/googletest/docs/Primer.md).
+* New unit tests should integrate within the existing [googletest framework](https://google.github.io/googletest/primer.html).
 * Tests must have good code coverage.
 
 

@@ -93,7 +93,7 @@ Additional things to consider when creating a pull request:
 * ensure code builds successfully
 * check to make sure that your change does not break existing test cases
 * ensure that new code has test coverage
-  * new unit tests should integrate within the existing [googletest framework](https://github.com/google/googletest/blob/master/googletest/docs/Primer.md)
+  * new unit tests should integrate within the existing [googletest framework](https://google.github.io/googletest/primer.html)
   * tests must have good code coverage
   * code must also have benchmark tests, and performance must be acceptable to maintainers
 
