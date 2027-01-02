@@ -464,6 +464,11 @@ For more information, see :doc:`Logging and debugging <../how-to/debug-log>`.
       - | 0: Disable
         | 1: Enable
 
+    * - | ``MIOPEN_DEBUG_CONV_HIP_WINOGRAD_BF16``
+        | Controls ConvHipWinogradBf16 BF16 Fwd/Bwd F(2,3) Winograd (NCHW, gfx120X only).
+      - | 0: Disable
+        | 1: Enable
+
     * - | ``MIOPEN_DEBUG_AMD_WINOGRAD_RXS_F2X3_PERF_VALS``
         | Controls performance values for Winograd RxS F(2,3) solution.
       - | 0: Disable
