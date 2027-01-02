@@ -2,11 +2,11 @@
 # name: test_fused_a2a_gfx950_golden
   list([
     dict({
-      'basename': 'Cijk_Alik_Bljk_BBS_BH_GemmA2A_UserArgs_MT256x256WR-V4cC-SEz6wFwXmRbtsVvOAH-3pai9DeS4Hgb3BcI=',
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_GemmA2A_UserArgs_MT256x256CvITtuYj7wnBTsjp2BBM03oYQmBpP-S46ok9455xa9s=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_BBS_BH_GemmA2A_UserArgs_MT256x256xKfewYI260KK6q6l4mD1IAc7vbFDN651I1LQJhHNl8w=',
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_GemmA2A_UserArgs_MT256x256WR-V4cC-SEz6wFwXmRbtsVvOAH-3pai9DeS4Hgb3BcI=',
       'err': 0,
     }),
   ])

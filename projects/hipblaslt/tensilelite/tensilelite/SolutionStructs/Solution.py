@@ -4697,7 +4697,8 @@ class Solution(collections.abc.Mapping):
 
     # Save whether VW was auto-derived (-1) for TDM VW fallback in depthUIteration
     state.setdefault("_inputVWA_was_auto", state["VectorWidthA"] == -1)
-    state.setdefault("_inputVWB_was_auto", state["VectorWidthB"] == -1)
+    autoVwb = state["VectorWidthB"] == -1
+    state.setdefault("_inputVWB_was_auto", autoVwb)
 
     if state["VectorWidthA"] == -1:
       if state["EnableMatrixInstruction"]:
@@ -4717,7 +4718,7 @@ class Solution(collections.abc.Mapping):
       else:
         state["VectorWidthA"] = 1
 
-    if state["VectorWidthB"] == -1:
+    if autoVwb:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeB"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
@@ -5043,6 +5044,12 @@ class Solution(collections.abc.Mapping):
         state["VectorWidthB"] = _capSplitVectorWidth(state, "B", state["VectorWidthB"])
       else:
         state["VectorWidthB"] = 1
+
+    # SourceSwap is final after the sparse override. Limit automatic B widths
+    # before the DepthU search. An explicit width keeps the requested layout.
+    if autoVwb and state["TDMStoreInst"] and not state["SourceSwap"]:
+      state["VectorWidthB"] = min(state["VectorWidthB"], 4)
+
     # VW adjustment for F32XEmu + TLU + SubIter
     # -> this logic does not work. Reject the kernel so far.
     if state["UseF32XEmulation"]:
@@ -5231,6 +5238,8 @@ class Solution(collections.abc.Mapping):
     if state["TDMStoreInst"] and not isaInfoMap[isa].asmCaps["HasTDM"]:
       reject(state, printRejectionReason, "TDMStoreInst requires asmCaps HasTDM")
       return
+    # Discard a pad from older logic before checking the unpadded descriptor bounds.
+    state.pop("_TDMStoreLdsPad", None)
     tdmStoreReject = tdmStoreRejectReason(state)
     if tdmStoreReject:
       reject(state, printRejectionReason, tdmStoreReject)
@@ -7957,23 +7966,19 @@ class Solution(collections.abc.Mapping):
       if state["SourceSwap"]:
         state["StoreVectorWidth"] = state["VectorWidthA"]
       else:
-        if state["EnableMatrixInstruction"]:
-          # Adjusting StoreVectorWidth for larger CGEMM register count
-          if state["ProblemType"]["DestDataType"].isSingleComplex():
-            state["StoreVectorWidth"] = 4 // state["ProblemType"]["DestDataType"].numRegisters()
-          else:
-            state["StoreVectorWidth"] = state["MIOutputVectorWidth"]
-            if state["VectorWidthA"] * state["MIOutputVectorWidth"] <= 4 / state["ProblemType"]["DestDataType"].numRegisters():
-              state["StoreVectorWidth"] = state["VectorWidthA"] * state["MIOutputVectorWidth"]
-          # The classic LocalSplitU store hands each group a strided slice of
-          # the output, so a thread's elements are not contiguous and the store
-          # can only go one element at a time. The subtile path reduces to one
-          # whole tile before storing (Subtile/SubtileLsu.emitLsuTileReduction)
-          # and then takes the unsplit store, so it keeps the unsplit width.
-          if state["LocalSplitU"] > 1 and not state["UseSubtileImpl"]:
-            state["StoreVectorWidth"] = state["VectorWidthA"]
+        # Cap the contiguous span in bytes of D. A wider span can still use
+        # a full 16-byte store, for example 16 fp8 elements at VectorWidthA 4.
+        destType = state["ProblemType"]["DestDataType"]
+        maxStoreWidth = int(16 // destType.numBytes())
+        # Classic LocalSplitU stores a strided slice. The subtile path reduces
+        # to one whole tile first and keeps the unsplit store width.
+        if not state["EnableMatrixInstruction"] or (state["LocalSplitU"] > 1 and not state["UseSubtileImpl"]):
+          storeWidth = state["VectorWidthA"]
+        elif destType.isSingleComplex():
+          storeWidth = maxStoreWidth
         else:
-          state["StoreVectorWidth"] = state["VectorWidthA"]
+          storeWidth = state["VectorWidthA"] * state["MIOutputVectorWidth"]
+        state["StoreVectorWidth"] = min(storeWidth, maxStoreWidth)
 
     if state["GlobalSplitUAlgorithm"] == 'AtomicDest':
       # buffer_atomic_pk_add_bf16 has no single-element form, so a thread must
@@ -9812,10 +9817,8 @@ class Solution(collections.abc.Mapping):
       half_wave_size = state["WavefrontSize"] // 2
       amaxBPE = int(state["ProblemType"]["DataTypeAmaxD"].numBytes())
       ldsAmaxDBytes = 4 * (num_workItems // half_wave_size) * amaxBPE
-    # _TDMStoreLdsPad, the pad of the staged D tile, is fixed at codegen and no parameter sets it: the first pad of
-    # tdmStoreLdsPads, stepping down that list while the padded tile alone takes the kernel past MaxLDS, so the pad never
-    # rejects a kernel that fits without one. Only TDMStoreInst kernels carry it; readers default it to 0.
-    state.pop("_TDMStoreLdsPad", None)
+    # Recompute the staged D pitch from the final layout, including on a logic reload.
+    # Only TDMStoreInst kernels carry the pad. Fall back to zero if it would exceed MaxLDS.
     tdmStorePads = tdmStoreLdsPads(state)
     if state["TDMStoreInst"]:
       state["_TDMStoreLdsPad"] = tdmStorePads[0]

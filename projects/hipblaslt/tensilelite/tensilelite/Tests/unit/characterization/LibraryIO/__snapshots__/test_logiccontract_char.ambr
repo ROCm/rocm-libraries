@@ -1711,12 +1711,11 @@
         'SolutionIndex': 0,
       }),
       dict({
-        'ISA': tuple(
+        'ISA': list([
           9,
           4,
           2,
-          'truncated',
-        ),
+        ]),
         'SolutionIndex': 1,
       }),
     ]),

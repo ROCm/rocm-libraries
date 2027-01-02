@@ -10,7 +10,8 @@ import config_harness
 
 pytestmark = pytest.mark.unit
 _DIR = Path(__file__).resolve().parents[1] / "common/gemm/gfx12"
-_GROUPS = [(config, index) for config in ("tdm_store_gfx1250.yaml", "tdm_store_beta_gfx1250.yaml")
+_FP8 = "tdm_store_fp8_gfx1250.yaml"
+_GROUPS = [(config, index) for config in ("tdm_store_gfx1250.yaml", "tdm_store_beta_gfx1250.yaml", _FP8)
            for index, _ in config_harness.benchmark_problem_fingerprints(_DIR / config)]
 # The groups that list one MatrixInstruction per vector width: bf16 D and int8 D.
 _WIDTH_GROUPS = {("tdm_store_gfx1250.yaml", 0), ("tdm_store_gfx1250.yaml", 2), ("tdm_store_beta_gfx1250.yaml", 0),
@@ -24,7 +25,7 @@ def test_every_tdm_store_configuration_generates(config, index):
   on an SGPR overflow for instance, with a warning only, so the yaml tests pass without them. Here every configuration
   of the group gives a TDMStoreInst solution that no other configuration gives, and every kernel generates without the
   error code of such a drop and stores D with tensor_store_from_lds. The store vector widths of a group that lists one
-  MatrixInstruction per vector width are 1, 2, 4 and 8."""
+  MatrixInstruction per vector width are 1, 2, 4 and 8 for bf16 and int8. Both unswapped fp8 tiles use width 16."""
   from tensilelite.BenchmarkBuild import runBuildStages
   from tensilelite.BenchmarkProblems import _candidateSolutionStages
   from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
@@ -58,6 +59,10 @@ def test_every_tdm_store_configuration_generates(config, index):
     assert len(set(solutions)) == len(solutions), (config, index, [str(solution) for solution in solutions])
     if (config, index) in _WIDTH_GROUPS:
       assert sorted({solution["StoreVectorWidth"] for solution in solutions}) == [1, 2, 4, 8], (config, index)
+    if config == _FP8:
+      assert problem[0]["UseBeta"] and yamlConfig["GlobalParameters"]["DataInitTypeBeta"] == 1
+      assert sorted((s["VectorWidthA"], s["StoreVectorWidth"]) for s in solutions) == [(4, 16), (8, 16)]
+      assert all(not s["SourceSwap"] and s["ProblemType"]["DestDataType"].isFloat8() for s in solutions)
     kernels = generateKernelObjectsFromSolutions(solutions)
     results = config_harness._ch.emit_prepared_kernels(KernelWriterAssembly(assembler, DebugConfig()), kernels,
                                                        splitGSU=False, canonical=False)

@@ -274,6 +274,26 @@ def test_create_library_logic_returns_dict_format(
     )
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_rewrite_logic_drops_stale_tdm_pad(tmp_path: Path, legacy: bool) -> None:
+    """Rewriting old logic removes fixed pads from the solutions and file defaults only."""
+    data = _unordered_logic_dict()
+    data["Solutions"][0]["_TDMStoreLdsPad"] = 8
+    data["DefaultSolution"]["TDMStoreLdsPad"] = 4
+    if legacy:
+        *fields, optional = LibraryIO.rawLibraryLogic(data)
+        data = fields + optional
+    before = copy.deepcopy(data)
+    path = tmp_path / "logic.yaml"
+    LibraryIO.writeLogicYAML(str(path), data)
+    assert data == before
+    written = LibraryIO.readYAML(str(path))
+    expected = copy.deepcopy(before)
+    (expected[5] if legacy else expected["Solutions"])[0].pop("_TDMStoreLdsPad")
+    (expected[12] if legacy else expected["DefaultSolution"]).pop("TDMStoreLdsPad")
+    assert written == expected
+
+
 def test_reorder_solution_dict_for_dict_merge_keeps_kern_args_version() -> None:
     """``reorderSolutionDictForDictMerge`` only reorders; it keeps ``KernArgsVersion``.
 
