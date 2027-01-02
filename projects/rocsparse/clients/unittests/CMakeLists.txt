@@ -163,6 +163,7 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   # rocsparse_unit_test_main or at the end of the level-2 group.
   unit_test_device_level1.cpp
   unit_test_primitives.cpp
+  primitives_find_sum_test.cpp
   unit_test_host_level1_generic.cpp
   unit_test_host_level1_legacy.cpp
   unit_test_host_auxiliary.cpp
