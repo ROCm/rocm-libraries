@@ -42,8 +42,12 @@
 extern "C" {
 #endif
 
+// lacpy
+
 void slacpy_(char* uplo, int* m, int* n, float* A, int* lda, float* B, int* ldb);
+
 void dlacpy_(char* uplo, int* m, int* n, double* A, int* lda, double* B, int* ldb);
+
 void clacpy_(char* uplo,
              int* m,
              int* n,
@@ -51,6 +55,7 @@ void clacpy_(char* uplo,
              int* lda,
              rocblas_float_complex* B,
              int* ldb);
+
 void zlacpy_(char* uplo,
              int* m,
              int* n,
@@ -59,8 +64,12 @@ void zlacpy_(char* uplo,
              rocblas_double_complex* B,
              int* ldb);
 
+// laset
+
 void slaset_(char* uplo, int* m, int* n, float* alpha, float* beta, float* A, int* lda);
+
 void dlaset_(char* uplo, int* m, int* n, double* alpha, double* beta, double* A, int* lda);
+
 void claset_(char* uplo,
              int* m,
              int* n,
@@ -68,6 +77,7 @@ void claset_(char* uplo,
              rocblas_float_complex* beta,
              rocblas_float_complex* A,
              int* lda);
+
 void zlaset_(char* uplo,
              int* m,
              int* n,
@@ -76,25 +86,92 @@ void zlaset_(char* uplo,
              rocblas_double_complex* A,
              int* lda);
 
+// lange
+
 float slange_(const char* norm, const int* m, const int* n, const float* A, const int* lda, float* rwork);
+
 double dlange_(const char* norm,
                const int* m,
                const int* n,
                const double* A,
                const int* lda,
                double* rwork);
+
 float clange_(const char* norm,
               const int* m,
               const int* n,
               const rocblas_float_complex* A,
               const int* lda,
               float* rwork);
+
 double zlange_(const char* norm,
                const int* m,
                const int* n,
                const rocblas_double_complex* A,
                const int* lda,
                double* rwork);
+
+// lansy
+
+float slansy_(const char* norm,
+              const char* uplo,
+              const int* n,
+              const float* A,
+              const int* lda,
+              float* rwork);
+
+double dlansy_(const char* norm,
+               const char* uplo,
+               const int* n,
+               const double* A,
+               const int* lda,
+               double* rwork);
+
+float clansy_(const char* norm,
+              const char* uplo,
+              const int* n,
+              const rocblas_float_complex* A,
+              const int* lda,
+              float* rwork);
+
+double zlansy_(const char* norm,
+               const char* uplo,
+               const int* n,
+               const rocblas_double_complex* A,
+               const int* lda,
+               double* rwork);
+
+// lanhe
+
+float slanhe_(const char* norm,
+              const char* uplo,
+              const int* n,
+              const float* A,
+              const int* lda,
+              float* rwork);
+
+double dlanhe_(const char* norm,
+               const char* uplo,
+               const int* n,
+               const double* A,
+               const int* lda,
+               double* rwork);
+
+float clanhe_(const char* norm,
+              const char* uplo,
+              const int* n,
+              const rocblas_float_complex* A,
+              const int* lda,
+              float* rwork);
+
+double zlanhe_(const char* norm,
+               const char* uplo,
+               const int* n,
+               const rocblas_double_complex* A,
+               const int* lda,
+               double* rwork);
+
+// lansb
 
 float slansb_(const char* norm,
               const char* uplo,
@@ -103,6 +180,7 @@ float slansb_(const char* norm,
               const float* Aband,
               const int* ldab,
               float* rwork);
+
 double dlansb_(const char* norm,
                const char* uplo,
                const int* n,
@@ -3068,6 +3146,43 @@ double cpu_lange<rocblas_double_complex>(char norm,
                                          double* rwork)
 {
     return zlange_(&norm, &m, &n, A, &lda, rwork);
+}
+
+// lansy
+
+template <>
+float cpu_lansy<float>(char norm, char uplo, rocblas_int n, const float* A, rocblas_int lda, float* rwork)
+{
+    return slansy_(&norm, &uplo, &n, A, &lda, rwork);
+}
+
+template <>
+double
+    cpu_lansy<double>(char norm, char uplo, rocblas_int n, const double* A, rocblas_int lda, double* rwork)
+{
+    return dlansy_(&norm, &uplo, &n, A, &lda, rwork);
+}
+
+template <>
+float cpu_lansy<rocblas_float_complex>(char norm,
+                                       char uplo,
+                                       rocblas_int n,
+                                       const rocblas_float_complex* A,
+                                       rocblas_int lda,
+                                       float* rwork)
+{
+    return clansy_(&norm, &uplo, &n, A, &lda, rwork);
+}
+
+template <>
+double cpu_lansy<rocblas_double_complex>(char norm,
+                                         char uplo,
+                                         rocblas_int n,
+                                         const rocblas_double_complex* A,
+                                         rocblas_int lda,
+                                         double* rwork)
+{
+    return zlansy_(&norm, &uplo, &n, A, &lda, rwork);
 }
 
 // lanhb

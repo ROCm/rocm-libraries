@@ -79,6 +79,12 @@ template <typename T, typename S = decltype(std::real(T{}))>
 S cpu_lange(char norm, rocblas_int m, rocblas_int n, const T* A, rocblas_int lda, S* rwork);
 
 template <typename T, typename S = decltype(std::real(T{}))>
+S cpu_lansy(char norm, char uplo, rocblas_int n, const T* A, rocblas_int lda, S* rwork);
+
+template <typename T, typename S = decltype(std::real(T{}))>
+S cpu_lanhe(char norm, char uplo, rocblas_int n, const T* A, rocblas_int lda, S* rwork);
+
+template <typename T, typename S = decltype(std::real(T{}))>
 S cpu_lanhb(char norm, char uplo, rocblas_int n, rocblas_int kd, const T* A, rocblas_int lda, S* rwork);
 
 template <typename T, typename S>
