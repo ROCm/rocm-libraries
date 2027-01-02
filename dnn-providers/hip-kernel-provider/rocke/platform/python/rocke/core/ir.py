@@ -2205,7 +2205,7 @@ _LOOP_EARLY_YIELD_ERROR = (
 # carries its body's yield into the next trip, and an scf.if_else applies its own
 # rule (_if_else_error) to its branches. Every other region, the kernel body
 # and an scf.if branch among them, passes a yield on to nothing.
-_YIELD_OWNING_OPS = ("scf.for", "scf.if_else")
+_YIELD_OWNING_OPS = ("scf.for", "scf.if_else", "scf.index_switch")
 
 
 def _nested_orphan_yield(op: Op) -> Op | None:
@@ -2502,6 +2502,8 @@ def _refuse_malformed_control_flow(ops: Sequence[Op]) -> None:
             refusal = _if_else_error(op)
             if refusal is not None:
                 raise refusal
+        elif op.name == "scf.index_switch":
+            _index_switch_check(op)
         for region in op.regions:
             _refuse_malformed_control_flow(region.ops)
 
@@ -2637,6 +2639,51 @@ def _if_else_yields(op: Op) -> tuple[Op | None, Op | None]:
     if not op.results:
         return None, None
     return op.regions[0].ops[-1], op.regions[1].ops[-1]
+
+
+def _index_switch_check(op: Op) -> tuple[int, bool]:
+    """Refuse a malformed ``scf.index_switch``; return its ``(num_cases, default)``.
+
+    A multi-way uniform branch: an i32 index selects region ``i`` for
+    ``i < num_cases``. A ``default`` region after the cases takes every other index;
+    without one, an index past the table runs the last case (the index is clamped, as
+    the direct compiler's computed jump clamps it). With results, every region ends in
+    an ``scf.yield`` of one value per result, of its type; without, no region yields.
+    """
+    cases = op.attrs.get("num_cases")
+    default = op.attrs.get("default", False)
+    if type(cases) is not int or cases < 1 or type(default) is not bool:
+        raise ValueError(
+            "scf.index_switch needs num_cases (an integer of at least 1) and default (a bool)"
+        )
+    if len(op.operands) != 1 or op.operands[0].type != I32:
+        raise ValueError("scf.index_switch takes one i32 index")
+    if len(op.regions) != cases + default:
+        raise ValueError(
+            f"scf.index_switch with {cases} case(s) and default {default} has "
+            f"{len(op.regions)} region(s)"
+        )
+    for index, region in enumerate(op.regions):
+        last = region.ops[-1] if region.ops else None
+        yields_here = last is not None and last.name == "scf.yield"
+        if not op.results:
+            if yields_here:
+                raise ValueError(
+                    "scf.index_switch without results: a region yields a value"
+                )
+            continue
+        if not yields_here or len(last.operands) != len(op.results):
+            raise ValueError(
+                f"scf.index_switch region {index} must end in an scf.yield of "
+                f"{len(op.results)} value(s)"
+            )
+        for result, value in zip(op.results, last.operands):
+            if value.type != result.type:
+                raise ValueError(
+                    f"scf.index_switch region {index} yields {value.type.name} for a "
+                    f"{result.type.name} result"
+                )
+    return cases, default
 
 
 # ----------------------------- Values / Ops ------------------------------
@@ -8710,6 +8757,46 @@ class IRBuilder:
         self._emit(op)
         return _IfElseBuilder(self, op, then_r, else_r)
 
+    def scf_index_switch(
+        self,
+        index: Value,
+        num_cases: int,
+        result_types: Sequence[Type] = (),
+        *,
+        default: bool = False,
+    ) -> "_IndexSwitchBuilder":
+        """Multi-way uniform branch (``scf.index_switch``).
+
+        An i32 index selects region ``i`` of ``num_cases`` cases; a ``default`` region
+        after them takes every other index (without one, an index past the table runs
+        the last case). Usage::
+
+            sw = b.scf_index_switch(idx, 4, result_types=[F32])
+            with sw as cases:
+                for case in cases:
+                    with case:
+                        b.scf_yield(value)
+            (value,) = sw.results
+
+        The verifier (:func:`_index_switch_check`) refuses a malformed op when the
+        ``with`` exits; the LLVM lowering emits one ``switch``.
+        """
+        results = [Value(self._fresh("switch"), t) for t in result_types]
+        regions = [Region(f"case{i}") for i in range(num_cases)]
+        if default:
+            regions.append(Region("default"))
+        op = Op(
+            name="scf.index_switch",
+            operands=[index],
+            results=results,
+            regions=regions,
+            attrs={"num_cases": int(num_cases), "default": bool(default)},
+        )
+        for r in results:
+            r.op = op
+        self._emit(op)
+        return _IndexSwitchBuilder(self, op, [_CaseCtx(self, r) for r in regions])
+
 
 PURE_OP_NAMES = {
     "arith.constant",
@@ -8944,4 +9031,40 @@ class _IfElseBuilder:
     @property
     def results(self) -> list[Value]:
         """The values the branch that ran yields, one per result type."""
+        return list(self.op.results)
+
+
+class _CaseCtx:
+    """Context manager that emits into one region of an ``scf.index_switch``."""
+
+    def __init__(self, parent: IRBuilder, region: Region) -> None:
+        self._parent = parent
+        self._region = region
+
+    def __enter__(self) -> "_CaseCtx":
+        self._parent.push_region(self._region)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._parent.pop_region()
+
+
+class _IndexSwitchBuilder:
+    """Context manager returned by ``IRBuilder.scf_index_switch``; ``with`` gives the case contexts in order."""
+
+    def __init__(self, parent: IRBuilder, op: Op, cases: list[_CaseCtx]) -> None:
+        self._parent = parent
+        self.op = op
+        self._cases = cases
+
+    def __enter__(self) -> list[_CaseCtx]:
+        return self._cases
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if exc_type is None:
+            _index_switch_check(self.op)
+
+    @property
+    def results(self) -> list[Value]:
+        """The values the case that ran yields, one per result type."""
         return list(self.op.results)

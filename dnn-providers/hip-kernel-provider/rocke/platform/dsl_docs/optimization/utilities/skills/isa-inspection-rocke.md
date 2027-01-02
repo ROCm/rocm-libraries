@@ -253,6 +253,31 @@ Optimization lesson: forcing more resident waves/workgroups is not free. Verify
 the ISA and metadata show no spills and no large recomputation before accepting
 an occupancy hint.
 
+### 7. Runtime Parameter Cost
+
+When a kernel takes runtime arguments (shapes, strides, scales, softcap, fastdiv
+magics) and the question is what carrying them costs, not only that they exist,
+run `probe_runtime_params.py analyze <kernel.hsaco>` on the built binary and
+`diff` it against the compile-time specialization. The STATIC tier is the
+instruction count per class. IMPACTED weights that count by execution: depth-0
+code runs once per wave and each loop body once per iteration (pass
+`--trips LOOP=N` for a trip-weighted total). EXPOSED is a heuristic count of
+instructions that no in-flight memory access or MFMA block covers, plus branches
+inside an MFMA span; it ranks candidates to confirm with counters and is not a
+cycle count. The residency section usually holds the cost: a kernarg loaded
+inside a loop, a VGPR copy of a uniform value, a VCC or EXEC gate on a uniform
+parameter, or an SGPR-lane or scratch spill inside a loop are the findings to
+act on.
+
+A runtime branch inside a scheduled hot loop is reported as scheduling
+boundaries. Even a wave-uniform branch costs mostly through the code around it,
+not its own instructions: splitting the loop body changes where the waitcnt
+insertion pass places `s_waitcnt`, which exposes memory latency that the
+unsplit loop hid. The EXPOSED count does not capture this, so when boundaries
+appear, diff the loop's `s_waitcnt` placement as well and confirm with counters
+or a thread trace. The fix is placement: test the flag once above the loop and
+emit one loop copy per value (loop unswitching), or keep the flag compile-time.
+
 ---
 
 ## Architecture-Agnostic Patterns
@@ -402,3 +427,4 @@ change is plausible; correctness and timing decide whether to keep it.
 - `/prefetch-data-load-rocke` - VMEM/LDS prefetch and pipeline overlap
 - `probe_isa_inspect.py` - CK DSL ISA extraction helper
 - `probe_intrinsic_counts.py` - LLVM intrinsic count helper
+- `probe_runtime_params.py` - kernarg residency, spills and the three cost tiers

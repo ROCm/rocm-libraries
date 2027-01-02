@@ -142,6 +142,8 @@ def validate_skip_legacy_qreg(spec: TiledAttention2DRuleFields) -> tuple[bool, s
 
 def validate_transposed_softmax_valu_opts(
     spec: TiledAttention2DRuleFields,
+    *,
+    runtime_score_features: bool = False,
 ) -> tuple[bool, str]:
     """Admit a spec whose transposed-softmax VALU opts are on a path that has them.
 
@@ -150,7 +152,9 @@ def validate_transposed_softmax_valu_opts(
     path -- the transposed QK with the scalar state and mask-once knobs --
     without a sliding window, softcap, ALiBi, QQ bias or grouped-KV2 softmax.
     Each spec's own earlier rule already ties the transposed QK to its 32x32
-    MFMA atom, so the atom is not checked again here.
+    MFMA atom, so the atom is not checked again here. ``runtime_score_features``
+    lifts the softcap, ALiBi and QQ-bias refusals for a spec that switches those
+    features per launch (``runtime_mask_limit_split``).
     """
     if not spec.use_transposed_mask_limit:
         return True, ""
@@ -171,12 +175,19 @@ def validate_transposed_softmax_valu_opts(
             "transposed softmax VALU opts do not support a sliding window - "
             f"sliding_window={spec.sliding_window}, expected 0"
         )
-    return _unsupported_feature_refusal(
-        "transposed softmax VALU opts do not support",
-        (
+    score_features = (
+        ()
+        if runtime_score_features
+        else (
             ("softcap", "has_softcap", spec.has_softcap),
             ("ALiBi", "use_alibi", spec.use_alibi),
             ("QQ bias", "use_qq_bias", spec.use_qq_bias),
+        )
+    )
+    return _unsupported_feature_refusal(
+        "transposed softmax VALU opts do not support",
+        (
+            *score_features,
             (
                 "grouped-KV2 softmax",
                 "use_grouped_kv2_softmax",

@@ -510,6 +510,10 @@ typedef enum rocke_opcode
      * existing index shifts. */
     ROCKE_OP_MATH_LDEXP,
 
+    /* scf.index_switch: a uniform multi-way branch on an i32 index (Python
+     * IRBuilder.scf_index_switch). Appended so no existing index shifts. */
+    ROCKE_OP_SCF_INDEX_SWITCH,
+
     ROCKE_OP__COUNT
 } rocke_opcode_t;
 
@@ -685,6 +689,17 @@ typedef struct rocke_if_else
     rocke_region_t* then_region;
     rocke_region_t* else_region;
 } rocke_if_else_t;
+
+/* Index-switch handle: the C analog of _IndexSwitchBuilder (scf.index_switch).
+ * cases[i] is the region of case i, and default_region is NULL without a
+ * default. The values the case that ran yields are op->results. */
+typedef struct rocke_index_switch
+{
+    rocke_op_t* op;
+    rocke_region_t** cases;
+    int num_cases;
+    rocke_region_t* default_region;
+} rocke_index_switch_t;
 
 /* (name, init) pair for scf_for_iter. */
 typedef struct rocke_iter_arg
@@ -2029,6 +2044,17 @@ rocke_if_else_t rocke_b_scf_if_else_results(rocke_ir_builder_t* b,
                                             rocke_value_t* cond,
                                             const rocke_type_t* const* result_types,
                                             int num_results);
+/* scf.index_switch: one case region per index 0..num_cases-1 and an optional
+ * default region after them. Index i past the table runs the last case when
+ * there is no default; the index is clamped, as the computed jump clamps it.
+ * Enter a case with rocke_b_region_enter. The verifier and the lowerings refuse a
+ * malformed switch (rocke_i_index_switch_check). */
+rocke_index_switch_t rocke_b_scf_index_switch(rocke_ir_builder_t* b,
+                                              rocke_value_t* index,
+                                              int num_cases,
+                                              const rocke_type_t* const* result_types,
+                                              int num_results,
+                                              bool has_default);
 void rocke_b_ret(rocke_ir_builder_t* b);
 
 /* ---- tile.exec_* (wavelet exec-mask split, MFMA path) ----

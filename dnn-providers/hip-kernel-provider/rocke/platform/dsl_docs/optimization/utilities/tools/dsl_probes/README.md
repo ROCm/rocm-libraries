@@ -21,6 +21,7 @@ before chasing performance**. These probes are step (3).
 |---|---|
 | "Will the kernel fit at the occupancy I expect?" | `probe_occupancy.py` |
 | "What are the VGPR/spill/LDS, ISA mix and occupancy of one kernel or a pre-built `.co`/`.hsaco`?" | `probe_regs.py` |
+| "Which runtime parameters (kernargs) cost instructions, SGPR/VGPR copies, gates or spills in this binary, and what does a runtime variant add over a compile-time one?" | `probe_runtime_params.py` |
 | "Are the right MFMA / WMMA / async-DMA / ds.read.tr16 intrinsics emitted?" | `probe_intrinsic_counts.py` |
 | "What is the ISA opcode mix between two variants?" | `probe_isa_inspect.py` |
 | "Does the HIP-debug backend agree with LLVM-direct on this kernel?" | `probe_lowering_compare.py` |
@@ -78,6 +79,43 @@ feed `probe_regs([(label, kdef, bs)], arch=...)` a `KernelDef` you built.
 Useful for: the "inspect the artifact before chasing performance" step on
 one variant -- e.g. confirming an LDS bump dropped occupancy from 2 to 1
 block/CU, or that the `ds_read/mfma` ratio moved after a swizzle change.
+
+### `probe_runtime_params.py`
+**Input**: one HSACO or code object (`analyze HSACO [--kernel NAME]`), or two
+(`diff A.hsaco B.hsaco`). `--trips LOOP=N` gives trip counts per loop (the label
+the tool prints, such as `L0x1e28`, or its hex header address). `--json` prints
+JSON instead of text.
+**Output**: per kernel, three cost tiers and the residency of each kernel
+argument.
+
+- STATIC: instruction count per class.
+- IMPACTED: the same classes weighted by execution. Depth-0 code runs once per
+  wave and a loop body once per iteration. Without trip counts the result is
+  symbolic (per wave, and per iteration of each loop); with them it is a
+  trip-weighted total.
+- EXPOSED (heuristic, not a schedule model): instructions no in-flight memory
+  access or MFMA block covers, control points (branches, waits, barriers), and
+  scheduling boundaries (branches inside an MFMA span). Use it to choose what to
+  measure with counters. It is not a cycle count.
+
+Per argument it also reports load sites with loop depth, uses (SGPR operands,
+VGPR copies, `scc` / `vcc` / `exec` gates), the spills (SGPR lanes, VGPR scratch,
+VGPR and AGPR moves) with loop depth, and the register budget (unified
+VGPR+AGPR file, SGPR limit, occupancy step headroom).
+
+How it works: reads the kernel descriptor and AMDHSA metadata from the ELF,
+disassembles with `llvm-objdump`, builds the CFG and natural loops, and runs a
+forward taint from the kernarg segment pointer (the SGPR pair the user-SGPR
+layout names) through SALU and VALU data flow. The taint does not follow memory.
+Occupancy reuses `probe_occupancy.estimate_occupancy` on the unified count, so it
+is coarse. Tools are found through `LLVM_READELF` / `LLVM_OBJDUMP`, PATH,
+`ROCM_PATH`, then `/opt/rocm/llvm/bin`.
+
+Useful for: "does this runtime parameter cost anything?" Cost signals: a kernarg
+loaded inside a loop, an SGPR-lane or scratch spill at loop depth 1 or more, a
+VGPR copy of a uniform value, a VCC or EXEC gate on a uniform parameter, and
+exposed candidates inside loops. Diff a runtime-parameter variant against its
+compile-time specialization.
 
 ### `probe_isa_inspect.py`
 **Input**: list of `(label, KernelDef)`.
@@ -189,6 +227,7 @@ dsl_probes/
 ├── README.md                         # this file
 ├── probe_occupancy.py                # llvm-readelf notes → occupancy
 ├── probe_regs.py                     # analyze_hsaco → regs + ISA mix + occupancy (1 kernel/.co)
+├── probe_runtime_params.py           # llvm-objdump + notes → kernarg residency, spills, 3 tiers
 ├── probe_isa_inspect.py              # llvm-objdump → opcode histogram
 ├── probe_intrinsic_counts.py         # lower_kernel_to_llvm → intrinsic histogram
 ├── probe_lowering_compare.py         # LLVM-direct vs HIP-debug HSACO compare
