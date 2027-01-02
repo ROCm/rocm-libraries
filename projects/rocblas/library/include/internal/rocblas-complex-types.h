@@ -95,7 +95,9 @@ typedef struct
 // If this a full internal build, we need full support of complex arithmetic
 // and classes. We need __host__ and __device__ so we use <hip/hip_runtime.h>.
 
+#include <cmath>
 #include <complex>
+#include <limits>
 #include <math.h>
 #include <ostream>
 #include <type_traits>
@@ -493,10 +495,16 @@ namespace std
         return (z.x * z.x) + (z.y * z.y);
     }
 
+    // As in C99 hypot, an infinite part gives infinity even if the other part is NaN, and
+    // otherwise a NaN part gives NaN.
     template <typename T>
     __device__ __host__ inline T abs(const rocblas_complex_num<T>& z)
     {
         T tr = rocblas_complex_num<T>::abs(z.x), ti = rocblas_complex_num<T>::abs(z.y);
+        if(std::isinf(tr) || std::isinf(ti))
+            return std::numeric_limits<T>::infinity();
+        if(std::isnan(tr) || std::isnan(ti))
+            return std::numeric_limits<T>::quiet_NaN();
         // clang-format off
         return tr > ti ? (ti /= tr, tr * rocblas_complex_num<T>::sqrt(ti * ti + 1))
                        : ti ? (tr /= ti, ti * rocblas_complex_num<T>::sqrt(tr * tr + 1)) : 0;

@@ -29,6 +29,7 @@
 
 #include "client_utility.hpp"
 
+#include <cfenv>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -188,6 +189,33 @@ namespace
                 exact_zeros++;
         }
         EXPECT_LT(exact_zeros, 2);
+
+        // std::abs follows the C99 hypot rules: an infinite part gives infinity even if the
+        // other part is NaN, and otherwise a NaN part gives NaN
+        R       nan     = std::numeric_limits<R>::quiet_NaN();
+        const R parts[] = {0, 2, inf, -inf, nan};
+        for(R re : parts)
+        {
+            for(R im : parts)
+            {
+                R a = std::abs(T(re, im));
+                if(std::isinf(re) || std::isinf(im))
+                    EXPECT_EQ(a, inf) << "abs(" << re << ", " << im << ")";
+                else if(std::isnan(re) || std::isnan(im))
+                    EXPECT_TRUE(std::isnan(a)) << "abs(" << re << ", " << im << ") = " << a;
+                else
+                    EXPECT_EQ(a, std::hypot(re, im)) << "abs(" << re << ", " << im << ")";
+            }
+        }
+
+        // finite parts whose sum overflows although the magnitude does not, such as
+        // 1.2e308 + 1.2e308i in double: the magnitude must not raise an overflow
+        volatile R big = std::numeric_limits<R>::max() / R(1.5);
+        std::feclearexcept(FE_OVERFLOW);
+        R big_abs = std::abs(T(big, big));
+        EXPECT_FALSE(std::fetestexcept(FE_OVERFLOW)) << "abs(" << big << ", " << big << ")";
+        R big_ref = std::hypot(R(big), R(big));
+        EXPECT_NEAR(big_abs, big_ref, 2 * std::numeric_limits<R>::epsilon() * big_ref);
     };
 
     // By default, arbitrary type combinations are invalid.
