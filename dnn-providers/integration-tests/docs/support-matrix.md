@@ -28,7 +28,7 @@ sidecar edit and a file near the size at which GitHub stops rendering markdown.
 Run the command above to produce your own copy; it is git-ignored, so it will
 not show up in `git status`. The matrix is a pure view of the sidecars, so two
 people rendering the same checkout get byte-identical files. Every
-`hipdnn-superbuild-ci` Linux run also renders it, with its `--overview-only`
+`component-ci-hipdnn-superbuild` Linux run also renders it, with its `--overview-only`
 variant and the committed overview, and uploads all three as the
 `hipdnn-support-matrix` artifact, so you can download it from a PR's checks
 instead of rendering it.
@@ -64,7 +64,7 @@ Bundle data is checked in CI, not at commit time. The top-level exclude in
 `.pre-commit-config.yaml` hides `integration-test-bundles/` from every hook,
 so the real tree is checked by `test_render_support_matrix.py` instead. It
 runs as the `hipdnn_support_matrix_renderer_python_tests` ctest in
-`hipdnn-superbuild-ci` on every change under `dnn-providers/`, and the full
+`component-ci-hipdnn-superbuild` on every change under `dnn-providers/`, and the full
 matrix must render. `test_support_features.py`, the
 `hipdnn_support_features_python_tests` ctest, does the same for the overview:
 it must render, but the committed copy need not match. To check locally

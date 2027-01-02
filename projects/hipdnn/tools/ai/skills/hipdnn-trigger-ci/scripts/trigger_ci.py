@@ -71,7 +71,7 @@ CANONICAL_REMOTE_URL = re.compile(
 
 WORKFLOWS = {
     "multi-arch": "therock-multi-arch-ci.yml",
-    "hipdnn-superbuild": "hipdnn-superbuild-ci.yml",
+    "hipdnn-superbuild": "component-ci-hipdnn-superbuild.yml",
 }
 
 # Inputs --reuse-build sets; the workflow must declare both.

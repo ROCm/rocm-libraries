@@ -14,7 +14,7 @@ environment, it holds ROCm and rocKE's test dependencies, and no torch:
 1. read ``therock-ref`` from this checkout and ask GitHub which llvm-project
    commit that TheRock revision pins (``compiler/amd-llvm``);
 2. on the package index CI installs ROCm from (the ``--index-url`` of the
-   ``rocm[...]`` installs in ``.github/workflows/hipdnn-superbuild-ci.yml``),
+   ``rocm[...]`` installs in ``.github/workflows/component-ci-hipdnn-superbuild.yml``),
    find the newest ROCm nightly whose ``rocm-sdk-core`` wheel was built from
    that same LLVM commit (its ``share/therock/therock_manifest.json`` says so)
    and that has the device wheel for this GPU's arch;
@@ -122,7 +122,7 @@ def log(message: str) -> None:
 CI_ENV = ".github/actions/ci-env/action.yml"
 # The workflow whose ROCm install the rocKE CI tests run on; its pip
 # ``--index-url`` for ``rocm[...]`` is the one home of the nightly index.
-CI_WORKFLOW = ".github/workflows/hipdnn-superbuild-ci.yml"
+CI_WORKFLOW = ".github/workflows/component-ci-hipdnn-superbuild.yml"
 
 
 def read_ci_files(start: Path) -> tuple[Path, str, str]:
@@ -937,7 +937,8 @@ def venv_group(arch: str, llvm: str) -> str:
 
 def checkout_venv_name(checkout: Path) -> str:
     """Per-checkout venv name: readable directory name plus a path hash."""
-    tag = hashlib.sha1(str(checkout.resolve()).encode()).hexdigest()[:6]
+    path = str(checkout.resolve()).encode()
+    tag = hashlib.sha1(path, usedforsecurity=False).hexdigest()[:6]
     return f"{checkout.name}-{tag}"
 
 

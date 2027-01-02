@@ -44,7 +44,7 @@ $venv = py -3.12 tools\setup_dev_env.py        # Windows
 
 It resolves CI's LLVM commit from the pin, installs ROCm (`rocm[libraries,device-<arch>]`)
 for the visible GPU from the newest nightly built with that LLVM, from the package
-index CI's `hipdnn-superbuild-ci.yml` installs ROCm from, into a shared base venv,
+index CI's `component-ci-hipdnn-superbuild.yml` installs ROCm from, into a shared base venv,
 gives this checkout its own small venv on top of it with `platform[dev]` and
 `library` editable-installed, and pins `ROCKE_COMGR_LIB` / `ROCKE_HIP_LIB` to that
 ROCm's runtime for every process that runs the venv's Python. Like CI's test

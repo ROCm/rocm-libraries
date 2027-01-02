@@ -50,7 +50,7 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
 
    Census entry names take concrete targets only. Run the census of every touched arch the way PR CI's `HipDNN Linux L1 Census`
    job (`hipdnn-linux-l1-census` in
-   `.github/workflows/hipdnn-superbuild-ci.yml`) does, in `$SCRATCH/RUN/head`:
+   `.github/workflows/component-ci-hipdnn-superbuild.yml`) does, in `$SCRATCH/RUN/head`:
 
    1. Pull the production descriptors:
 

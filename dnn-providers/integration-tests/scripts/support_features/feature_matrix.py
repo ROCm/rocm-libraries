@@ -505,7 +505,7 @@ def render(claims: FeatureClaims) -> str:
         "Options count singly, not in combination.",
         "",
         "This file is refreshed on its own, not with each claim change, so it "
-        "can lag the claims on develop. Every `hipdnn-superbuild-ci` Linux run "
+        "can lag the claims on develop. Every `component-ci-hipdnn-superbuild` Linux run "
         "uploads a current copy in its `hipdnn-support-matrix` artifact.",
         "",
         f"**Jump to:** {jump}",

@@ -24,7 +24,7 @@ SPDX-License-Identifier: MIT
 >     which then runs the installed entries of the pull-request tier, standard, in
 >     the four hipkernelprovider test shards of Linux gfx94X and of Windows
 >     gfx110X;
->   - both jobs of `hipdnn-superbuild-ci.yml`, Linux and Windows, which then
+>   - both jobs of `component-ci-hipdnn-superbuild.yml`, Linux and Windows, which then
 >     configure with `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` and run the build-tree
 >     entries (the native unit programs and the Python checks) on runners without
 >     a GPU, as the superbuild's own nightly run does.
@@ -1039,7 +1039,7 @@ any other diff. The rows below follow the TheRock commit that
 | `therock-multi-arch-ci.yml` | a pull request or push that changes any path outside TheRock CI plumbing (rocKE, the provider, any other source), and a manual dispatch, which has no diff | standard: the pull-request gate | 4 | once the follow-on CI pull request lands (below) |
 | `therock-multi-arch-ci.yml` | a pull request or push whose every changed path, docs aside, is TheRock CI plumbing: the `.github/workflows/therock*` workflows, `.github/actions/ci-env/`, the project-discovery and shared CI scripts under `.github/scripts/`, `.github/repos-config.json` or `shared/ctest/` (`EXTERNAL_REPO_CI_PATTERNS` in TheRock's `configure_ci_path_filters.py`) | quick | 1 | once the follow-on CI pull request lands (below) |
 | `therock-multi-arch-ci-nightly.yml` | the nightly schedule | comprehensive | 4 | no (below) |
-| `hipdnn-superbuild-ci.yml` | a pull request that changes hipDNN or provider files other than docs, and its own nightly schedule | `full`, then entries without a tier label | n/a (one job per OS) | once the follow-on CI pull request lands (below) |
+| `component-ci-hipdnn-superbuild.yml` | Component CI, on a pull request or a push to develop that changes hipDNN or provider files other than docs, and its own nightly schedule | `full`, then entries without a tier label | n/a (one job per OS) | once the follow-on CI pull request lands (below) |
 
 A `test_filter:<tier>` label on the pull request, or in a manual dispatch's
 `pr_labels` input, overrides the tier. Which projects a run tests is decided
@@ -1059,7 +1059,7 @@ presubmit `therock-multi-arch-ci-asan.yml` and
 neither the nightly run nor an ASAN run builds rocKE
 ([G13](#72-platform-quality-gaps-question-b)), and no CI job runs the
 comprehensive tier or the `exhaustive` cohort (AICK-3471). The same
-pull request makes both jobs of `hipdnn-superbuild-ci.yml` configure with
+pull request makes both jobs of `component-ci-hipdnn-superbuild.yml` configure with
 `-DHIPKERNELPROVIDER_ENABLE_ROCKE=ON` (the provider's default is off,
 `dnn-providers/hip-kernel-provider/CMakeLists.txt`). TheRock jobs run the
 installed entries of their tier, and the superbuild runs the build-tree entries
