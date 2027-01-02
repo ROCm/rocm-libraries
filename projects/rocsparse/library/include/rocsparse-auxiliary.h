@@ -1984,7 +1984,7 @@ rocsparse_status rocsparse_spic0_descr_destroy(rocsparse_handle      handle,
  *
  *  \note
  *  -     \ref rocsparse_spic0_input_alg is \ref rocsparse_spic0_alg. It can only be set before applying any phase.
- *  -     \ref rocsparse_spic0_input_compute_datatype is \ref rocsparse_datatype. It can only be set before applying any phase. For now, it must be of value type of A.
+ *  -     \ref rocsparse_spic0_input_compute_datatype is \ref rocsparse_datatype. It can only be set before applying any phase. For now, it must be of value type of A. Only \ref rocsparse_datatype_f32_r, \ref rocsparse_datatype_f64_r, \ref rocsparse_datatype_f32_c and \ref rocsparse_datatype_f64_c are accepted, any other \ref rocsparse_datatype returns \ref rocsparse_status_not_implemented.
  *  -     \ref rocsparse_spic0_input_analysis_policy is \ref rocsparse_analysis_policy. It can only be set before applying any phase.
  *  -     \ref rocsparse_spic0_input_singularity_tolerance is a device/host double pointer. Its device mode is determined from the \ref rocsparse_handle.
  *  -     \ref rocsparse_spic0_input_boost_enable is an \p int32_t.
@@ -2007,8 +2007,8 @@ rocsparse_status rocsparse_spic0_descr_destroy(rocsparse_handle      handle,
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr or \p data is invalid.
- *  \retval rocsparse_status_invalid_value if \p input is invalid.
- *  \retval rocsparse_status_invalid_size if \p data_size_in_bytes is invalid.
+ *  \retval rocsparse_status_invalid_value if \p input or \p data_size_in_bytes is invalid, or if the compute datatype is not a valid \ref rocsparse_datatype.
+ *  \retval rocsparse_status_not_implemented if the compute datatype is not supported.
  */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_spic0_set_input(rocsparse_handle      handle,
@@ -2096,7 +2096,7 @@ rocsparse_status rocsparse_spilu0_descr_destroy(rocsparse_handle       handle,
  *
  *  \note
  *  -     \ref rocsparse_spilu0_input_alg is \ref rocsparse_spilu0_alg. It can only be set before applying any phase.
- *  -     \ref rocsparse_spilu0_input_compute_datatype is \ref rocsparse_datatype. It can only be set before applying any phase. For now, it must be of value type of A.
+ *  -     \ref rocsparse_spilu0_input_compute_datatype is \ref rocsparse_datatype. It can only be set before applying any phase. For now, it must be of value type of A. Only \ref rocsparse_datatype_f32_r, \ref rocsparse_datatype_f64_r, \ref rocsparse_datatype_f32_c and \ref rocsparse_datatype_f64_c are accepted, any other \ref rocsparse_datatype returns \ref rocsparse_status_not_implemented.
  *  -     \ref rocsparse_spilu0_input_analysis_policy is \ref rocsparse_analysis_policy. It can only be set before applying any phase.
  *  -     \ref rocsparse_spilu0_input_singularity_tolerance is a device/host double pointer. Its device mode is determined from the \ref rocsparse_handle. No batched tolerances can be specified.
  *  -     \ref rocsparse_spilu0_input_boost_enable is a host \p int32_t. Set to 1 to enable and 0 to disable.
@@ -2119,8 +2119,8 @@ rocsparse_status rocsparse_spilu0_descr_destroy(rocsparse_handle       handle,
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr or \p data is invalid.
- *  \retval rocsparse_status_invalid_value if \p input is invalid.
- *  \retval rocsparse_status_invalid_size if \p data_size_in_bytes is invalid.
+ *  \retval rocsparse_status_invalid_value if \p input or \p data_size_in_bytes is invalid, or if the compute datatype is not a valid \ref rocsparse_datatype.
+ *  \retval rocsparse_status_not_implemented if the compute datatype is not supported.
  */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_spilu0_set_input(rocsparse_handle       handle,
@@ -2207,7 +2207,7 @@ rocsparse_status rocsparse_spildlt0_descr_destroy(rocsparse_handle         handl
  *
  *  \note
  *  -     \ref rocsparse_spildlt0_input_alg is \ref rocsparse_spildlt0_alg. It can only be set before applying any phase.
- *  -     \ref rocsparse_spildlt0_input_compute_datatype is \ref rocsparse_datatype. It can only be set before applying any phase. For now, it must be of value type of A.
+ *  -     \ref rocsparse_spildlt0_input_compute_datatype is \ref rocsparse_datatype. It can only be set before applying any phase. For now, it must be of value type of A. Only \ref rocsparse_datatype_f32_r, \ref rocsparse_datatype_f64_r, \ref rocsparse_datatype_f32_c and \ref rocsparse_datatype_f64_c are accepted, any other \ref rocsparse_datatype returns \ref rocsparse_status_not_implemented.
  *  -     \ref rocsparse_spildlt0_input_analysis_policy is \ref rocsparse_analysis_policy. It can only be set before applying any phase.
  *  -     \ref rocsparse_spildlt0_input_singularity_tolerance is a device/host double pointer. Its device mode is determined from the \ref rocsparse_handle.
  *  -     \ref rocsparse_spildlt0_input_boost_enable is an \p int32_t.
@@ -2233,8 +2233,8 @@ rocsparse_status rocsparse_spildlt0_descr_destroy(rocsparse_handle         handl
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr or \p data is invalid.
- *  \retval rocsparse_status_invalid_value if \p input is invalid.
- *  \retval rocsparse_status_invalid_size if \p input_size_in_bytes is invalid.
+ *  \retval rocsparse_status_invalid_value if \p input or \p input_size_in_bytes is invalid, or if the compute datatype is not a valid \ref rocsparse_datatype.
+ *  \retval rocsparse_status_not_implemented if the compute datatype is not supported.
  */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_spildlt0_set_input(rocsparse_handle         handle,
