@@ -115,9 +115,13 @@ a matching remote GPU before marking kernel work done.
       picks all of this up automatically.
 - [ ] **Assigned to a CI entry.** Each new or moved test is in a CTest entry at
       the tier that [`TESTING.md` §5.0.3](TESTING.md#503-choosing-a-tier-and-an-entry-for-a-test)
-      gives (standard by default). CI does not run it yet
-      ([What CI checks today](TESTING.md#what-ci-checks-today)); the local checks
-      below are the evidence. The pull request states
+      gives (standard by default). CI runs a quick or standard entry in the
+      jobs [What CI checks today](TESTING.md#what-ci-checks-today) lists, where
+      the entry is registered (a new installed entry runs on Windows only after
+      its first Windows time, [budgets](TESTING.md#budgets)): an installed entry
+      on the GPUs those jobs name, a build-tree entry on runners without a GPU.
+      For a comprehensive or full entry, or a GPU architecture those jobs do not
+      test, the local checks below are the evidence. The pull request states
       the tier and a short reason for it; it need not report measurements
       against the [budgets](TESTING.md#budgets), though the author measures the
       affected entries as [§5.0.3](TESTING.md#503-choosing-a-tier-and-an-entry-for-a-test)
