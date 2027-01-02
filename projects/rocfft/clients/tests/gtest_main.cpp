@@ -266,7 +266,7 @@ void precompile_test_kernels(const std::string& precompile_file)
                     params_forward.validate();
                     params_forward.setup_structs();
 
-                    params_forward.free();
+                    params_forward.destroy_plan();
 
                     // some adhoc tokens might be inverse already; transforms with fields
                     // don't run a round-trip inverse (yet)
