@@ -24,6 +24,7 @@
 
 #include <cassert>
 #include <iostream>  // TODO: don't use iostream.
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -41,10 +42,16 @@ namespace {
 // EXEC (64-bit) aliases EXEC_LO and EXEC_HI; EXEC_LO and EXEC_HI do not alias
 // each other. In wave32 (execReg = EXEC_LO), EXEC_HI writes are irrelevant and
 // correctly return false here; EXEC writes (e.g. s_mov_b64 exec, X) return true
-// because EXEC covers EXEC_LO.
+// because EXEC covers EXEC_LO. The raw .s parser keeps an unindexed special
+// register such as exec_lo as its name.
 bool overlapsExec(const StinkyRegister& reg, const StinkyRegister& execReg) {
-    if (reg.dataType != StinkyRegister::Type::Register) return false;
-    RegType t = reg.reg.type;
+    std::optional<RegType> type;
+    if (reg.dataType == StinkyRegister::Type::Register)
+        type = reg.reg.type;
+    else if (reg.dataType == StinkyRegister::Type::LiteralString)
+        type = tryParseRegType(reg.literalValue);
+    if (!type.has_value()) return false;
+    RegType t = *type;
     RegType et = execReg.reg.type;
     if (t == et) return true;
     if (t == RegType::EXEC || et == RegType::EXEC)
@@ -56,6 +63,10 @@ bool overlapsExec(const StinkyRegister& reg, const StinkyRegister& execReg) {
 }  // namespace
 
 bool writesExecReg(const StinkyInstruction& inst, const StinkyRegister& execReg) {
+    // v_cmpx and the saveexec family list no EXEC destination until
+    // legalizeImplicitSpecialRegisters adds one, and they write the wave's
+    // whole mask.
+    if (inst.is(InstFlag::IF_ImplicitWriteEXEC)) return true;
     for (const StinkyRegister& d : inst.getDestRegs())
         if (overlapsExec(d, execReg)) return true;
     return false;
