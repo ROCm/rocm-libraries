@@ -30,7 +30,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      pull-requests: read
     outputs:
       matrix: ${{ steps.build-matrix.outputs.matrix }}
     steps:
@@ -86,6 +85,10 @@ jobs:
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         id: changes
         with:
+          # An empty token makes the action run git diff on the checkout above, not
+          # call the GitHub API, which returns HTTP 422 for a PR with a very large
+          # diff. fetch-depth: 2 gives the merge commit and its base.
+          token: ''
           filters: path-filters.yml
 
       - name: Build job matrix
