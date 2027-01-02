@@ -281,11 +281,15 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         constexpr auto b_warp_y_index_zeros = uniform_sequence_gen_t<BWarpDstr::NDimY, 0>{};
 
         // Keep both V (SRC0) and P (SRC1) slices of recent WMMAs alive across adjacent LDS reads
-        // so register reuse does not trigger s_wait_alu va_vdst(0) WAR drains.
+        // so register reuse does not trigger s_wait_alu va_vdst(0) WAR drains. keeps_v(w): WMMA w
+        // of the stage is one of them.
         constexpr index_t kKeepDepth = Policy::template GetWmmaSourceKeepDepth<Problem>();
         constexpr bool kKeepA    = kKeepDepth >= 1 && Policy::template KeepsPvOperandA<Problem>();
         constexpr index_t kPvW   = Schedule::kPvWmmasPerStage;
         constexpr index_t kHalfW = kPvW / BlockGemm::MIterPerWarp;
+        constexpr auto keeps_v   = [](index_t w) {
+            return w >= 0 && w < Policy::template GetPvKeptVSlices<Stage>();
+        };
         [[maybe_unused]] BWarpTensor pv_keep_b;
         [[maybe_unused]] BWarpTensor pv_keep_b2;
         [[maybe_unused]] BWarpTensor pv_keep_b3;
@@ -294,13 +298,13 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         [[maybe_unused]] AWarpTensor pv_keep_a1;
         auto emit_wmma = [&](auto, auto wmma) {
             constexpr index_t ordinal = decltype(wmma)::value;
-            if constexpr(kKeepDepth >= 1 && ordinal > 0)
+            if constexpr(kKeepDepth >= 1 && keeps_v(ordinal - 1))
                 Policy::KeepFragmentAlive(pv_keep_b.get_thread_buffer());
-            if constexpr(kKeepDepth >= 2 && ordinal > 1)
+            if constexpr(kKeepDepth >= 2 && keeps_v(ordinal - 2))
                 Policy::KeepFragmentAlive(pv_keep_b2.get_thread_buffer());
-            if constexpr(kKeepDepth >= 3 && ordinal > 2)
+            if constexpr(kKeepDepth >= 3 && keeps_v(ordinal - 3))
                 Policy::KeepFragmentAlive(pv_keep_b3.get_thread_buffer());
-            if constexpr(kKeepDepth >= 4 && ordinal > 3)
+            if constexpr(kKeepDepth >= 4 && keeps_v(ordinal - 4))
                 Policy::KeepFragmentAlive(pv_keep_b4.get_thread_buffer());
             if constexpr(kKeepA && BlockGemm::MIterPerWarp > 1 && ordinal >= kHalfW &&
                          ordinal < kHalfW + kKeepDepth)
@@ -342,13 +346,13 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
         Policy::template RunPvScheduledStageWithWmma<Stage, Mode, Problem>(
             next_b_block_tensor, b_lds_window, emit_wmma, emit_rescale, prepared_pv);
-        if constexpr(kKeepDepth >= 1)
+        if constexpr(kKeepDepth >= 1 && keeps_v(kPvW - 1))
             Policy::KeepFragmentAlive(pv_keep_b.get_thread_buffer());
-        if constexpr(kKeepDepth >= 2 && kPvW > 1)
+        if constexpr(kKeepDepth >= 2 && keeps_v(kPvW - 2))
             Policy::KeepFragmentAlive(pv_keep_b2.get_thread_buffer());
-        if constexpr(kKeepDepth >= 3 && kPvW > 2)
+        if constexpr(kKeepDepth >= 3 && keeps_v(kPvW - 3))
             Policy::KeepFragmentAlive(pv_keep_b3.get_thread_buffer());
-        if constexpr(kKeepDepth >= 4 && kPvW > 3)
+        if constexpr(kKeepDepth >= 4 && keeps_v(kPvW - 4))
             Policy::KeepFragmentAlive(pv_keep_b4.get_thread_buffer());
         if constexpr(kKeepA)
             Policy::KeepFragmentAlive(pv_keep_a1.get_thread_buffer());
