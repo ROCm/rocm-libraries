@@ -46,7 +46,7 @@ from timeit import default_timer as timer
 from typing import Callable, Collection, Dict, List, NamedTuple, Optional, Union
 
 from ..BenchmarkBuild import BuildStage, Phase
-from .. import LibraryIO
+from .. import LibraryIO, WmmaHighPrecisionVariants
 from ..SolutionIdGen import draw_unused_solution_id, encode_solution_uid
 from ..Common import (
     CHeader,
@@ -109,17 +109,32 @@ from ..Utilities.Decorators.Timing import timing
 from .parse_arguments import parseArguments
 
 
-def _parseLogicFileForLibrary(*args) -> LibraryIO.LibraryLogic:
+def _parseLogicFileForLibrary(
+    fastAccumVariants: bool, filename, *rest
+) -> Optional[LibraryIO.LibraryLogic]:
     """parseLibraryLogicFile() minus the fields TensileCreateLibrary discards.
 
     Worker results are pickled back to this process, and the dropped solution
     list and raw exact logic are about 40% of that volume.
+
+    A gfx1250 file whose A and B are both 8-bit float holds one FAST_ACCUM variant.
+    Without ``fastAccumVariants``, the files of the other variants return None and the
+    Default library serves every request.
     """
-    logic = LibraryIO.LibraryLogic._make(LibraryIO.parseLibraryLogicFile(*args))
+    data = LibraryIO.read(filename, True)
+    variant = LibraryIO.fastAccumVariant(data, filename)
+    if not fastAccumVariants:
+        if variant:
+            return None
+        variant = None
+
+    logic = LibraryIO.LibraryLogic._make(
+        LibraryIO.parseLibraryLogicData(data, filename, *rest, variant)
+    )
     if isinstance(logic.library, MasterSolutionLibrary):
         # Compact before returning to the parent so it retains only the summary
-        # and compressed generator state. splitGSU is the third positional argument.
-        compactLibrarySolutions(logic.library, args[2], kernelObjectNameCallables())
+        # and compressed generator state. splitGSU follows the assembler.
+        compactLibrarySolutions(logic.library, rest[1], kernelObjectNameCallables())
     return logic._replace(solutions=None, exactLogic=None)
 
 
@@ -1570,6 +1585,7 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
     printIndexAssignmentInfo = False
 
     fIter = zip(
+        itertools.repeat(args.get("FastAccumVariants", True)),
         logicFiles,
         itertools.repeat(assembler),
         itertools.repeat(splitGSU),
@@ -1629,7 +1645,7 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
         parsedLibraries = ParallelMap2(
             _parseLogicFileForLibrary, fIter, "Loading Logics...", return_as="generator"
         )
-        for library in parsedLibraries:
+        for library in filter(None, parsedLibraries):
             _, architectureName, _, _, _, newLibrary, typeMismatches = library
             mergeTypeMismatchSnapshot(typeMismatchAggregate, typeMismatches)
 

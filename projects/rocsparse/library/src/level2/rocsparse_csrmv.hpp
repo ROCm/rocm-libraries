@@ -277,6 +277,14 @@ namespace rocsparse
                                     rocsparse_csrmv_info*     p_csrmv_info,
                                     bool                      use_starting_block_ids = false);
 
+    // Returns rocsparse_status_not_implemented if csrmv does not support the types.
+    rocsparse_status csrmv_check_types(rocsparse_datatype  compute_datatype,
+                                       rocsparse_indextype csr_row_ptr_indextype,
+                                       rocsparse_indextype csr_col_ind_indextype,
+                                       rocsparse_datatype  csr_val_datatype,
+                                       rocsparse_datatype  x_datatype,
+                                       rocsparse_datatype  y_datatype);
+
     rocsparse_status csrmv(rocsparse_handle             handle,
                            rocsparse_operation          trans,
                            rocsparse::csrmv_alg         alg,

@@ -165,6 +165,14 @@ struct GirAccessOccurrence {
     size_t occurrenceOrder = 0;
 };
 
+/// Physical realizations of a single logical GIR loop (e.g. wave-specialized loop clones sharing
+/// one GIR anchor). Each realization lists its loop body blocks in deterministic RPO from its
+/// header so passes can check cross-clone invariants such as workgroup barrier lockstep.
+struct GirClonedLoopGroup {
+    uint64_t anchor = 0;
+    std::vector<std::vector<BasicBlock*>> realizations;
+};
+
 struct GirFrameAnalysis {
     STINKYTOFU_ANALYSIS_KEY("GirFrameAnalysis")
 
@@ -184,6 +192,9 @@ struct GirFrameAnalysis {
         /// `(operand, generation)` key that named the slot. Two storages share a ring iff they are
         /// slots of one operand's LDS buffer set.
         std::unordered_map<int, int> storageRing;
+        /// Groups of two or more pairwise-disjoint loops whose headers lowered from the same GIR
+        /// block anchor. Ordered deterministically by function block order.
+        std::vector<GirClonedLoopGroup> clonedLoopGroups;
 
         bool empty() const {
             return !contract.loaded;
@@ -335,6 +346,23 @@ struct STINKYTOFU_EXPORT GirPlanFenceCoverage {
 STINKYTOFU_EXPORT GirPlanFenceCoverage buildGirPlanFenceCoverage(
     const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
     const std::function<bool(const StinkyInstruction&)>& alsoFences = {});
+
+/// `buildGirPlanFenceCoverage` for a plan that changes a few marks at a time. A hazard's walk
+/// reads only the marks in the blocks it enters, so its cover stands until one of those changes.
+/// The IR, \p frames and \p hazards must not change while this object is alive.
+class STINKYTOFU_EXPORT GirPlanFenceCoverageCache {
+   public:
+    GirPlanFenceCoverageCache(const GirFrameAnalysis::Result& frames,
+                              const GirFrameHazardAnalysis::Result& hazards);
+    ~GirPlanFenceCoverageCache();
+
+    /// Coverage with exactly \p marked standing as extra fences. Valid until the next call.
+    const GirPlanFenceCoverage& update(const std::set<const StinkyInstruction*>& marked);
+
+   private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
 
 /// One logical WAR path's local realizations around a split fence. Classification belongs to GIR
 /// analysis; the Asm DAG only filters these lists to its current region and applies the edges.

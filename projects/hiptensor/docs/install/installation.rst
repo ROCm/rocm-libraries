@@ -175,10 +175,15 @@ can verify your installation by compiling and running a minimal smoke test.
 
       int main() {
           hiptensorHandle_t handle;
-          CHECK_HIPTENSOR_ERROR(hiptensorCreate(&handle));
+          hiptensorStatus_t status = hiptensorCreate(&handle);
+          if(status != HIPTENSOR_STATUS_SUCCESS)
+          {
+              std::printf("hiptensorCreate failed: %s\n", hiptensorGetErrorString(status));
+              return 1;
+          }
           std::printf("hipTensor version: %zu (HIP runtime: %d)\n",
                       hiptensorGetVersion(), hiptensorGetHiprtVersion());
-          CHECK_HIPTENSOR_ERROR(hiptensorDestroy(handle));
+          hiptensorDestroy(handle);
           return 0;
       }
 

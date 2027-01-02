@@ -34,6 +34,10 @@
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/util_test.cpp
      )
+ add_hiptensor_unit_test(check_error_test
+     ${HIPTENSOR_COMMON_TEST_SOURCES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/check_error_test.cpp
+     )
  add_hiptensor_unit_test(hiptensor_options_test
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_options_test.cpp
@@ -58,6 +62,10 @@
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_key_test.cpp
      )
+ add_hiptensor_unit_test(bench_perf_model_test
+     ${HIPTENSOR_COMMON_TEST_SOURCES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/bench_perf_model_test.cpp
+     )
  add_hiptensor_unit_test(plan_cache_collision_test
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_collision_test.cpp
@@ -73,6 +81,10 @@
 add_hiptensor_unit_test(contraction_mode_validation_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/contraction_mode_validation_test.cpp
+    )
+add_hiptensor_unit_test(contraction_pack_util_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/contraction_pack_util_test.cpp
     )
 add_hiptensor_unit_test(elementwise_mode_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}

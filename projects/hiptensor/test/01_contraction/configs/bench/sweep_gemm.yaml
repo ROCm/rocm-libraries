@@ -1,0 +1,256 @@
+---
+# Size sweep of contractions for performance curves (bench-sweep): M = N = K = s for s from 128 to
+# 16384 in about sqrt(2) steps, each in five layouts: canonical with one and with two modes per M,
+# N and K, gemm-transposed (K stride-1 in A and B), interleaved and stride1-conflict (index
+# strings of the TCCG benchmark, with the problem class the clients report). Each Lengths entry is
+# paired with the Modes entry at the same position (A, B, C/D; first mode stride-1). Comments give
+# the layout and its C-A-B index string; split extents are s = p q, q the largest power of two up
+# to sqrt(s) that divides s. f16 and bf16, with a 16-bit and an f32 compute type.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF ]
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_32F ]
+Algorithm Types:
+  - HIPTENSOR_ALGO_DEFAULT
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY]
+Worksize Prefs:
+  - HIPTENSOR_WORKSPACE_DEFAULT
+Alphas:
+  - [1]
+Betas:
+  - [1]
+Lengths:
+  # canonical, 2 modes: ab-ac-bc
+  - [[128, 128], [128, 128], [128, 128]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[16, 8, 16, 8], [16, 8, 16, 8], [16, 8, 16, 8]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[128, 128], [128, 128], [128, 128]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[128, 8, 16], [128, 128], [16, 128, 8]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[8, 128, 16], [128, 128], [16, 8, 128]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[192, 192], [192, 192], [192, 192]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[24, 8, 24, 8], [24, 8, 24, 8], [24, 8, 24, 8]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[192, 192], [192, 192], [192, 192]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[192, 8, 24], [192, 192], [24, 192, 8]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[8, 192, 24], [192, 192], [24, 8, 192]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[256, 256], [256, 256], [256, 256]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[16, 16, 16, 16], [16, 16, 16, 16], [16, 16, 16, 16]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[256, 256], [256, 256], [256, 256]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[256, 16, 16], [256, 256], [16, 256, 16]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[16, 256, 16], [256, 256], [16, 16, 256]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[384, 384], [384, 384], [384, 384]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[24, 16, 24, 16], [24, 16, 24, 16], [24, 16, 24, 16]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[384, 384], [384, 384], [384, 384]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[384, 16, 24], [384, 384], [24, 384, 16]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[16, 384, 24], [384, 384], [24, 16, 384]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[512, 512], [512, 512], [512, 512]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[32, 16, 32, 16], [32, 16, 32, 16], [32, 16, 32, 16]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[512, 512], [512, 512], [512, 512]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[512, 16, 32], [512, 512], [32, 512, 16]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[16, 512, 32], [512, 512], [32, 16, 512]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[768, 768], [768, 768], [768, 768]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[48, 16, 48, 16], [48, 16, 48, 16], [48, 16, 48, 16]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[768, 768], [768, 768], [768, 768]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[768, 16, 48], [768, 768], [48, 768, 16]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[16, 768, 48], [768, 768], [48, 16, 768]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[1024, 1024], [1024, 1024], [1024, 1024]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[32, 32, 32, 32], [32, 32, 32, 32], [32, 32, 32, 32]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[1024, 1024], [1024, 1024], [1024, 1024]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[1024, 32, 32], [1024, 1024], [32, 1024, 32]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[32, 1024, 32], [1024, 1024], [32, 32, 1024]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[1536, 1536], [1536, 1536], [1536, 1536]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[48, 32, 48, 32], [48, 32, 48, 32], [48, 32, 48, 32]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[1536, 1536], [1536, 1536], [1536, 1536]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[1536, 32, 48], [1536, 1536], [48, 1536, 32]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[32, 1536, 48], [1536, 1536], [48, 32, 1536]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[2048, 2048], [2048, 2048], [2048, 2048]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[64, 32, 64, 32], [64, 32, 64, 32], [64, 32, 64, 32]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[2048, 2048], [2048, 2048], [2048, 2048]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[2048, 32, 64], [2048, 2048], [64, 2048, 32]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[32, 2048, 64], [2048, 2048], [64, 32, 2048]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[3072, 3072], [3072, 3072], [3072, 3072]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[96, 32, 96, 32], [96, 32, 96, 32], [96, 32, 96, 32]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[3072, 3072], [3072, 3072], [3072, 3072]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[3072, 32, 96], [3072, 3072], [96, 3072, 32]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[32, 3072, 96], [3072, 3072], [96, 32, 3072]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[4096, 4096], [4096, 4096], [4096, 4096]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[64, 64, 64, 64], [64, 64, 64, 64], [64, 64, 64, 64]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[4096, 4096], [4096, 4096], [4096, 4096]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[4096, 64, 64], [4096, 4096], [64, 4096, 64]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[64, 4096, 64], [4096, 4096], [64, 64, 4096]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[6144, 6144], [6144, 6144], [6144, 6144]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[96, 64, 96, 64], [96, 64, 96, 64], [96, 64, 96, 64]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[6144, 6144], [6144, 6144], [6144, 6144]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[6144, 64, 96], [6144, 6144], [96, 6144, 64]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[64, 6144, 96], [6144, 6144], [96, 64, 6144]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[8192, 8192], [8192, 8192], [8192, 8192]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[128, 64, 128, 64], [128, 64, 128, 64], [128, 64, 128, 64]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[8192, 8192], [8192, 8192], [8192, 8192]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[8192, 64, 128], [8192, 8192], [128, 8192, 64]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[64, 8192, 128], [8192, 8192], [128, 64, 8192]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[12288, 12288], [12288, 12288], [12288, 12288]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[192, 64, 192, 64], [192, 64, 192, 64], [192, 64, 192, 64]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[12288, 12288], [12288, 12288], [12288, 12288]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[12288, 64, 192], [12288, 12288], [192, 12288, 64]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[64, 12288, 192], [12288, 12288], [192, 64, 12288]]
+  # canonical, 2 modes: ab-ac-bc
+  - [[16384, 16384], [16384, 16384], [16384, 16384]]
+  # canonical, M N K of 2 modes each: abcd-abef-cdef
+  - [[128, 128, 128, 128], [128, 128, 128, 128], [128, 128, 128, 128]]
+  # gemm-transposed, K stride-1 in A and B: ab-ca-cb
+  - [[16384, 16384], [16384, 16384], [16384, 16384]]
+  # interleaved, M = ac: abc-dca-bd
+  - [[16384, 128, 128], [16384, 16384], [128, 16384, 128]]
+  # stride1-conflict, M = ab: abc-bda-dc
+  - [[128, 16384, 128], [16384, 16384], [128, 128, 16384]]
+Strides:
+  - []
+Modes:
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...

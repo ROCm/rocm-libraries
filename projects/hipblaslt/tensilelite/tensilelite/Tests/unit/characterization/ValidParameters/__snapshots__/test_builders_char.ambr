@@ -1334,6 +1334,7 @@
     'InnerUnroll',
     'InterleaveAlpha',
     'KernelLanguage',
+    'LDSSegmentARotate',
     'LDSSegmentBRotate',
     'LDSSegmentInterleave',
     'LDSTrInst',
@@ -1481,6 +1482,7 @@
     'WmmaFactorK',
     'WmmaFactorM',
     'WmmaFactorN',
+    'WmmaHiPrec',
     'WmmaInnerOrder',
     'WmmaOuterOrder',
     'WorkAssignment',
@@ -2014,12 +2016,22 @@
       'len': 1,
       'type': 'list',
     }),
-    'LDSSegmentBRotate': dict({
+    'LDSSegmentARotate': dict({
       'head': list([
+        -1,
         0,
         1,
       ]),
-      'len': 2,
+      'len': 3,
+      'type': 'list',
+    }),
+    'LDSSegmentBRotate': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 3,
       'type': 'list',
     }),
     'LDSSegmentInterleave': dict({
@@ -3285,6 +3297,15 @@
         2,
       ]),
       'len': 17,
+      'type': 'list',
+    }),
+    'WmmaHiPrec': dict({
+      'head': list([
+        0,
+        'FlipNegate',
+        'DoubleStep',
+      ]),
+      'len': 3,
       'type': 'list',
     }),
     'WmmaInnerOrder': dict({

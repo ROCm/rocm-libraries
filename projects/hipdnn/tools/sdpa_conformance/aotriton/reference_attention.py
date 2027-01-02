@@ -7,6 +7,28 @@ from __future__ import annotations
 
 import torch
 
+_HEAD_SLICE_WIDTH = 32
+
+
+def _matmul_head_slices(probs: torch.Tensor, vf: torch.Tensor) -> torch.Tensor:
+    """Multiply ``probs @ vf`` in contiguous 32-column head-dim slices.
+
+    Wide GPU FP32 SGEMMs (for example N=384/512 on gfx1201) can partition the N
+    dimension across tiles with different K-reduction orders, causing columns 32
+    apart to differ by 1 ULP even when every column of V is identical. Slicing V
+    into contiguous 32-column blocks gives every 32-column tile the same BLAS
+    geometry and keeps the reference forward bitwise 32-column invariant for
+    ``test_head_dim_slices`` under ``mode=ref-fwd``.
+    """
+    d = vf.shape[-1]
+    if d <= _HEAD_SLICE_WIDTH:
+        return torch.matmul(probs, vf)
+    out = torch.empty((*probs.shape[:-1], d), dtype=probs.dtype, device=probs.device)
+    for c in range(0, d, _HEAD_SLICE_WIDTH):
+        end = min(c + _HEAD_SLICE_WIDTH, d)
+        out[..., c:end] = torch.matmul(probs, vf[..., c:end].contiguous())
+    return out
+
 
 def band_keep(mask, sq: int, sk: int, device) -> torch.Tensor:
     """Boolean [sq, sk] of positions a ``Mask`` leaves visible (cuDNN band convention)."""
@@ -76,7 +98,7 @@ def reference_attention(
     )
     if keep is not None:
         probs = probs * keep / (1.0 - p)
-    out = (probs @ vf).to(q.dtype if out_dtype is None else out_dtype)
+    out = _matmul_head_slices(probs, vf).to(q.dtype if out_dtype is None else out_dtype)
     lse_finite = row_max.squeeze(-1) + torch.log(denom.squeeze(-1))
     lse = torch.where(
         dead.squeeze(-1),

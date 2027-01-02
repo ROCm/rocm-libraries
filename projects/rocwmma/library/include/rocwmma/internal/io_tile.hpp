@@ -51,19 +51,30 @@ namespace rocwmma
         static constexpr uint32_t MinElementsPerFrag
             = Constants::AMDGCN_WAVE_SIZE * MinElementsPerThread;
 
+        // Interleaved layouts decompose fragments into mma blocks of MinBlockDim in M and N
+        // (see MmaDimSelector), so FragK must also fill one packed register per thread
+        // at MinBlockDim. E.g., 32x32x4 f16 in wave64 decomposes into 16x16x4 blocks, which
+        // need padding to 16x16x8.
+        // Exception: WaveSize x WaveSize is the register file geometry (see ApplyRegisterFile),
+        // which reinterprets the registers of other fragments and must keep its size.
+        static constexpr bool IsRegisterFileDim
+            = (FragM == Constants::AMDGCN_WAVE_SIZE) && (FragN == Constants::AMDGCN_WAVE_SIZE);
+        static constexpr uint32_t MinKDimBlock
+            = IsRegisterFileDim ? MinElementsPerThread : MinElementsPerFrag / MinBlockDim;
+
         static constexpr uint32_t MinKDimM
             = max(MinElementsPerThread, MinElementsPerFrag / next_multiple(FragM, MinBlockDim));
         static constexpr uint32_t MinKDimN
             = max(MinElementsPerThread, MinElementsPerFrag / next_multiple(FragN, MinBlockDim));
-        static constexpr uint32_t MinKDim = max(MinKDimM, MinKDimN);
+        static constexpr uint32_t MinKDim = max(max(MinKDimM, MinKDimN), MinKDimBlock);
 
         static constexpr uint32_t PadBlockM = next_multiple(FragM, MinBlockDim);
         static constexpr uint32_t PadBlockN = next_multiple(FragN, MinBlockDim);
         static constexpr uint32_t PadBlockK = next_multiple(FragK, MinKDim);
 
-        static constexpr bool doPadding = (FragM * FragK % MinElementsPerFrag)
-                                          || (FragN * FragK % MinElementsPerFrag)
-                                          || (FragM * FragN % MinElementsPerFrag);
+        static constexpr bool doPadding
+            = (FragM * FragK % MinElementsPerFrag) || (FragN * FragK % MinElementsPerFrag)
+              || (FragM * FragN % MinElementsPerFrag) || (FragK % MinKDimBlock);
 
     public:
         // Apply padding if necessary

@@ -427,7 +427,7 @@ namespace rocsparse
             const int64_t Csize = (trans_A == rocsparse_operation_none) ? m * n : k * n;
             if(Csize > 0)
             {
-                if(dense_C == nullptr && beta_device_host == nullptr)
+                if(dense_C == nullptr || beta_device_host == nullptr)
                 {
                     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_pointer);
                 }
