@@ -5,6 +5,7 @@
 
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/common/tensor_layout.hpp"
+#include "ck_tile/ops/epilogue/row_broadcast.hpp"
 #include "ck_tile/ops/epilogue/tdm_epilogue.hpp"
 
 namespace ck_tile {
@@ -205,30 +206,12 @@ struct TdmMultiDEpilogueStaged
     // that owns a column reads it. Other Ds get a placeholder.
     template <typename DsDramWindows, typename AccDstr>
     CK_TILE_DEVICE static auto load_row_broadcast_ds(const DsDramWindows& ds_dram_windows,
-                                                     const AccDstr&)
+                                                     const AccDstr& acc_dstr)
     {
-        constexpr auto n_dstr =
-            make_static_tile_distribution(detail::make_reduce_tile_distribution_encoding(
-                typename remove_cvref_t<AccDstr>::DstrEncode{}, sequence<0>{}));
         return generate_tuple(
             [&](auto i) {
                 if constexpr(IsRowBroadcastD<i.value>())
-                {
-                    // Every row of D_i is the same N-vector: read row 0. The view keeps the
-                    // kernel's N padding, so columns past N read as zero as in the full path.
-                    const auto& d_view = ds_dram_windows[i].get_bottom_tensor_view();
-                    const auto n_view  = transform_tensor_view(
-                        d_view,
-                        make_tuple(make_freeze_transform(number<0>{}),
-                                   make_pass_through_transform(
-                                       d_view.get_tensor_descriptor().get_length(number<1>{}))),
-                        make_tuple(sequence<0>{}, sequence<1>{}),
-                        make_tuple(sequence<>{}, sequence<0>{}));
-                    return load_tile(make_tile_window(n_view,
-                                                      make_tuple(number<kNPerBlock>{}),
-                                                      {ds_dram_windows[i].get_window_origin()[1]},
-                                                      n_dstr));
-                }
+                    return detail::load_row_broadcast_d<kNPerBlock>(ds_dram_windows[i], acc_dstr);
                 else
                     return number<0>{};
             },
