@@ -455,7 +455,10 @@ void testing_trsm_batched(const Arguments& arg)
     double err_host                = 0.0;
     double err_device              = 0.0;
 
-    if(arg.size_query)
+    // trsm uses its backup workspace size when the workspace is smaller than the optimal size
+    rocblas_status expected_status = rocblas_status_success;
+
+    if(arg.size_query || arg.user_allocated_workspace)
     {
         // Compute size
         CHECK_ROCBLAS_ERROR(rocblas_start_device_memory_size_query(handle));
@@ -476,8 +479,15 @@ void testing_trsm_batched(const Arguments& arg)
         size_t size;
         CHECK_ROCBLAS_ERROR(rocblas_stop_device_memory_size_query(handle, &size));
 
-        // Allocate memory
-        CHECK_ROCBLAS_ERROR(rocblas_set_device_memory_size(handle, size));
+        if(arg.size_query)
+        {
+            // Allocate memory
+            CHECK_ROCBLAS_ERROR(rocblas_set_device_memory_size(handle, size));
+        }
+        else if(size > arg.user_allocated_workspace)
+        {
+            expected_status = rocblas_status_perf_degraded;
+        }
     }
 
     if(arg.unit_check || arg.norm_check)
@@ -491,20 +501,21 @@ void testing_trsm_batched(const Arguments& arg)
             handle.pre_test(arg);
             if(!internal_api)
             {
-                DAPI_CHECK(rocblas_trsm_batched_fn,
-                           (handle,
-                            side,
-                            uplo,
-                            transA,
-                            diag,
-                            M,
-                            N,
-                            &alpha_h,
-                            dA.ptr_on_device(),
-                            lda,
-                            dXorB.ptr_on_device(),
-                            ldb,
-                            batch_count));
+                DAPI_EXPECT(expected_status,
+                            rocblas_trsm_batched_fn,
+                            (handle,
+                             side,
+                             uplo,
+                             transA,
+                             diag,
+                             M,
+                             N,
+                             &alpha_h,
+                             dA.ptr_on_device(),
+                             lda,
+                             dXorB.ptr_on_device(),
+                             ldb,
+                             batch_count));
             }
             else
             {
@@ -619,20 +630,21 @@ void testing_trsm_batched(const Arguments& arg)
             CHECK_HIP_ERROR(dXorB.transfer_from(hXorB_1));
             CHECK_HIP_ERROR(alpha_d.transfer_from(halpha));
 
-            DAPI_CHECK(rocblas_trsm_batched_fn,
-                       (handle,
-                        side,
-                        uplo,
-                        transA,
-                        diag,
-                        M,
-                        N,
-                        alpha_d,
-                        dA.ptr_on_device(),
-                        lda,
-                        dXorB.ptr_on_device(),
-                        ldb,
-                        batch_count));
+            DAPI_EXPECT(expected_status,
+                        rocblas_trsm_batched_fn,
+                        (handle,
+                         side,
+                         uplo,
+                         transA,
+                         diag,
+                         M,
+                         N,
+                         alpha_d,
+                         dA.ptr_on_device(),
+                         lda,
+                         dXorB.ptr_on_device(),
+                         ldb,
+                         batch_count));
 
             CHECK_HIP_ERROR(hXorB_1.transfer_from(dXorB));
 

@@ -30,6 +30,7 @@ rocBLAS documentation is available at
 * Fix incorrect results and GPU memory faults from `rocblas_syrk_ex` with `f32_r` compute when `n` is greater than 46340. The kernel that copies the triangle of `C` the operation must preserve computed its packed index in a 32-bit `int`, which overflows at that order. The index is now 64-bit. `syrk`, `herk`, and `herk_ex` do not reach this kernel for those sizes.
 * Fix incorrect results from complex Level 3 `trsm` (`ctrsm`, `ztrsm`), including batched and strided-batched forms, when `transA` is conjugate transpose. The block forward and backward substitution kernels conjugated the off-diagonal of `A` but inverted the diagonal without conjugating it.
 * Fix a leak of hipBLASLt matrix layouts, matmul descriptor, and preference on each `gemm_ex` solution query (`rocblas_gemm_flags_check_solution_index`) routed to hipBLASLt.
+* Fix incorrect results and GPU memory faults from Level 3 `trsm`, including batched and strided-batched forms, when the device memory of the handle is smaller than the optimal size, for example after `rocblas_set_workspace`. `trsm` then returns `rocblas_status_perf_degraded` and solves one right-hand side at a time. The backup workspace size did not include the temporary buffer that the inversion of the diagonal blocks uses, so the inversion wrote past the end of the workspace. For `rocblas_side_right`, the solver also wrote each row of `X` to a wrong offset in `B`.
 
 ## (Unreleased) rocBLAS 5.9.0
 

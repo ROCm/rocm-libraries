@@ -447,6 +447,40 @@ Tests:
   # workspace 32000000 vs 20000000 to allow non-special kernel in no tensile build
   user_allocated_workspace: [0, 32000000]
 
+# The workspace holds the inverted diagonal blocks and the trtri buffer, but not the optimal X buffer.
+# trsm then uses its backup workspace size.
+- name: trsm_backup_workspace
+  category: quick
+  function: trsm
+  side: [L, R]
+  uplo: [L, U]
+  transA: [N, C]
+  diag: [N]
+  matrix_size:
+    - { M: 1024, N: 1024, lda: 1024, ldb: 1024 }
+  alpha: [ 1 ]
+  arguments:
+    - { <<: *single_precision, user_allocated_workspace: 1000000 }
+    - { <<: *double_precision, user_allocated_workspace: 2000000 }
+
+- name: trsm_batched_backup_workspace
+  category: quick
+  function:
+    - trsm_batched
+    - trsm_strided_batched
+  side: [L, R]
+  uplo: [L, U]
+  transA: [N, C]
+  diag: [N]
+  matrix_size:
+    - { M: 1024, N: 1024, lda: 1024, ldb: 1024 }
+  alpha: [ 1 ]
+  stride_scale: [ 1 ]
+  batch_count: [ 3 ]
+  arguments:
+    - { <<: *single_precision, user_allocated_workspace: 2000000 }
+    - { <<: *double_precision, user_allocated_workspace: 4000000 }
+
 - name: trsm_medium_complex
   category: pre_checkin
   function: trsm

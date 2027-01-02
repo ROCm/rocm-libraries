@@ -1493,7 +1493,7 @@ rocblas_status special_trsm_template(rocblas_handle    handle,
                     stride_invA,
                     &beta_0<T>,
                     B,
-                    size_t(w * B_chunk_size * size_t(ldb) + j * BLOCK * size_t(ldb) + offset_Bin),
+                    size_t(w * B_chunk_size + j * BLOCK * size_t(ldb) + offset_Bin),
                     size_t(ldb),
                     stride_B,
                     batch_count)));
@@ -1808,12 +1808,13 @@ rocblas_status rocblas_internal_trsm_workspace_size(rocblas_side      side,
         x_temp_bytes_backup = BLOCK * sizeof(T) * batch_count;
     }
 
-    // X and C temporaries can share space, so the maximum size is allocated
+    // X and C temporaries can share space, so the maximum size is allocated. This also applies to the
+    // backup size, because trtri uses all of C when only the backup size is available.
     *w_x_tmp_size        = std::max(x_temp_bytes, c_temp_bytes);
     *w_x_tmp_arr_size    = BATCHED ? sizeof(T*) * batch_count : 0;
     *w_invA_size         = invA_temp_bytes;
     *w_invA_arr_size     = BATCHED ? sizeof(T*) * batch_count : 0;
-    *w_x_tmp_size_backup = x_temp_bytes_backup;
+    *w_x_tmp_size_backup = std::max(x_temp_bytes_backup, c_temp_bytes);
 
     return rocblas_status_success;
 }
