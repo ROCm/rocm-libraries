@@ -483,15 +483,23 @@ namespace TensileLite
     // check if this solution is a CU-Fallback solution for current hardware
     bool ContractionSolution::isFallbackForHW(Hardware const& hardware) const
     {
-        using std::static_pointer_cast;
+        auto amdGPU = dynamic_cast<AMDGPU const*>(&hardware);
+        if(!amdGPU)
+            return false;
+
+        // An MI300A partition runs every solution at XCC=1, including those from the MI300A tables.
+        // Not cached: SPX and partitioned devices of one process share the solution.
+        if(amdGPU->isMI300A() && amdGPU->computeUnitCount != AMDGPU::MI300ACuCount)
+            return true;
 
         // return the result if we already tested it.
         if(isFallbackCUSol != -1)
             return (isFallbackCUSol == 1);
 
         auto hw_pred
-            = static_pointer_cast<Predicates::IsSubclass<Hardware, AMDGPU>>(hardwarePredicate);
-        auto amdGPU = static_cast<AMDGPU const*>(&hardware);
+            = std::dynamic_pointer_cast<Predicates::IsSubclass<Hardware, AMDGPU>>(hardwarePredicate);
+        if(!hw_pred)
+            return false;
         // if solution is from a standard cu lib, but current HW is not, then this is a Fallback sol.
         isFallbackCUSol
             = (hw_pred->value->type() == "Processor" && !(amdGPU->isStandardCU())) ? 1 : 0;
@@ -2024,6 +2032,16 @@ namespace TensileLite
                 }
                 else
                 {
+                    // On MI300A WorkgroupMappingXCCCheck accepts every XCC, because an illegal one
+                    // launches at XCC=1. hipBLASLt asks for that itself, other callers such as
+                    // hipSPARSELt do not. Legal values are kept.
+                    auto const* gpu     = dynamic_cast<AMDGPU const*>(hardware);
+                    const bool  illegal = wgmxcc == 0 || wgmxcc > 0x3F
+                                         || (wgmxcc & (wgmxcc - 1)) != 0
+                                         || wgmxccg % static_cast<int32_t>(wgmxcc) != 0;
+                    if(illegal && param.wgmxcc() == 0 && gpu && gpu->isMI300A())
+                        wgmxcc = 1;
+
                     // Old bit layout: wgmxccg(31:22) | wgmxcc(21:16) | wgm(15:0)
                     internalArg1 = internalArg1 | (wgmxccg << 22) | (wgmxcc << 16) | (mask16 & wgm);
                 }

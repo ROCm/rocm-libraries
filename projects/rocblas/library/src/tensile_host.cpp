@@ -1418,12 +1418,13 @@ bool useHipBLASLt(const RocblasContractionProblem<Ti, To, Tc>& prob)
             return prob.handle->tryHipBLASLt();
         }
 
-        // gfx942: every input type defaults to hipBLASLt, but only on the whole-device
-        // configurations.
-        //   MI300X (304 CUs) and MI300A (228 CUs):  all types
+        // gfx942: every input type defaults to hipBLASLt on these configurations.
+        //   MI300X (304 CUs):                       all types
+        //   MI300A in SPX, TPX and CPX:             all types
         //   every other gfx942 configuration:       nothing, Tensile remains the default
-        // The CU count is the one reported for the visible device, so a partitioned
-        // MI300A or MI300X does not match 228 or 304 and keeps the Tensile default.
+        // The CU count is the one reported for the visible device, so a partition does not match
+        // 228 or 304. MI300A is recognised in every mode as an APU (integrated); hipBLASLt
+        // recognises it by PCI chip ID.
         //
         // "All types" covers every Ti this template is instantiated for: rocblas_half,
         // float, double, rocblas_float_complex, rocblas_double_complex, rocblas_bfloat16
@@ -1433,8 +1434,9 @@ bool useHipBLASLt(const RocblasContractionProblem<Ti, To, Tc>& prob)
         // gfx950 -- so a Ti == int32_t exclusion would match nothing and is not needed.
         if(arch == 942)
         {
-            const int cu_count = prob.handle->device_properties.multiProcessorCount;
-            if(cu_count != 228 && cu_count != 304)
+            const int  cu_count = prob.handle->device_properties.multiProcessorCount;
+            const bool mi300A   = prob.handle->device_properties.integrated;
+            if(cu_count != 228 && cu_count != 304 && !mi300A)
                 return false;
         }
     }

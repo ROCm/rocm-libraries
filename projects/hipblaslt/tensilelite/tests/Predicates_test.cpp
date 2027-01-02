@@ -152,6 +152,20 @@ TEST(Predicates, WorkgroupMappingXCCCheck_80CU_XCC4_Passes)
     EXPECT_TRUE((*pred)(problem)) << "80 CUs with XCC=4 should pass (80 % 4 == 0)";
 }
 
+TEST(Predicates, WorkgroupMappingXCCCheck_MI300APartitionsTreatXCCAs1)
+{
+    using namespace TensileLite;
+    using Check  = Predicates::Contraction::WorkgroupMappingXCCCheck;
+    auto problem = ContractionProblemGemm::GEMM(false, false, 1024, 1024, 1024, 1024, 1024, 1024,
+                                                 1.0, false, 1);
+    // MI300A in SPX, TPX and CPX launches these kernels at XCC=1, so XCC=8 is usable.
+    for(size_t cuCount : {228u, 76u, 38u})
+        EXPECT_TRUE(Check(std::array<int, 2>{8, -1}, cuCount, true)(problem)) << cuCount;
+    // MI300X partitions with the same CU counts keep the check.
+    for(size_t cuCount : {76u, 38u})
+        EXPECT_FALSE(Check(std::array<int, 2>{8, -1}, cuCount)(problem)) << cuCount;
+}
+
 TEST(Predicates, WorkgroupMappingXCCCheck_XCCMinus1_AlwaysPasses)
 {
     using namespace TensileLite;

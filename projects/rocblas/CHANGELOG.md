@@ -10,6 +10,10 @@ rocBLAS documentation is available at
 * `ROCBLAS_BENCH_PERF` makes `rocblas-bench` report the clocks and, for GEMM functions on gfx942 and gfx950, the efficiency against the matrix-core peak at the measured engine clock.
 * gfx1251 enabled. Level 3 `gemm`, `gemm_ex`, and the functions that internally use GEMM default to the hipBLASLt backend. gfx1251 is on the default `ROCBLAS_TENSILE_ARCH_SKIPLIST`, so Tensile library generation skips it. `ROCBLAS_USE_HIPBLASLT` continues to force or disable the hipBLASLt backend.
 
+### Changed
+
+* On MI300A in TPX or CPX mode, Level 3 `gemm`, `gemm_ex`, and the functions that internally use GEMM now default to the hipBLASLt backend for all data types, as in SPX mode. hipBLASLt loads larger kernel files than Tensile, so each process uses more host memory. `ROCBLAS_USE_HIPBLASLT=0` restores Tensile.
+
 ### Optimized
 
 * On gfx90c, GEMM now uses Tensile assembly kernels instead of the generic source kernels. gfx90c has its own logic name and selection tables, re-measured on that GPU from the gfx900 (vega10) kernels. A build that does not include the gfx90c logic still falls back to the source kernels.

@@ -50,7 +50,7 @@ namespace TensileLite
 
     /**
      * The devices a mapping is for: one kernel target, compute unit count and,
-     * where the device reports one, PCI chip ID. A mapping is tuned on one
+     * on architectures that use PciChipIdEqual, PCI chip ID. A mapping is tuned on one
      * kind of device, so another kind in the same process does not take it,
      * even where the kernel could run there.
      *
@@ -79,8 +79,13 @@ namespace TensileLite
         {
             std::string target = gpu.archName();
             target             = target.substr(0, target.find(':'));
+            // The chip ID is part of the class only where tables are matched by it. MI300A also
+            // carries one, but leaving it out keeps the names of its existing local kernel scopes.
+            auto chipId = ChipIdRegistry::supportsChipIdPredicate(gpu.processor)
+                              ? gpu.pciChipId()
+                              : std::nullopt;
             return LocalDeviceClass{
-                gpu.processor, gpu.computeUnitCount, gpu.pciChipId(), std::move(target)};
+                gpu.processor, gpu.computeUnitCount, chipId, std::move(target)};
         }
 
         bool operator==(LocalDeviceClass const& rhs) const

@@ -319,6 +319,17 @@ namespace TensileLite
         std::string deviceName;
 
         virtual bool   isStandardCU() const;
+
+        /// MI300A in any partition mode: SPX (228 CUs), TPX (76) and CPX (38) share this chip ID.
+        /// 228 CUs is enough on its own if the runtime does not report a chip ID.
+        static constexpr int MI300AChipId  = 0x74a0;
+        static constexpr int MI300ACuCount = 228;
+        bool                 isMI300A() const
+        {
+            return processor == Processor::gfx942
+                   && (computeUnitCount == MI300ACuCount || _pciChipId == MI300AChipId);
+        }
+
         virtual bool   runsKernelTargeting(Processor p) const;
         virtual size_t id() const override
         {

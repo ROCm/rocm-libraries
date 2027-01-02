@@ -202,13 +202,20 @@ namespace TensileLite
 
                 virtual bool operator()(AMDGPU const& gpu) const override
                 {
-                    return gpu.computeUnitCount == value;
+                    // Tables tuned for the whole MI300A (228 CUs) also serve its partitions.
+                    return gpu.computeUnitCount == value
+                           || (value == AMDGPU::MI300ACuCount && gpu.isMI300A());
                 }
 
                 virtual bool debugEval(AMDGPU const& gpu,
                                        std::ostream& stream) const override
                 {
-                    return debugEvalCmp(gpu, stream, "gpu", gpu.computeUnitCount, "==", "sol", value);
+                    // "is" marks an MI300A partition that matches the 228 CU tables.
+                    char const* cmp = gpu.computeUnitCount != value && (*this)(gpu)
+                                          ? "is MI300A partition of"
+                                          : "==";
+                    return debugEvalCmp(
+                        gpu, stream, "gpu", gpu.computeUnitCount, cmp, "sol", value);
                 }
             };
 

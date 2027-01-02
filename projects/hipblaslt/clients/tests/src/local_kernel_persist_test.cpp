@@ -68,7 +68,7 @@ namespace
     }
 
     // The current device's scope, e.g. gfx942_CU304 or gfx950_CU256_ID75a3.
-    // TensileLite reads a PCI chip ID on gfx950 only.
+    // The scope names a PCI chip ID on gfx950 only.
     std::string deviceScope()
     {
         int         device = 0, chip = 0;

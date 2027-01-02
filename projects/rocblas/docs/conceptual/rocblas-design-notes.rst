@@ -45,12 +45,10 @@ the data type, and the problem. The architectures which default to hipBLASLt, an
         ``f32_r``. Real single precision defaults to Tensile.
 
     * - gfx942 (MI300X, 304 CUs)
-      - ``f16_r``, ``bf16_r``, and ``f64_r``, including their mixed-precision ``gemm_ex`` forms. All other data types
-        default to Tensile.
+      - All data types.
 
-    * - gfx942 (MI300A, 228 CUs)
-      - ``f16_r``, ``bf16_r``, ``f64_r``, ``f32_r``, ``f32_c``, and ``f64_c``, including their mixed-precision
-        ``gemm_ex`` forms. All other data types default to Tensile.
+    * - gfx942 (MI300A in SPX, TPX, and CPX mode)
+      - All data types.
 
     * - All others
       - None. Tensile is always the default.
