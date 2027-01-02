@@ -583,6 +583,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     set(HIPKERNELPROVIDER_UNIT_ARCHIVE_FIXTURE_SUBDIR "unit_archive_fixture")
     set(HIPKERNELPROVIDER_UNIT_ARCHIVE_FIXTURE_BUILD_DIR
         "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/${HIPKERNELPROVIDER_UNIT_ARCHIVE_FIXTURE_SUBDIR}")
+    # pointwise_model is part authored, part generated (uhd_model_gen emits the .uhd.json
+    # with its model so `features_hash` cannot drift), so its source root is assembled in
+    # the build tree. The authored JSONs stay out of test_descriptors/ so the set is never
+    # wired directly, which would pack descriptors without their model.
+    set(HIPKERNELPROVIDER_POINTWISE_MODEL_SET "pointwise_model")
+    set(HIPKERNELPROVIDER_POINTWISE_MODEL_AUTHORED_DIR
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/integration_tests/kernel_ingestor_engine/fixtures/pointwise_model")
+    set(HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR
+        "${CMAKE_CURRENT_BINARY_DIR}/hkp-pointwise-model-source")
 
     # The same binary-to-plugin-directory offset, extended to the test descriptor trees.
     file(RELATIVE_PATH HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR
@@ -882,6 +891,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     list(APPEND CMAKE_MODULE_PATH
          "${CMAKE_CURRENT_SOURCE_DIR}/descriptor-packaging/cmake")
     include(HkpPackaging)
+    # Must precede descriptor-packaging: its staging rules depend on this target.
+    add_subdirectory(tools/uhd_model_gen)
     add_subdirectory(descriptor-packaging)
 
     # FlyDSL's pre-built objects are a bundle of the production descriptor root,
