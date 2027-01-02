@@ -79,7 +79,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     // adjacent LDS reads makes the allocator give the reads other VGPRs, so the reused registers
     // belong to WMMAs that have long completed.
     // Depths as measured on gfx1250 (clang 24): 0 for D64 M128xN64 (keeping FP16 batch within
-    // 256 VGPRs), 2 for D64 M64xN128, 4 for D128 M64xN256 and D256 M64xN64 (where 3 spills), and
+    // 256 VGPRs), 2 for D64 M64xN128, 4 for D128 M64xN256 and D256 M64xN64 (GetPvKeptVSlices), and
     // 3 for D64 M128xN128 / M64xN256, D128 M256xN128 / M128xN128 / M64xN128, and all D192 tiles
     // (M64xN64, M64xN128, M128xN64, M128xN96, and M128xN128). D192 M128xN128 (176,128 B LDS) and
     // D128 M64xN256 (286,720 B LDS) are already LDS-bound to 1 wave/SIMD on the 320 KiB arena
@@ -169,20 +169,46 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool UseM256UnifiedUnroll3()
     {
-        // Unified phase-barrier + 3-step constant-slot unrolling on unmasked M256xN128; FP16 with
-        // LSE stored retains the split LO/HI loop so ROCm 10.3 stays at zero Lo256 VGPR spills.
-        return Geometry::kM == 256 && !Problem::FmhaMask::IsMasking &&
-               !(Problem::kStoreLSE && std::is_same_v<typename Problem::QDataType, fp16_t>);
+        // Unified phase-barrier + 3-step constant-slot unrolling on unmasked M256xN128.
+        return Geometry::kM == 256 && !Problem::FmhaMask::IsMasking;
+    }
+
+    // M256xN128 with the LSE stored fills v0..v255: newer clang 24 builds flush the LDS ahead of
+    // each tensor load, which takes a VGPR of that range too. These tiles leave the row maximum
+    // and PV's V read base free to sit in v256 and up; without that the row sum spills, one reload
+    // and store a trip.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool IsLowVgprBound()
+    {
+        return Geometry::kM == 256 && Problem::kStoreLSE;
+    }
+
+    // Whether PV keeps the last WMMAs' P slices alive next to their V slices. The masked
+    // IsLowVgprBound tiles have no low VGPRs left for them.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool KeepsPvOperandA()
+    {
+        return !(IsLowVgprBound<Problem>() && Problem::FmhaMask::IsMasking);
+    }
+
+    // How many WMMAs of a PV stage, counted from its first, keep their V slice alive afterwards. A
+    // slice that is kept has to sit in v0..v255 from its LDS read on, and the slices of stage 0 are
+    // read during QK and live across the softmax. D256 M64xN64 has sixteen of them and no room in
+    // v0..v255 for the last two.
+    template <index_t Stage>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetPvKeptVSlices()
+    {
+        return Geometry::kPvWmmasPerStage - (Geometry::kHeadDimQK == 256 && Stage == 0 ? 2 : 0);
     }
 
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool UseCombinedPvQkKBase()
     {
         // Masked M256xN128 (split LO/HI loop, 474..491 VGPRs) and unified phase-barrier unmasked
-        // M256xN128 (UseM256UnifiedUnroll3: BF16 LSE/no-LSE and no-LSE FP16, fitting within the
-        // 512-VGPR 2-waves/SIMD budget with zero scratch spills once HI's 128-VGPR s_acc no longer
-        // spans a loop back-edge) share PV's pv_k0 LDS base across QK stages 0..2 via immediate DS
-        // offsets, reducing PV->QK s_wait_alu depctr_va_vdst(0) drains.
+        // M256xN128 (UseM256UnifiedUnroll3, fitting within the 512-VGPR 2-waves/SIMD budget with
+        // zero scratch spills once HI's 128-VGPR s_acc no longer spans a loop back-edge) share PV's
+        // pv_k0 LDS base across QK stages 0..2 via immediate DS offsets, reducing PV->QK
+        // s_wait_alu depctr_va_vdst(0) drains.
         return Geometry::kM == 256 && kKFootprintBytes <= 65535 &&
                (Problem::FmhaMask::IsMasking || UseM256UnifiedUnroll3<Problem>()) &&
                UseEarlyLdsBases<Problem>();
@@ -353,7 +379,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         if constexpr(UseEarlyLdsBases<Problem>())
         {
             ctx.v0 = FmhaTdmPreparedKRead::Prepare<0>(v_prev_window);
-            asm volatile("" : "+v"(ctx.v0.byte_address));
+            if constexpr(!IsLowVgprBound<Problem>())
+                asm volatile("" : "+v"(ctx.v0.byte_address));
             if constexpr(kNeedsMidTileVBase)
             {
                 ctx.v_hi = ctx.v0;

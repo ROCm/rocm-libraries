@@ -8,6 +8,7 @@
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
 #include "ck_tile/ops/fmha/block/page_block_navigator.hpp"
+#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_common.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_decode_pagedkv_policy.hpp"
 #include "ck_tile/ops/reduce/block/block_reduce.hpp"
 
@@ -134,60 +135,6 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         return v;
     }
 
-    // TDM descriptor fields of an LDS padding config
-    template <typename PaddingConfig>
-    CK_TILE_DEVICE static TDMConfig MakeTdmConfig()
-    {
-        using Raw = detail::EncodedTdmPadding<PaddingConfig>;
-        TDMConfig config;
-        config.pad_enable              = Raw::kEnabled;
-        config.pad_config.pad_amount   = Raw::kPadAmount;
-        config.pad_config.pad_interval = Raw::kPadInterval;
-        return config;
-    }
-
-    // Completes a row reduction across the lanes that hold partials of the same row. With one
-    // partial in each 16-lane half of a wave32 the halves swap them on VALU, which keeps a
-    // bpermute out of the LDS dependency queue; other layouts take block_tile_reduce_sync.
-    template <typename Tensor, typename ReduceFunc>
-    CK_TILE_DEVICE static void ReduceRowSync(Tensor& tensor, const ReduceFunc& reduce)
-    {
-        using Dstr                   = typename Tensor::StaticTileDistribution;
-        using Encode                 = typename Dstr::DstrEncode;
-        using Detail                 = typename Encode::detail;
-        constexpr index_t lane_dim   = Dstr::get_num_of_dimension_p() - 1;
-        constexpr bool paired_halves = [] {
-            index_t lane_reductions = 0;
-            bool supported          = true;
-            static_for<0, Dstr::get_num_of_dimension_r(), 1>{}([&](auto r) {
-                if constexpr(Detail::does_p_own_r_[lane_dim][r] && Encode::rs_lengths_[r] > 1)
-                {
-                    ++lane_reductions;
-                    supported &= Encode::rs_lengths_[r] == 2 &&
-                                 Detail::ps_over_rs_derivative_[lane_dim][r] == 16;
-                }
-            });
-            return supported && lane_reductions == 1;
-        }();
-        if constexpr(paired_halves)
-        {
-            using DataType = typename Tensor::DataType;
-
-            static_assert(get_warp_size() == 32);
-            static_assert(sizeof(DataType) == sizeof(int32_t));
-            static_for<0, Tensor::get_thread_buffer_size(), 1>{}([&](auto i) {
-                const auto local              = tensor.get_thread_buffer()[i];
-                const auto remote             = bit_cast<DataType>(__builtin_amdgcn_permlanex16(
-                    0, bit_cast<int32_t>(local), 0x76543210, 0xfedcba98, false, true));
-                tensor.get_thread_buffer()(i) = reduce(local, remote);
-            });
-        }
-        else
-        {
-            block_tile_reduce_sync(tensor, reduce, bool_constant<false>{});
-        }
-    }
-
     // Initial row max and row sum (there is no sink, see the static_assert above).
     template <typename RowTile>
     CK_TILE_DEVICE static void InitRowMaxSum(RowTile& m, RowTile& l)
@@ -218,7 +165,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             sequence<1>{},
             [](auto acc, auto x) { return max(acc, abs(type_convert<SMPLComputeDataType>(x))); },
             type_convert<QInputDataType>(0.f));
-        ReduceRowSync(amax, [](auto e0, auto e1) { return max(e0, e1); });
+        detail::qr_tdm_reduce_row_sync(amax, [](auto e0, auto e1) { return max(e0, e1); });
 
         auto q_scale =
             make_static_distributed_tensor<SMPLComputeDataType>(amax.get_tile_distribution());
@@ -493,9 +440,9 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         };
 
         TDMConfig tdm_config_k =
-            MakeTdmConfig<typename Policy::template LdsPaddingConfigK<Problem>>();
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
         TDMConfig tdm_config_v =
-            MakeTdmConfig<typename Policy::template LdsPaddingConfigV<Problem>>();
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         // a whole page of K and of V per tile, one TDM box each
         auto k_dram_window =
@@ -641,7 +588,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             {
                 auto m_tile = block_tile_reduce<SMPLComputeDataType>(
                     s, sequence<1>{}, f_max, -numeric<SMPLComputeDataType>::infinity());
-                ReduceRowSync(m_tile, f_max);
+                detail::qr_tdm_reduce_row_sync(m_tile, f_max);
                 m_w = max(m_w, m_tile.get_thread_buffer()[0] * s_scale);
             }
             const SMPLComputeDataType gap = m_w - m_base_w;
@@ -677,7 +624,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             {
                 auto l_tile = block_tile_reduce<SMPLComputeDataType>(
                     p_compute, sequence<1>{}, f_sum, SMPLComputeDataType{0});
-                ReduceRowSync(l_tile, f_sum);
+                detail::qr_tdm_reduce_row_sync(l_tile, f_sum);
                 l_w += l_tile.get_thread_buffer()[0];
             }
 
@@ -937,9 +884,9 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         const index_t i_page_start = logical_seqlen_k_start / kN0;
 
         TDMConfig tdm_config_k =
-            MakeTdmConfig<typename Policy::template LdsPaddingConfigK<Problem>>();
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
         TDMConfig tdm_config_v =
-            MakeTdmConfig<typename Policy::template LdsPaddingConfigV<Problem>>();
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         // The LDS may hold queued writes of the workgroup that had it before: they must be in
         // the LDS banks ahead of the wave's first transfer (see lds_flush).
@@ -1168,7 +1115,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 {
                     auto m_warp = block_tile_reduce<SMPLComputeDataType>(
                         s, sequence<1>{}, f_max, -numeric<SMPLComputeDataType>::infinity());
-                    ReduceRowSync(m_warp, f_max);
+                    detail::qr_tdm_reduce_row_sync(m_warp, f_max);
                     row_partial.get_thread_buffer()(0) = m_warp.get_thread_buffer()[0] * s_scale;
                 }
                 store_tile(max_lds_write_window, row_partial);
@@ -1217,7 +1164,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 {
                     auto l_warp = block_tile_reduce<SMPLComputeDataType>(
                         p_compute, sequence<1>{}, f_sum, SMPLComputeDataType{0});
-                    ReduceRowSync(l_warp, f_sum);
+                    detail::qr_tdm_reduce_row_sync(l_warp, f_sum);
                     row_partial.get_thread_buffer()(0) = l_warp.get_thread_buffer()[0];
                 }
                 store_tile(sum_lds_write_window, row_partial);

@@ -281,10 +281,15 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         constexpr auto b_warp_y_index_zeros = uniform_sequence_gen_t<BWarpDstr::NDimY, 0>{};
 
         // Keep both V (SRC0) and P (SRC1) slices of recent WMMAs alive across adjacent LDS reads
-        // so register reuse does not trigger s_wait_alu va_vdst(0) WAR drains.
+        // so register reuse does not trigger s_wait_alu va_vdst(0) WAR drains. keeps_v(w): WMMA w
+        // of the stage is one of them.
         constexpr index_t kKeepDepth = Policy::template GetWmmaSourceKeepDepth<Problem>();
-        constexpr index_t kPvW       = Schedule::kPvWmmasPerStage;
-        constexpr index_t kHalfW     = kPvW / BlockGemm::MIterPerWarp;
+        constexpr bool kKeepA    = kKeepDepth >= 1 && Policy::template KeepsPvOperandA<Problem>();
+        constexpr index_t kPvW   = Schedule::kPvWmmasPerStage;
+        constexpr index_t kHalfW = kPvW / BlockGemm::MIterPerWarp;
+        constexpr auto keeps_v   = [](index_t w) {
+            return w >= 0 && w < Policy::template GetPvKeptVSlices<Stage>();
+        };
         [[maybe_unused]] BWarpTensor pv_keep_b;
         [[maybe_unused]] BWarpTensor pv_keep_b2;
         [[maybe_unused]] BWarpTensor pv_keep_b3;
@@ -293,15 +298,15 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         [[maybe_unused]] AWarpTensor pv_keep_a1;
         auto emit_wmma = [&](auto, auto wmma) {
             constexpr index_t ordinal = decltype(wmma)::value;
-            if constexpr(kKeepDepth >= 1 && ordinal > 0)
+            if constexpr(kKeepDepth >= 1 && keeps_v(ordinal - 1))
                 Policy::KeepFragmentAlive(pv_keep_b.get_thread_buffer());
-            if constexpr(kKeepDepth >= 2 && ordinal > 1)
+            if constexpr(kKeepDepth >= 2 && keeps_v(ordinal - 2))
                 Policy::KeepFragmentAlive(pv_keep_b2.get_thread_buffer());
-            if constexpr(kKeepDepth >= 3 && ordinal > 2)
+            if constexpr(kKeepDepth >= 3 && keeps_v(ordinal - 3))
                 Policy::KeepFragmentAlive(pv_keep_b3.get_thread_buffer());
-            if constexpr(kKeepDepth >= 4 && ordinal > 3)
+            if constexpr(kKeepDepth >= 4 && keeps_v(ordinal - 4))
                 Policy::KeepFragmentAlive(pv_keep_b4.get_thread_buffer());
-            if constexpr(kKeepDepth >= 1 && BlockGemm::MIterPerWarp > 1 && ordinal >= kHalfW &&
+            if constexpr(kKeepA && BlockGemm::MIterPerWarp > 1 && ordinal >= kHalfW &&
                          ordinal < kHalfW + kKeepDepth)
                 Policy::KeepFragmentAlive(pv_keep_a0.get_thread_buffer());
             constexpr index_t d_msb       = ordinal / Policy::OutputFragments::kNumN;
@@ -333,23 +338,23 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             if constexpr(kKeepDepth >= 2 && ordinal > 0)
                 pv_keep_b2 = pv_keep_b;
             pv_keep_b = b_warp_tensor;
-            if constexpr(kKeepDepth >= 1 && BlockGemm::MIterPerWarp > 1 && ordinal == kHalfW - 1)
+            if constexpr(kKeepA && BlockGemm::MIterPerWarp > 1 && ordinal == kHalfW - 1)
                 pv_keep_a0 = a_warp_tensor;
-            if constexpr(kKeepDepth >= 1 && ordinal == kPvW - 1)
+            if constexpr(kKeepA && ordinal == kPvW - 1)
                 pv_keep_a1 = a_warp_tensor;
         };
 
         Policy::template RunPvScheduledStageWithWmma<Stage, Mode, Problem>(
             next_b_block_tensor, b_lds_window, emit_wmma, emit_rescale, prepared_pv);
-        if constexpr(kKeepDepth >= 1)
+        if constexpr(kKeepDepth >= 1 && keeps_v(kPvW - 1))
             Policy::KeepFragmentAlive(pv_keep_b.get_thread_buffer());
-        if constexpr(kKeepDepth >= 2 && kPvW > 1)
+        if constexpr(kKeepDepth >= 2 && keeps_v(kPvW - 2))
             Policy::KeepFragmentAlive(pv_keep_b2.get_thread_buffer());
-        if constexpr(kKeepDepth >= 3 && kPvW > 2)
+        if constexpr(kKeepDepth >= 3 && keeps_v(kPvW - 3))
             Policy::KeepFragmentAlive(pv_keep_b3.get_thread_buffer());
-        if constexpr(kKeepDepth >= 4 && kPvW > 3)
+        if constexpr(kKeepDepth >= 4 && keeps_v(kPvW - 4))
             Policy::KeepFragmentAlive(pv_keep_b4.get_thread_buffer());
-        if constexpr(kKeepDepth >= 1)
+        if constexpr(kKeepA)
             Policy::KeepFragmentAlive(pv_keep_a1.get_thread_buffer());
     }
 
@@ -1308,9 +1313,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     // 8-wave M256xN128 3-slot LDS 1-barrier pipeline (LO waves 0..3 / HI waves 4..7).
     // Pairs PV(u-1) + QK(u) (128 WMMAs, priority 2) against the peer half's Softmax (~800
     // VALU/TRANS cycles, priority 0) across one hardware barrier per 128-column KV tile over a
-    // shared 3-slot K+V LDS ring: unmasked BF16 and no-LSE FP16 run a unified one-sided
-    // PhaseBarrier + 3-step constant-slot unrolled loop (UseM256UnifiedUnroll3), while masked
-    // and LSE-storing FP16 variants run split anti-phase LO/HI loops.
+    // shared 3-slot K+V LDS ring: unmasked variants run a unified one-sided PhaseBarrier + 3-step
+    // constant-slot unrolled loop (UseM256UnifiedUnroll3), masked ones split anti-phase LO/HI
+    // loops.
     template <typename QDramBlockWindowTmp,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
@@ -1644,8 +1649,10 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             auto p_out = MakePForGemm1<decltype(gemm_1)>(s_new);
             // Materialize m and l alongside p_out before the scheduling fence so the HI wave's
             // row-sum reduction cannot sink across the 128-WMMA PV+QK block and keep 64 FP32
-            // exp2 temporaries live across mainloop.
-            Policy::MaterializeFragment(m.get_thread_buffer());
+            // exp2 temporaries live across mainloop. m is final since Part01 and has nothing to
+            // sink.
+            if constexpr(!Policy::template IsLowVgprBound<Problem>())
+                Policy::MaterializeFragment(m.get_thread_buffer());
             Policy::MaterializeFragment(l.get_thread_buffer());
             Policy::MaterializeFragment(p_out.get_thread_buffer());
             __builtin_amdgcn_sched_barrier(0);

@@ -64,7 +64,7 @@ struct FmhaFwdPagedKVKernel
         detail::uses_tdm_affine_dram_path_v<FmhaPipeline>;
     static constexpr bool kUsesFixedSegmentedLdsArena =
         detail::uses_fixed_segmented_lds_arena_v<FmhaPipeline>;
-    static constexpr index_t kAsyncOStoreBytes = 16;
+    static constexpr index_t kAsyncOStoreBytes = kFmhaOTileAsyncStoreBytes;
     // O is staged in the K0 LDS slot and copied out with async LDS-to-global stores when the
     // O layout allows it (see operator()); other layouts use EpiloguePipeline. The stores go
     // out in bursts of 8 per lane, which the M64 / V64 tile does not fill.
@@ -1609,7 +1609,7 @@ struct FmhaFwdPagedKVKernel
                kargs.stride_o >= 0 && kargs.stride_o % kAsyncOStoreVec == 0 &&
                tile_span_bytes <= (uint64_t{1} << 32))
             {
-                fmha_tdm_sched_store_o_tile_async_from_lds<FmhaPipeline, kAsyncOStoreBytes>(
+                fmha_tdm_sched_store_o_tile_async_from_lds<FmhaPipeline>(
                     smem_ptr + FmhaPipeline::Policy::GetLdsOffsetK0(),
                     o_tile_ptr,
                     kargs.stride_o,

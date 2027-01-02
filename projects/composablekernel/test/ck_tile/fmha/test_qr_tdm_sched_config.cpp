@@ -476,19 +476,18 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_EQ(Pipeline::GetSmemSize(), 215040);
     EXPECT_LE(P::template GetSmemSizeQ<Problem>(), P::kLdsArenaSize - P::kLdsOffsetV1);
     EXPECT_EQ((P::template GetWmmaSourceKeepDepth<Problem>()), 3);
-    constexpr bool kExpectUnifiedWithLse = !std::is_same_v<typename Problem::QDataType, fp16_t>;
-    using NoLseProblem                   = typename TypeParam::NoLseProblem;
+    using NoLseProblem = typename TypeParam::NoLseProblem;
     static_assert(Problem::kStoreLSE && Problem::Traits::kStoreLSE);
     static_assert(!NoLseProblem::kStoreLSE && !NoLseProblem::Traits::kStoreLSE);
     static_assert(!std::is_aggregate_v<typename P::UniformWarpId>);
     static_assert(!std::is_default_constructible_v<typename P::UniformWarpId>);
     static_assert(!std::is_constructible_v<typename P::UniformWarpId, int>);
-    static_assert(P::template UseM256UnifiedUnroll3<Problem>() == kExpectUnifiedWithLse);
-    static_assert(P::template UseCombinedPvQkKBase<Problem>() == kExpectUnifiedWithLse);
+    static_assert(P::template UseM256UnifiedUnroll3<Problem>());
+    static_assert(P::template UseCombinedPvQkKBase<Problem>());
     static_assert(P::template UseM256UnifiedUnroll3<NoLseProblem>());
     static_assert(P::template UseCombinedPvQkKBase<NoLseProblem>());
-    EXPECT_EQ((P::template UseM256UnifiedUnroll3<Problem>()), kExpectUnifiedWithLse);
-    EXPECT_EQ((P::template UseCombinedPvQkKBase<Problem>()), kExpectUnifiedWithLse);
+    EXPECT_TRUE((P::template UseM256UnifiedUnroll3<Problem>()));
+    EXPECT_TRUE((P::template UseCombinedPvQkKBase<Problem>()));
     EXPECT_TRUE((P::template UseM256UnifiedUnroll3<NoLseProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<NoLseProblem>()));
     EXPECT_TRUE(P::kUseAsymmetricWavePriority);
@@ -523,15 +522,13 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     using GenericUnmaskedNoLseProblem =
         MaskProblem<NoLseProblem, GenericAttentionMask<false, false>>;
     static_assert(!GenericUnmaskedProblem::FmhaMask::IsMasking);
-    static_assert(P::template UseM256UnifiedUnroll3<GenericUnmaskedProblem>() ==
-                  kExpectUnifiedWithLse);
-    static_assert(P::template UseCombinedPvQkKBase<GenericUnmaskedProblem>() ==
-                  kExpectUnifiedWithLse);
+    static_assert(P::template UseM256UnifiedUnroll3<GenericUnmaskedProblem>());
+    static_assert(P::template UseCombinedPvQkKBase<GenericUnmaskedProblem>());
     static_assert(P::template UseM256UnifiedUnroll3<GenericUnmaskedNoLseProblem>());
     static_assert(P::template UseCombinedPvQkKBase<GenericUnmaskedNoLseProblem>());
     EXPECT_TRUE((P::template IsSupportedProblem<GenericUnmaskedProblem>()));
-    EXPECT_EQ((P::template UseM256UnifiedUnroll3<GenericUnmaskedProblem>()), kExpectUnifiedWithLse);
-    EXPECT_EQ((P::template UseCombinedPvQkKBase<GenericUnmaskedProblem>()), kExpectUnifiedWithLse);
+    EXPECT_TRUE((P::template UseM256UnifiedUnroll3<GenericUnmaskedProblem>()));
+    EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericUnmaskedProblem>()));
     EXPECT_TRUE((P::template UseM256UnifiedUnroll3<GenericUnmaskedNoLseProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericUnmaskedNoLseProblem>()));
     EXPECT_TRUE((P::template IsSupportedProblem<SimplifiedMaskedProblem>()));
@@ -545,6 +542,16 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<SimplifiedMaskedProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericCausalProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericWindowProblem>()));
+
+    // The LSE fills v0..v255; under a mask PV's P slices are not kept there either.
+    EXPECT_TRUE((P::template IsLowVgprBound<Problem>()));
+    EXPECT_TRUE((P::template IsLowVgprBound<SimplifiedMaskedProblem>()));
+    EXPECT_FALSE((P::template IsLowVgprBound<NoLseProblem>()));
+    EXPECT_FALSE((P::template IsLowVgprBound<SimplifiedMaskedNoLseProblem>()));
+    EXPECT_TRUE((P::template KeepsPvOperandA<Problem>()));
+    EXPECT_FALSE((P::template KeepsPvOperandA<SimplifiedMaskedProblem>()));
+    EXPECT_FALSE((P::template KeepsPvOperandA<GenericCausalProblem>()));
+    EXPECT_TRUE((P::template KeepsPvOperandA<SimplifiedMaskedNoLseProblem>()));
 
     using Epilogue =
         Default2DEpilogue<Default2DEpilogueProblem<float, typename Problem::ODataType, true, true>>;
