@@ -1756,7 +1756,11 @@ the trainer, and the runtime compute the same number.
      declared (padded) dims, as its work does, and a paged KV cache `[blocks, heads, block size, D]`
      counts `B × heads × keys × D` for the keys the graph declares (the work's keys), not its spare
      blocks, which no sequence of the graph uses, and never more than the cache holds, since each
-     tensor counts once (revision 2; a cache whose keys cannot be inferred counts in full). Absent
+     tensor counts once (revision 2; a cache whose keys cannot be inferred counts in full). When
+     several attention nodes read one cache as a paged cache, the largest `B × heads × keys × D` among
+     those whose keys can be inferred counts, in any node order. Until then the first node decided; the
+     count was corrected without a revision bump because every engine that serves attention declines a
+     graph of more than one node, so no shipped model read it. Absent
      when any non-virtual tensor's footprint is
      unknown — missing or negative dims, or an unset data type. A zero-extent tensor contributes 0.
    - **Allocation size** — strides, alignment, rounding, and workspace, in whole bytes. What corpus
@@ -1857,7 +1861,8 @@ feature-semantics revision covers that half of the contract.
   read it. The one signature such an addition changes is one that branches on absence (`present`,
   `value_or_default`); that is a coverage change, like an additive descriptor revision
   ([Section 8.1](#81-descriptor-versions-and-uhd-coupling)), answered by regenerating rather than by
-  refusing.
+  refusing. A correction that changes values only for graphs that no engine serves does not bump
+  either: no shipped model could have read them.
 - **A test enforces it.** The golden FLOP and feature values sit beside an assertion on the revision, so
   changing a golden value fails until the revision and the assertion move together.
 - **A re-stamp is offline.** `uhd_gen restamp` moves a model's recorded revision forward without

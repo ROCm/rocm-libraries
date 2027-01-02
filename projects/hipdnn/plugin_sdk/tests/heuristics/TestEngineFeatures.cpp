@@ -1575,6 +1575,80 @@ TEST(TestEngineFeatures, BackwardConventionsOfRevisionTwo)
                      (768.0 + 384.0 + 768.0 + 1536.0 + 6.0 + 6.0 + 48.0) * 2.0);
 }
 
+// Two attention nodes can read one paged cache and declare different batches and key counts. The
+// cache counts once, at the largest B x heads x keys x D and never more than it holds, whichever
+// node comes first (RFC 0019 section 6.8, rule 6).
+TEST(TestEngineFeatures, SharedPagedCacheBytesDoNotDependOnNodeOrder)
+{
+    // A node that reads the cache for batch sequences of pages x 4 keys.
+    struct Reader
+    {
+        int64_t batch;
+        int64_t pages;
+    };
+    const auto sharedCache = [](int64_t blocks, const Reader& first, const Reader& second) {
+        GraphT graph;
+        addTensor(graph, 2, {blocks, 2, 4, 16});
+        addTensor(graph, 3, {blocks, 2, 4, 32});
+        int64_t uid = 10;
+        for(const auto& reader : {first, second})
+        {
+            auto sdpa = attention();
+            sdpa.q_tensor_uid = uid++;
+            sdpa.o_tensor_uid = uid++;
+            sdpa.page_table_k_tensor_uid = uid++;
+            sdpa.page_table_v_tensor_uid = uid++;
+            addTensor(graph, sdpa.q_tensor_uid, {reader.batch, 8, 3, 16});
+            addTensor(graph, sdpa.o_tensor_uid, {reader.batch, 8, 3, 32});
+            addTensor(graph, *sdpa.page_table_k_tensor_uid, {reader.batch, 1, reader.pages, 1});
+            addTensor(graph, *sdpa.page_table_v_tensor_uid, {reader.batch, 1, reader.pages, 1});
+            addNode(graph, sdpa, DataType::FLOAT);
+        }
+        return features(graph);
+    };
+
+    struct Case
+    {
+        const char* name;
+        int64_t blocks;
+        Reader a;
+        Reader b;
+        double elements; // Q, O and the two tables of both nodes, then K and V
+    };
+    const std::vector<Case> cases{
+        // K is 2 x 2 x 12 x 16; the cache has spare blocks, so counting it in full would differ.
+        {"different keys",
+         10,
+         {2, 1},
+         {2, 3},
+         2 * 768.0 + 2 * 1536.0 + 2 * 2.0 + 2 * 6.0 + 768.0 + 1536.0},
+        // K is 4 x 2 x 4 x 16, more than the 1 x 2 x 12 x 16 of the node with more keys.
+        {"different batches",
+         10,
+         {1, 3},
+         {4, 1},
+         384.0 + 1536.0 + 768.0 + 3072.0 + 2 * 3.0 + 2 * 4.0 + 512.0 + 1024.0},
+        // The same nodes on a cache of 2 blocks: K is 2 x 2 x 4 x 16, all it holds.
+        {"small cache",
+         2,
+         {1, 3},
+         {4, 1},
+         384.0 + 1536.0 + 768.0 + 3072.0 + 2 * 3.0 + 2 * 4.0 + 256.0 + 512.0},
+    };
+    for(const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        const double bytes = c.elements * 2.0; // half precision
+        for(const auto& published :
+            {sharedCache(c.blocks, c.a, c.b), sharedCache(c.blocks, c.b, c.a)})
+        {
+            EXPECT_DOUBLE_EQ(published.at("graph.logical_bytes").get<double>(), bytes);
+            EXPECT_DOUBLE_EQ(published.at("graph.arithmetic_intensity").get<double>(),
+                             published.at("graph.flops").get<double>() / bytes);
+        }
+    }
+}
+
 /// The key a reference keeps for query row @p row, as CpuFpReferenceSdpa masks (SEM-001).
 bool referenceKeeps(
     const DiagonalBandParams& band, int64_t row, int64_t key, int64_t sq, int64_t sk)
@@ -1772,7 +1846,9 @@ TEST(TestEngineFeatures, WorkModelMatchesEveryGoldenCount)
     // model once counted, are no longer counted without a bump: no engine serves them, and
     // their training rows are re-collected (RFC 0019 section 6.8). Revision 2 changed the SDPA
     // backward count, max-pool backward and a paged cache's bytes
-    // (BackwardConventionsOfRevisionTwo).
+    // (BackwardConventionsOfRevisionTwo). A paged cache shared by several attention nodes later
+    // got the same bytes in any node order without a bump: every attention engine declines a
+    // graph of more than one node, so no shipped model read the old value.
     EXPECT_EQ(hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION, 2);
     struct Case
     {
