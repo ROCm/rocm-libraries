@@ -75,6 +75,16 @@ else()
     message(STATUS "hipDNN: kernel ingestor disabled")
 endif()
 
+option(HIPDNN_ENABLE_SPECIALIZED_OPS
+    "Enable specialized frontend op wrappers (for example megakernel decode)" OFF
+)
+if(HIPDNN_ENABLE_SPECIALIZED_OPS)
+    message(STATUS "hipDNN: specialized ops enabled")
+    add_compile_definitions(HIPDNN_ENABLE_SPECIALIZED_OPS)
+else()
+    message(STATUS "hipDNN: specialized ops disabled")
+endif()
+
 # uhd_gen's tests (tools/CMakeLists.txt) and TestUhdGenArtifact skip when the trainer's Python
 # dependencies or hipdnn_uhd_features are missing, so a local build without them still passes.
 # Set in CI so a missing prerequisite fails configure or the test instead of passing silently.
