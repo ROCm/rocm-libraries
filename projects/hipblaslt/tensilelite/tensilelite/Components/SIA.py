@@ -26,7 +26,7 @@ from rocisa.base import Item
 from rocisa.code import Module, TextBlock, LogicalLeaf
 from rocisa.container import DSModifiers, HolderContainer, replaceHolder
 
-from rocisa.instruction import SWaitCnt, SWaitAlu, DSStoreB128, DSStoreB64, DSStoreB32
+from rocisa.instruction import SWaitCnt, SWaitAlu, DSStoreB128, DSStoreB64, DSStoreB32, VAddCCOU32
 
 from ..ir import sched_is_tensor_load_to_lds, sched_is_ds_store_b128, sched_is_waitcnt
 from ..ir import sched_is_module, sched_rocisa_view
@@ -667,10 +667,15 @@ def appendInstToSchedSIA3(writer, kernel, numEmptyGlobalReadIncCode, globalReadI
 
     globalReadIncItems = globalReadIncACode.flatitems() + globalReadIncBCode.flatitems()
     numMfmaToSched = roundUp(numInst/numInstPerMfma)
+    count = 0
     for j in range(numMfmaToSched):
         imod = Module()
-        count = 0
-        while globalReadIncItems and count < numInstPerMfma:
+        # A v_addc reads the carry its v_add left in VCC, and what is scheduled between two
+        # chunks may write VCC. So the pair stays in one chunk, at the cost of the next one.
+        # The type is read through sched_rocisa_view, so a v_addc that is a logical leaf counts too.
+        count = max(count - numInstPerMfma, 0)
+        while globalReadIncItems and \
+              (count < numInstPerMfma or isinstance(sched_rocisa_view(globalReadIncItems[0]), VAddCCOU32)):
             tempInst = globalReadIncItems.pop(0)
             imod.add(tempInst)
             if countInstruction(tempInst):
