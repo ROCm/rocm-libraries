@@ -80,6 +80,7 @@ namespace rocwmma
                 constexpr auto KDim     = std::is_same_v<MatrixT, accumulator> ? BlockM : BlockK;
 
                 using detail::MaxVWSelector;
+                using detail::MmaDimInputSelector;
                 using detail::MmaDimSelector;
                 using Scheduler = DummyCoopScheduler<WaveCount>;
 
@@ -97,7 +98,11 @@ namespace rocwmma
                                  : 1u)
                           : (std::is_same<DataLayoutT, col_major>::value ? ExpectMaxVW : 1u);
 
-                constexpr auto ExpectMmaDim = MmaDimSelector<BlockDim, DataT>::Result;
+                // matrix_a and matrix_b may widen MmaDim for wave-wide, small-K blocks
+                constexpr auto ExpectMmaDim
+                    = std::is_same_v<MatrixT, accumulator>
+                          ? MmaDimSelector<BlockDim, DataT>::Result
+                          : MmaDimInputSelector<BlockDim, KDim, DataT, WaveCount>::Result;
 
                 using IOLayout = IOLayout<MatrixT, BlockDim, KDim, DataT, DataLayoutT, Scheduler>;
                 using IOLayoutInt
