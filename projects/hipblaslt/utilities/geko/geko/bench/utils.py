@@ -19,7 +19,7 @@ import io
 import re
 
 from pathlib import Path
-from geko.constants import GEMM_FIELDS, PERF_FIELDS
+from geko.constants import GEMM_FIELDS, PERF_FIELDS, canonical_arch
 import logging
 
 logger = logging.getLogger("GEKO")
@@ -156,6 +156,42 @@ def as_dashboard_format(df: pd.DataFrame) -> pd.DataFrame:
     )
     df.rename(columns={"kernel": "solution_name", "solutionIdx": "solution_index"}, inplace=True)
     return df
+
+def resolve_match_table_path(
+    hipblaslt_path: str | Path,
+    *,
+    arch: str | None = None,
+) -> Path:
+    """Resolve MatchTable*.yaml under a hipBLASLt build's device-library dir.
+
+    Solo builds write plain ``MatchTable.yaml``. Multi-group builds write
+    ``MatchTable.yaml`` for the base group and ``MatchTable_<stepping>.yaml``
+    for stepping groups such as ``gfx1250-strict``. When suffixed tables exist,
+    prefer ``MatchTable_<arch>.yaml`` matching ``arch`` (or the detected host
+    GPU architecture when ``arch`` is omitted), falling back to ``MatchTable.yaml``.
+    """
+    device_lib_dir = Path(hipblaslt_path) / "build/release/device-library"
+    default_path = device_lib_dir / "MatchTable.yaml"
+    if not device_lib_dir.is_dir() or not any(device_lib_dir.glob("MatchTable_*.yaml")):
+        return default_path
+
+    target_arch = arch.strip() if arch and arch.strip() else None
+    if target_arch is None:
+        try:
+            from tensilelite.GpuArch import detect_gpu_arch
+
+            target_arch = detect_gpu_arch()
+        except ImportError:
+            target_arch = None
+
+    if target_arch:
+        bare = canonical_arch(target_arch.split("[")[0].split(":")[0].strip())
+        base = bare.split("_")[0].strip().lower()
+        candidate = device_lib_dir / f"MatchTable_{base}.yaml"
+        if candidate.is_file():
+            return candidate
+    return default_path
+
 
 def update_lib_source(df: pd.DataFrame, match_table_path: str | Path) -> pd.DataFrame:
     """Inserting a lib_source column to DataFrame showing the source of the libraries
