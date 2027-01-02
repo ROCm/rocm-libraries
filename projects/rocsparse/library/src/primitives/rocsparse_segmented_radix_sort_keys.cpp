@@ -28,6 +28,22 @@
 
 #include <rocprim/rocprim.hpp>
 
+namespace
+{
+    using keys_config         = rocsparse::primitives::segmented_radix_sort_keys_config;
+    using keys_rocprim_config = rocprim::segmented_radix_sort_config<
+        7,
+        rocprim::kernel_config<keys_config::block_size, keys_config::items_per_thread>,
+        rocprim::WarpSortConfig<8, 8, 256, 5, 16, 16, 256>,
+        1>;
+
+    static_assert(keys_rocprim_config::warp_sort_config::logical_warp_size_small
+                          <= keys_config::block_size
+                      && keys_rocprim_config::warp_sort_config::logical_warp_size_medium
+                             <= keys_config::block_size,
+                  "the warp sort must not give a segment more threads than one block");
+}
+
 template <typename K, typename I>
 rocsparse_status
     rocsparse::primitives::segmented_radix_sort_keys_buffer_size(rocsparse_handle handle,
@@ -35,28 +51,26 @@ rocsparse_status
                                                                  size_t           segments,
                                                                  uint32_t         startbit,
                                                                  uint32_t         endbit,
-                                                                 size_t*          buffer_size)
+                                                                 size_t*          buffer_size,
+                                                                 bool using_double_buffers)
 {
     ROCSPARSE_ROUTINE_TRACE;
 
-    using config
-        = rocprim::segmented_radix_sort_config<7,
-                                               rocprim::kernel_config<256, 16>,
-                                               rocprim::WarpSortConfig<8, 8, 256, 5, 16, 16, 256>,
-                                               1>;
+    // rocPRIM reserves temporary keys when the double buffer holds null pointers.
+    K* ptr = using_double_buffers ? reinterpret_cast<K*>(0x4) : nullptr;
 
-    rocprim::double_buffer<K> rocprim_keys(nullptr, nullptr);
+    rocprim::double_buffer<K> rocprim_keys(ptr, ptr);
 
-    RETURN_IF_HIP_ERROR(rocprim::segmented_radix_sort_keys<config>(nullptr,
-                                                                   *buffer_size,
-                                                                   rocprim_keys,
-                                                                   length,
-                                                                   segments,
-                                                                   (const I*)nullptr,
-                                                                   (const I*)nullptr,
-                                                                   startbit,
-                                                                   endbit,
-                                                                   handle->stream));
+    RETURN_IF_HIP_ERROR(rocprim::segmented_radix_sort_keys<keys_rocprim_config>(nullptr,
+                                                                                *buffer_size,
+                                                                                rocprim_keys,
+                                                                                length,
+                                                                                segments,
+                                                                                (const I*)nullptr,
+                                                                                (const I*)nullptr,
+                                                                                startbit,
+                                                                                endbit,
+                                                                                handle->stream));
 
     return rocsparse_status_success;
 }
@@ -77,22 +91,16 @@ rocsparse_status rocsparse::primitives::segmented_radix_sort_keys(rocsparse_hand
 
     rocprim::double_buffer<K> rocprim_keys(keys.current(), keys.alternate());
 
-    using config
-        = rocprim::segmented_radix_sort_config<7,
-                                               rocprim::kernel_config<256, 16>,
-                                               rocprim::WarpSortConfig<8, 8, 256, 5, 16, 16, 256>,
-                                               1>;
-
-    RETURN_IF_HIP_ERROR(rocprim::segmented_radix_sort_keys<config>(buffer,
-                                                                   buffer_size,
-                                                                   rocprim_keys,
-                                                                   length,
-                                                                   segments,
-                                                                   begin_offsets,
-                                                                   end_offsets,
-                                                                   startbit,
-                                                                   endbit,
-                                                                   handle->stream));
+    RETURN_IF_HIP_ERROR(rocprim::segmented_radix_sort_keys<keys_rocprim_config>(buffer,
+                                                                                buffer_size,
+                                                                                rocprim_keys,
+                                                                                length,
+                                                                                segments,
+                                                                                begin_offsets,
+                                                                                end_offsets,
+                                                                                startbit,
+                                                                                endbit,
+                                                                                handle->stream));
     if(keys.current() != rocprim_keys.current())
     {
         keys.swap();
@@ -217,7 +225,8 @@ rocsparse_status rocsparse::primitives::sort_csr_column_indices(rocsparse_handle
             size_t           segments,                                              \
             uint32_t         startbit,                                              \
             uint32_t         endbit,                                                \
-            size_t * buffer_size);                                                  \
+            size_t * buffer_size,                                                   \
+            bool using_double_buffers);                                             \
     template rocsparse_status rocsparse::primitives::segmented_radix_sort_keys(     \
         rocsparse_handle      handle,                                               \
         double_buffer<KTYPE>& keys,                                                 \
