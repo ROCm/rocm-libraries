@@ -923,7 +923,8 @@ namespace origami
 
         int getLocalReadQueueFullStallCycles(int currentCycle, std::queue<int>& fifo, int bpRead, int numWaves, int lrStallLatencyBuffer)
         {
-            int lengthOfQueuePerWave = 16 / numWaves;
+            // A length of zero makes an empty queue look full.
+            int lengthOfQueuePerWave = std::max(16 / std::max(numWaves, 1), 1);
             int finalCycle = currentCycle + lrStallLatencyBuffer;
             if (fifo.size() < lengthOfQueuePerWave) {
                 fifo.push(finalCycle);
