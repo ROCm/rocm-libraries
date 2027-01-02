@@ -54,6 +54,7 @@ namespace hipblaslt_py
         require_device();
         HIPBLASLT_CHECK(hipblasLtCreate(&h_));
         ++live_handles;
+        hipGetDevice(&device_);
 
         // The loaded-version check needs a handle, so the first one in the process runs it
         // (hipblaslt._loader.check_loaded_version); import never creates one.
@@ -92,6 +93,13 @@ namespace hipblaslt_py
 
     void Handle::close()
     {
+        // Wait for a matmul using the handle without the GIL, then destroy it with the GIL held,
+        // so no other call (which needs the GIL) can be using it either.
+        std::unique_lock<std::mutex> lock(busy_, std::defer_lock);
+        {
+            nb::gil_scoped_release release;
+            lock.lock();
+        }
         check_status(release(), "hipblasLtDestroy");
     }
 
@@ -103,6 +111,8 @@ namespace hipblaslt_py
     }
 
     MatmulDesc::MatmulDesc(hipblasComputeType_t compute_type, hipDataType scale_type)
+        : compute_type_(compute_type)
+        , scale_type_(scale_type)
     {
         HIPBLASLT_CHECK(hipblasLtMatmulDescCreate(&d_, compute_type, scale_type));
     }
@@ -508,7 +518,13 @@ namespace
                 // hipBLASLt reads and writes through pointers of the attribute's C type.
                 alignas(8) std::array<unsigned char, 8> buf  = bytes;
                 std::string                             call = "set_attribute(" + name + ")";
-                hipblaslt_py::check_status(set(self.raw(), attr, buf.data(), size), call.c_str());
+                hipblasStatus_t                         status;
+                {
+                    nb::gil_scoped_release      release;
+                    std::lock_guard<std::mutex> lock(self.mutex());
+                    status = set(self.raw(), attr, buf.data(), size);
+                }
+                hipblaslt_py::check_status(status, call.c_str());
             },
             nb::arg("attr"),
             nb::arg("value").none(),
@@ -522,8 +538,13 @@ namespace
                 alignas(8) std::array<unsigned char, 8> buf{};
                 size_t                                  written = 0;
                 std::string                             call    = "get_attribute(" + name + ")";
-                hipblaslt_py::check_status(
-                    get(self.raw(), attr, buf.data(), kind_size(t.kind), &written), call.c_str());
+                hipblasStatus_t                         status;
+                {
+                    nb::gil_scoped_release      release;
+                    std::lock_guard<std::mutex> lock(self.mutex());
+                    status = get(self.raw(), attr, buf.data(), kind_size(t.kind), &written);
+                }
+                hipblaslt_py::check_status(status, call.c_str());
                 return decode(t, buf.data());
             },
             nb::arg("attr"),
@@ -551,7 +572,8 @@ void init_descriptors(nb::module_& m)
                 return self;
             },
             nb::rv_policy::reference)
-        .def("__exit__", [](Handle& self, nb::args) { self.close(); });
+        .def("__exit__", [](Handle& self, nb::args) { self.close(); })
+        .def_prop_ro("in_use", &Handle::in_use, "Whether a matmul is using the handle now.");
     m.def("_live_handles",
           &Handle::live,
           "Test hook: how many Handles are open, counting ones a failed constructor created.");
@@ -561,8 +583,10 @@ void init_descriptors(nb::module_& m)
               .def(nb::init<hipblasComputeType_t, hipDataType>(),
                    nb::arg("compute_type"),
                    nb::arg("scale_type"))
-              .def_prop_ro(
-                  "ptr", [](const MatmulDesc& d) { return reinterpret_cast<uintptr_t>(d.raw()); });
+              .def_prop_ro("ptr",
+                           [](const MatmulDesc& d) { return reinterpret_cast<uintptr_t>(d.raw()); })
+              .def_prop_ro("compute_type", &MatmulDesc::compute_type)
+              .def_prop_ro("scale_type", &MatmulDesc::scale_type);
     bind_attributes(
         desc, &matmul_desc_types, hipblasLtMatmulDescSetAttribute, hipblasLtMatmulDescGetAttribute);
 
