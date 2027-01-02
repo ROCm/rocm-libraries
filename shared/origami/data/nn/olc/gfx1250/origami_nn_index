@@ -5,6 +5,9 @@
 # ROCm/rocm-libraries#17550 (BBS) and #17432 (F8BS).
 # Experimental: origami_olc_gfx1250_fp16.orr holds the same trees for the FP16 TN (HHS_TN) rows; nothing was trained
 # on FP16.
+# Experimental: origami_olc_gfx1250_mxfp4.orr, trained on the MXFP4 TN library with BF16 output (F4BS_TN, MX blocks of
+# 32) of ROCm/rocm-libraries#17635 only.
 TensileLibrary_BB_BB_HA_Bias_SAV_UA_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250	olc	origami_olc_gfx1250_bf16.orr
 TensileLibrary_HH_HH_HA_Bias_SAV_UA_Type_HH_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250	olc	origami_olc_gfx1250_fp16.orr
 TensileLibrary_F8F8_BF8_HA_Bias_SAB_SAV_UA_Type_F8B_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250	olc	origami_olc_gfx1250_fp8.orr
+TensileLibrary_F4F4_BF4_HA_MXAE8B32_MXBE8B32_Bias_SAB_SAV_UA_Type_F4B_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250	olc	origami_olc_gfx1250_mxfp4.orr

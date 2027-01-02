@@ -1367,7 +1367,8 @@ TEST_CASE("OLC: shipped models load in this build", "[nn][olc][shipped]") {
       if (!m) FAIL("cannot be read (" << to_string(st) << "): " << detail);
       const std::string dtype = m->head_string("dtype");
       CHECK(m->head_string("arch") == arch);
-      CHECK((dtype == "bf16" || dtype == "tf32" || dtype == "fp8" || dtype == "fp16"));
+      CHECK((dtype == "bf16" || dtype == "tf32" || dtype == "fp8" || dtype == "fp16" ||
+             dtype == "mxfp4"));
       // A base model origami_olc_<arch>_<dtype>.orr is indexed. A variant fine-tune
       // origami_olc_<arch>_<dtype>_<variant>.orr (lower-case logic-file variant, e.g. cu96) is
       // found by its name next to its indexed base model (hipBLASLt OrigamiOLC::modelPathForLogic).
