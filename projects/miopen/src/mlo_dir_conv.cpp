@@ -79,6 +79,7 @@ static auto GetImplicitGemmSolvers()
         miopen::solver::conv::ConvMlirIgemmFwd,
         miopen::solver::conv::ConvMlirIgemmBwdXdlops,
         miopen::solver::conv::ConvMlirIgemmBwd,
+        miopen::solver::conv::ConvHipImplicitGemmFmaBwdData3d,
         miopen::solver::conv::ConvHipImplicitGemmBwdDataV1R1,
         miopen::solver::conv::ConvAsmImplicitGemmV4R1DynamicFwd_1x1,
         miopen::solver::conv::ConvAsmImplicitGemmV4R1DynamicFwd,
