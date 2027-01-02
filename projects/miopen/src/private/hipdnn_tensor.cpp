@@ -107,6 +107,34 @@ bool ScalarEquals(const void* value, miopenDataType_t type, double expected)
     return static_cast<double>(*static_cast<const float*>(value)) == expected;
 }
 
+bool IsPacked(const TensorInfo& info)
+{
+    const auto vector = static_cast<uint64_t>(info.vectorLength);
+    uint64_t count    = 1;
+    uint64_t span     = 0;
+    for(size_t i = 0; i < info.dims.size(); ++i)
+    {
+        if(info.dims[i] <= 0)
+            return false;
+        count *= static_cast<uint64_t>(info.dims[i]);
+        span += static_cast<uint64_t>(info.dims[i] - 1) * static_cast<uint64_t>(info.strides[i]);
+    }
+    return vector * count == vector + span;
+}
+
+bool IsSolverIoType(miopenDataType_t type)
+{
+    return type == miopenFloat || type == miopenHalf || type == miopenBFloat16;
+}
+
+size_t ElementCount(const std::vector<int64_t>& dims, size_t first)
+{
+    size_t count = 1;
+    for(size_t i = first; i < dims.size(); ++i)
+        count *= static_cast<size_t>(dims[i]);
+    return count;
+}
+
 const char* CheckTensorLayouts(const std::vector<TensorInfo>& tensors)
 {
     for(const TensorInfo& tensor : tensors)
