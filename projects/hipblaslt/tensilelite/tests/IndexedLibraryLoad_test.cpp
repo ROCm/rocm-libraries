@@ -79,16 +79,6 @@
 #include "SolutionIterator.hpp"
 #include "TestData.hpp"
 
-// GCC defines __SANITIZE_THREAD__ under ThreadSanitizer; clang only reports it
-// through __has_feature.
-#if defined(__SANITIZE_THREAD__)
-#define TENSILELITE_TSAN 1
-#elif defined(__has_feature)
-#if __has_feature(thread_sanitizer)
-#define TENSILELITE_TSAN 1
-#endif
-#endif
-
 namespace fs = std::filesystem;
 
 using namespace TensileLite;
@@ -849,6 +839,15 @@ namespace
         }
     };
 
+    // GCC and Clang expose ThreadSanitizer through different compiler checks.
+#if defined(__SANITIZE_THREAD__)
+    constexpr bool kThreadSanitizerEnabled = true;
+#elif defined(__has_feature)
+    constexpr bool kThreadSanitizerEnabled = __has_feature(thread_sanitizer);
+#else
+    constexpr bool kThreadSanitizerEnabled = false;
+#endif
+
     // ThreadSanitizer's pthread_once interceptor does not reset the once flag
     // when the callable throws, so the call_once retry these tests make would
     // block forever under it. Without TSan the flag is reset and the call runs
@@ -1159,9 +1158,8 @@ TEST_F(PlaceholderIndexedShardTest, ConcurrentColdLookupsBlockUntilLoadCompletes
 // load registers is the one its tree resolves through.
 TEST_F(PlaceholderIndexedShardTest, FailedLoadRegistersNothingAndRetryIsConsistent)
 {
-#ifdef TENSILELITE_TSAN
-    GTEST_SKIP() << kTsanRetrySkip;
-#endif
+    if constexpr(kThreadSanitizerEnabled)
+        GTEST_SKIP() << kTsanRetrySkip;
     singleTree = true;
     if(!layOutLibrary())
         GTEST_SKIP() << "legacy fixture unavailable or stale; see configs/SolutionLibraries/readme";
@@ -1193,9 +1191,8 @@ TEST_F(PlaceholderIndexedShardTest, FailedLoadRegistersNothingAndRetryIsConsiste
 // merges into the master's. A load that throws must leave none of them there.
 TEST_F(PlaceholderIndexedShardTest, FailedLoadOfEagerShardRegistersNoSolutions)
 {
-#ifdef TENSILELITE_TSAN
-    GTEST_SKIP() << kTsanRetrySkip;
-#endif
+    if constexpr(kThreadSanitizerEnabled)
+        GTEST_SKIP() << kTsanRetrySkip;
     eagerShard = true;
     if(!layOutLibrary())
         GTEST_SKIP() << "legacy fixture unavailable or stale; see configs/SolutionLibraries/readme";
@@ -1223,9 +1220,8 @@ TEST_F(PlaceholderIndexedShardTest, FailedLoadOfEagerShardRegistersNoSolutions)
 // retry adopts the master's tree instead of publishing a second one.
 TEST_F(PlaceholderIndexedShardTest, FailedAdoptLeavesHandOffForRetry)
 {
-#ifdef TENSILELITE_TSAN
-    GTEST_SKIP() << kTsanRetrySkip;
-#endif
+    if constexpr(kThreadSanitizerEnabled)
+        GTEST_SKIP() << kTsanRetrySkip;
     singleTree = true;
     if(!layOutLibrary())
         GTEST_SKIP() << "legacy fixture unavailable or stale; see configs/SolutionLibraries/readme";
@@ -1271,9 +1267,8 @@ TEST_F(PlaceholderIndexedShardTest, FailedAdoptLeavesHandOffForRetry)
 // publish that cache, or the retry's tree would resolve through a different one.
 TEST_F(PlaceholderIndexedShardTest, FailedLoadOfRecordedFileRegistersNoCache)
 {
-#ifdef TENSILELITE_TSAN
-    GTEST_SKIP() << kTsanRetrySkip;
-#endif
+    if constexpr(kThreadSanitizerEnabled)
+        GTEST_SKIP() << kTsanRetrySkip;
     singleTree = true;
     if(!layOutLibrary())
         GTEST_SKIP() << "legacy fixture unavailable or stale; see configs/SolutionLibraries/readme";
@@ -1303,12 +1298,11 @@ TEST_F(PlaceholderIndexedShardTest, FailedLoadOfRecordedFileRegistersNoCache)
 // A shard that cannot be opened (missing, or on Windows a path past MAX_PATH)
 // makes LoadLibraryFile return null. Every lookup has to report that with the
 // path, instead of dereferencing it, and the master must be left untouched.
-// None of these tests use the legacy fixture, so they cannot be skipped.
+// These tests use their own fixtures.
 TEST_F(PlaceholderIndexedShardTest, MissingShardThrowsAndRegistersNothing)
 {
-#ifdef TENSILELITE_TSAN
-    GTEST_SKIP() << kTsanRetrySkip;
-#endif
+    if constexpr(kThreadSanitizerEnabled)
+        GTEST_SKIP() << kTsanRetrySkip;
     const AMDGPU device = TensileLite::testing::makeDevice(
         TensileLite::testing::_MI350_CHIP_ID, TensileLite::testing::_SPX_CU, "mi350spx");
     const auto problem = TensileLite::testing::dummyProblem();
@@ -1348,9 +1342,8 @@ TEST_F(PlaceholderIndexedShardTest, MissingShardThrowsAndRegistersNothing)
 // so it can be abandoned.
 TEST_F(PlaceholderIndexedShardTest, MissingShardDoesNotWedgeLaterLookups)
 {
-#ifdef TENSILELITE_TSAN
-    GTEST_SKIP() << kTsanRetrySkip;
-#endif
+    if constexpr(kThreadSanitizerEnabled)
+        GTEST_SKIP() << kTsanRetrySkip;
     const AMDGPU device = TensileLite::testing::makeDevice(
         TensileLite::testing::_MI350_CHIP_ID, TensileLite::testing::_SPX_CU, "mi350spx");
     const auto problem = TensileLite::testing::dummyProblem();
@@ -1388,9 +1381,8 @@ TEST_F(PlaceholderIndexedShardTest, MissingShardDoesNotWedgeLaterLookups)
 // loads it.
 TEST_F(PlaceholderIndexedShardTest, MissingShardLoadsAfterFileAppears)
 {
-#ifdef TENSILELITE_TSAN
-    GTEST_SKIP() << kTsanRetrySkip;
-#endif
+    if constexpr(kThreadSanitizerEnabled)
+        GTEST_SKIP() << kTsanRetrySkip;
     Master fresh;
     Holder cold;
     wirePlaceholder(cold, fresh, tmpDir);
@@ -1436,9 +1428,8 @@ TEST_F(PlaceholderIndexedShardTest, MasterIndexLookupOfMissingShardReturnsNull)
 // moved aside for the first lookup and put back for the second.
 TEST_F(PlaceholderIndexedShardTest, MissingShardServesSolutionsAfterFileAppears)
 {
-#ifdef TENSILELITE_TSAN
-    GTEST_SKIP() << kTsanRetrySkip;
-#endif
+    if constexpr(kThreadSanitizerEnabled)
+        GTEST_SKIP() << kTsanRetrySkip;
     singleTree = true;
     if(!layOutLibrary())
         GTEST_SKIP() << "legacy fixture unavailable or stale; see configs/SolutionLibraries/readme";

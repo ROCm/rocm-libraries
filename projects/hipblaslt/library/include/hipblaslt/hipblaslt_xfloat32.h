@@ -29,7 +29,7 @@
 #ifndef _HIPBLASLT_XFLOAT32_H_
 #define _HIPBLASLT_XFLOAT32_H_
 
-#if __cplusplus < 201103L || (!defined(__HCC__) && !defined(__HIPCC__))
+#if !defined(__HIPCC__) || __cplusplus < 201103L
 
 // If this is a C compiler, C++ compiler below C++11, or a host-only compiler, we only
 // include a minimal definition of hipblasLtXfloat32
@@ -41,7 +41,7 @@ typedef struct
     float data;
 } hipblasLtXfloat32;
 
-#else // __cplusplus < 201103L || (!defined(__HCC__) && !defined(__HIPCC__))
+#else // HIP C++11 or later
 
 #include <cmath>
 #include <cstddef>
@@ -303,6 +303,6 @@ namespace std
     }
 }
 
-#endif // __cplusplus < 201103L || (!defined(__HCC__) && !defined(__HIPCC__))
+#endif // HIP C++11 or later
 
 #endif // _HIPBLASLT_XFLOAT32_H_

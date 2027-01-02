@@ -49,7 +49,7 @@
 //
 // This must come after the header #includes above, to avoid poisoning system headers.
 //
-// This is only enabled for hipblaslt-test and hipblaslt-bench.
+// This is only enabled for GoogleTest builds.
 //
 // If you are here because of a poisoned identifier error, here is the rationale for each
 // included identifier:
@@ -70,14 +70,14 @@
 // sleep: Might interact with signals by using alarm(); use nanosleep() instead
 // abort: Does not abort as cleanly as hipblaslt_abort, and can be caught by a signal handler
 
-#if defined(GOOGLE_TEST) || defined(HIPBLASLT_BENCH)
+#ifdef GOOGLE_TEST
 #undef stdout
 #undef stderr
 #pragma GCC poison cout cerr clog stdout stderr gets puts putchar fputs fprintf printf sprintf    \
     vfprintf vprintf vsprintf perror strerror strtok gmtime ctime asctime localtime tmpnam putenv \
         clearenv fcloseall ecvt fcvt sleep abort strsignal
 #else
-// Suppress warnings about hipMalloc(), hipFree() except in hipblaslt-test and hipblaslt-bench
+// Suppress warnings about hipMalloc() and hipFree() in other client builds.
 #undef hipMalloc
 #undef hipFree
 #endif

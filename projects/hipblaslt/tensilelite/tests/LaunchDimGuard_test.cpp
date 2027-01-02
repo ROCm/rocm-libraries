@@ -201,9 +201,7 @@ TEST(LaunchDimGuard, ClusterDimensionsValidatedBeforeKernelLookup)
         EXPECT_EQ(adapter.launchKernel(kernel) == hipErrorInvalidValue, test.invalid);
     }
 }
-#endif
 
-#ifdef HIP_HAS_CLUSTER_LAUNCH
 // A cluster launch delivers the cluster id in y and z to the kernel as 16-bit
 // values. A grid beyond 65535 clusters in either dimension used to launch
 // successfully and wrap on the device, leaving part of D unwritten.

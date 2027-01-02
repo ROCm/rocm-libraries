@@ -47,16 +47,12 @@
 #include <float.h>
 #ifdef __cplusplus
 #include <complex>
-#endif
 
 // Generic API
 
-#ifdef __cplusplus
 typedef std::complex<float>  hipblaslt_complex_float;
 typedef std::complex<double> hipblaslt_complex_double;
-#endif
 
-#ifdef __cplusplus
 extern "C" {
 #endif
 

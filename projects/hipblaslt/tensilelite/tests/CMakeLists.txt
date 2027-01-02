@@ -98,9 +98,11 @@ target_sources(tensilelite-tests
         "${CMAKE_CURRENT_SOURCE_DIR}/EnumStrings_test.cpp"
 )
 
-# These tests exercise MessagePack loaders or serialization traits that are not
-# part of the YAML backend.
-if(NOT TENSILELITE_ENABLE_YAML)
+if(TENSILELITE_ENABLE_YAML)
+    target_include_directories(tensilelite-tests PRIVATE ${LLVM_INCLUDE_DIRS})
+    target_link_libraries(tensilelite-tests PRIVATE LLVMObjectYAML)
+else()
+    # These tests exercise loaders or serialization traits specific to MessagePack.
     # The solution-record fixtures are written into TEST_DATA_DIR on every
     # build, where TestData::Instance() finds them in build and installed trees.
     set(SOLUTION_STATE_UNIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tensilelite/Tests/unit")
@@ -129,11 +131,6 @@ if(NOT TENSILELITE_ENABLE_YAML)
             "${CMAKE_CURRENT_SOURCE_DIR}/SolutionRecord_test.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/MeshBasedTableBin_test.cpp"
     )
-endif()
-
-if(TENSILELITE_ENABLE_YAML)
-    target_include_directories(tensilelite-tests PRIVATE ${LLVM_INCLUDE_DIRS})
-    target_link_libraries(tensilelite-tests PRIVATE LLVMObjectYAML)
 endif()
 
 # OrigamiOLCLibrary.ShippedModelsAcceptBuiltLibrary: the shipped OLC models against the
@@ -192,11 +189,6 @@ if(HIPBLASLT_ENABLE_MXDATAGENERATOR)
 endif()
 
 target_link_libraries(tensilelite-tests PUBLIC GTest::gtest)
-
-if(HIPBLASLT_ENABLE_YAML)
-    target_link_libraries(tensilelite-tests PRIVATE LLVMObjectYAML)
-    target_include_directories(tensilelite-tests PRIVATE ${LLVM_INCLUDE_DIRS})
-endif()
 
 # LaunchDimGuard_test asserts different outcomes for a cluster launch depending
 # on whether SolutionAdapter::launchKernel was compiled with the cluster path,

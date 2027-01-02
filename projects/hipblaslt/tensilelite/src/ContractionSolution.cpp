@@ -71,8 +71,6 @@
 #define TENSILELITE_TO_STR(x) #x
 #define TENSILELITE_ENUMSTR(x) x, TENSILELITE_TO_STR(x)
 
-#define HIP_VERSION_WITH_EXPERT_SCHEDULING_MODE 70353390
-
 namespace TensileLite
 {
     namespace
@@ -132,6 +130,17 @@ namespace TensileLite
         {
             if(value > std::numeric_limits<uint32_t>::max())
                 throw std::overflow_error("StreamK cluster schedule exceeds its 32-bit ABI");
+        }
+
+        int32_t queryExpertSchedulingSupport([[maybe_unused]] hip::HipAMDGPU const& hardware)
+        {
+            int32_t supported = 0;
+            // Older HIP headers do not declare hipDeviceAttributeExpertSchedMode.
+#if HIP_VERSION >= 70353390
+            HIP_CHECK_EXC(hipDeviceGetAttribute(
+                &supported, hipDeviceAttributeExpertSchedMode, hardware.deviceId));
+#endif
+            return supported;
         }
 
         // Batch stride for pre-swizzled gfx950 MX scales. The padding rule lives in
@@ -448,16 +457,10 @@ namespace TensileLite
         }
     }
 
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC visibility push(default)
-#endif
-    template void
+    template TENSILELITEHOST_EXPORT void
         setDeviceUserArgs<float>(std::vector<ContractionSolution::Problem> const& problems,
                                  ContractionSolution::GroupedInputs const&        inputs,
                                  DeviceUserArguments<float>*                      args);
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC visibility pop
-#endif
 
     PerfModel perf;
 
@@ -949,13 +952,8 @@ namespace TensileLite
                    && (hipAMDGPU->processor == AMDGPU::Processor::gfx1200
                        || hipAMDGPU->processor == AMDGPU::Processor::gfx1201))
                 {
-                    int32_t esmRuntimeSupported = 0;
-#if HIP_VERSION >= HIP_VERSION_WITH_EXPERT_SCHEDULING_MODE
-                    HIP_CHECK_EXC(hipDeviceGetAttribute(&esmRuntimeSupported,
-                                                        hipDeviceAttributeExpertSchedMode,
-                                                        hipAMDGPU->deviceId));
-#endif
-                    args.template append<int32_t>("ESMRuntimeSupported", esmRuntimeSupported);
+                    args.template append<int32_t>("ESMRuntimeSupported",
+                                                  queryExpertSchedulingSupport(*hipAMDGPU));
                 }
             }
         }
@@ -1273,13 +1271,8 @@ namespace TensileLite
                    && (hipAMDGPU->processor == AMDGPU::Processor::gfx1200
                        || hipAMDGPU->processor == AMDGPU::Processor::gfx1201))
                 {
-                    int32_t esmRuntimeSupported = 0;
-#if HIP_VERSION >= HIP_VERSION_WITH_EXPERT_SCHEDULING_MODE
-                    HIP_CHECK_EXC(hipDeviceGetAttribute(&esmRuntimeSupported,
-                                                        hipDeviceAttributeExpertSchedMode,
-                                                        hipAMDGPU->deviceId));
-#endif
-                    args.template append<int32_t>("ESMRuntimeSupported", esmRuntimeSupported);
+                    args.template append<int32_t>("ESMRuntimeSupported",
+                                                  queryExpertSchedulingSupport(*hipAMDGPU));
                 }
             }
         }
@@ -3603,17 +3596,12 @@ namespace TensileLite
                 case CustomArgSemantic::ESMRuntimeSupported:
                 {
                     int32_t esmRuntimeSupported = 0;
-                    
                     hip::HipAMDGPU const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
                     if(hipAMDGPU
                        && (hipAMDGPU->processor == AMDGPU::Processor::gfx1200
                            || hipAMDGPU->processor == AMDGPU::Processor::gfx1201))
                     {
-#if HIP_VERSION >= HIP_VERSION_WITH_EXPERT_SCHEDULING_MODE
-                        HIP_CHECK_EXC(hipDeviceGetAttribute(&esmRuntimeSupported,
-                                                            hipDeviceAttributeExpertSchedMode,
-                                                            hipAMDGPU->deviceId));
-#endif
+                        esmRuntimeSupported = queryExpertSchedulingSupport(*hipAMDGPU);
                     }
                     rv.args.template append<int32_t>("ESMRuntimeSupported", esmRuntimeSupported);
                     break;
