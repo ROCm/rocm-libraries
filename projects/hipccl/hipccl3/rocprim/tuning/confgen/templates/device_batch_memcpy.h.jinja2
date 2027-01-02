@@ -1,0 +1,22 @@
+{% extends "common/base.h.jinja2" %}
+
+{% block tparams -%}
+class value_type
+{%- endblock %}
+
+{% block params_type -%}
+batch_memcpy_config_params
+{%- endblock %}
+
+{% block config_guard scoped %}
+    ({{ mk_type_trait_guard(type.value_type) }}(sizeof(value_type) <= {{ type.value_type.size }})
+    {% if type.value_type.size_min > 0 %}&& (sizeof(value_type) > {{ type.value_type.size_min }}){% endif %})
+{%- endblock %}
+
+{% block config_constructor scoped -%}
+batch_memcpy_config_params{ { {{ config.block_size_x }}, {{ config.ipt }} }, {{ config.tlev_ipt }}, { {{ config.blev_block_size }}, {{ config.blev_ipt }} }, {{ config.wlev_size_threshold }}, {{ config.blev_size_threshold }} }
+{%- endblock %}
+
+{% block config_base_type -%}
+batch_memcpy_config_params_base<value_type>
+{%- endblock %}

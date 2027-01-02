@@ -198,13 +198,12 @@ template<class Offset>
 ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void vectorized_copy_bytes(const void* input_buffer,
                                                                       void*       output_buffer,
                                                                       Offset      num_bytes,
+                                                                      uint32_t    rank,
+                                                                      uint32_t    num_threads,
                                                                       Offset      offset = 0)
 {
     using vector_type                      = uint4;
     constexpr uint32_t ints_in_vector_type = sizeof(uint4) / sizeof(uint32_t);
-
-    const auto warp_size = ::rocprim::arch::wavefront::size();
-    const auto rank      = ::rocprim::detail::block_thread_id<0>() % warp_size;
 
     const uint8_t* src = reinterpret_cast<const uint8_t*>(input_buffer) + offset;
     uint8_t*       dst = reinterpret_cast<uint8_t*>(output_buffer) + offset;
@@ -217,7 +216,7 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void vectorized_copy_bytes(const void
     // If no aligned range, copy byte-by-byte and early exit
     if(aligned.out_end <= aligned.out_begin)
     {
-        for(uint32_t i = rank; i < num_bytes; i += warp_size)
+        for(uint32_t i = rank; i < num_bytes; i += num_threads)
         {
             out_ptr[i] = in_ptr[i];
         }
@@ -231,8 +230,8 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void vectorized_copy_bytes(const void
     while(out_ptr < reinterpret_cast<uint8_t*>(aligned.out_begin))
     {
         *out_ptr = *in_ptr;
-        out_ptr += warp_size;
-        in_ptr += warp_size;
+        out_ptr += num_threads;
+        in_ptr += num_threads;
     }
 
     in_ptr                          = aligned.in_begin + rank * sizeof(vector_type);
@@ -251,8 +250,8 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void vectorized_copy_bytes(const void
                                            aligned_in_ptr[2],
                                            aligned_in_ptr[3]};
             *aligned_out_ptr = data;
-            aligned_in_ptr += warp_size * sizeof(vector_type) / sizeof(uint32_t);
-            aligned_out_ptr += warp_size;
+            aligned_in_ptr += num_threads * sizeof(vector_type) / sizeof(uint32_t);
+            aligned_out_ptr += num_threads;
         }
     }
     else
@@ -301,8 +300,8 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void vectorized_copy_bytes(const void
             data.result.w        = funnel_shift_r(data.bytes[3], data.bytes[4], shift);
 
             *aligned_out_ptr = data.result;
-            aligned_in_ptr += warp_size * sizeof(vector_type) / sizeof(uint32_t);
-            aligned_out_ptr += warp_size;
+            aligned_in_ptr += num_threads * sizeof(vector_type) / sizeof(uint32_t);
+            aligned_out_ptr += num_threads;
         }
     }
 
@@ -313,8 +312,8 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void vectorized_copy_bytes(const void
     while(out_ptr < dst + num_bytes)
     {
         *out_ptr = *in_ptr;
-        out_ptr += warp_size;
-        in_ptr += warp_size;
+        out_ptr += num_threads;
+        in_ptr += num_threads;
     }
 }
 
@@ -324,9 +323,19 @@ template<bool IsMemCpy,
          class Offset,
          typename std::enable_if<IsMemCpy, int>::type = 0>
 ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void
-    copy_items(InputIt input_buffer, OutputIt output_buffer, Offset num_items, Offset offset = 0)
+    copy_items(InputIt  input_buffer,
+               OutputIt output_buffer,
+               Offset   num_items,
+               uint32_t rank,
+               uint32_t num_threads,
+               Offset   offset = 0)
 {
-    vectorized_copy_bytes<Offset>(input_buffer, output_buffer, num_items, offset);
+    vectorized_copy_bytes<Offset>(input_buffer,
+                                  output_buffer,
+                                  num_items,
+                                  rank,
+                                  num_threads,
+                                  offset);
 }
 
 template<bool IsMemCpy,
@@ -335,12 +344,16 @@ template<bool IsMemCpy,
          class Offset,
          typename std::enable_if<!IsMemCpy, int>::type = 0>
 ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void
-    copy_items(InputIt input_buffer, OutputIt output_buffer, Offset num_items, Offset offset = 0)
+    copy_items(InputIt  input_buffer,
+               OutputIt output_buffer,
+               Offset   num_items,
+               uint32_t rank,
+               uint32_t num_threads,
+               Offset   offset = 0)
 {
-    const auto warp_size = ::rocprim::arch::wavefront::size();
     output_buffer += offset;
     input_buffer += offset;
-    for(Offset i = threadIdx.x % warp_size; i < num_items; i += warp_size)
+    for(Offset i = rank; i < num_items; i += num_threads)
     {
         *(output_buffer + i) = *(input_buffer + i);
     }
@@ -354,7 +367,7 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void
 // of the conditional.
 template<bool IsMemCpy, typename InputBufferItType>
 struct AliasType
-{ };
+{};
 
 template<typename InputBufferItType>
 struct AliasType<false, InputBufferItType>
@@ -457,16 +470,18 @@ private:
     struct non_blev_memcpy
     {
         ROCPRIM_DEVICE
-        static constexpr batch_memcpy_config_params params = TargetConfig::params;
+        static constexpr batch_memcpy_config_params params
+            = TargetConfig::params;
 
         ROCPRIM_DEVICE
-        static constexpr uint32_t                   block_size
+        static constexpr uint32_t block_size
             = params.non_blev_batch_memcpy_kernel_config.block_size;
         ROCPRIM_DEVICE
         static constexpr uint32_t buffers_per_thread
             = params.non_blev_batch_memcpy_kernel_config.items_per_thread;
         ROCPRIM_DEVICE
-        static constexpr uint32_t buffers_per_block = buffers_per_thread * block_size;
+        static constexpr uint32_t buffers_per_block
+            = buffers_per_thread * block_size;
 
         ROCPRIM_DEVICE
         static constexpr uint32_t blev_block_size
@@ -476,12 +491,15 @@ private:
             = params.blev_batch_memcpy_kernel_config.items_per_thread;
 
         ROCPRIM_DEVICE
-        static constexpr uint32_t tlev_bytes_per_thread   = params.tlev_items_per_thread;
+        static constexpr uint32_t tlev_bytes_per_thread
+            = params.tlev_items_per_thread;
 
         ROCPRIM_DEVICE
-        static constexpr uint32_t blev_buffers_per_thread = buffers_per_thread;
+        static constexpr uint32_t blev_buffers_per_thread
+            = buffers_per_thread;
         ROCPRIM_DEVICE
-        static constexpr uint32_t tlev_buffers_per_thread = buffers_per_thread;
+        static constexpr uint32_t tlev_buffers_per_thread
+            = buffers_per_thread;
 
         using buffer_load_type = rocprim::block_load<buffer_size_type,
                                                      block_size,
@@ -561,7 +579,7 @@ private:
         using storage_type = rocprim::detail::raw_storage<storage>;
         ROCPRIM_DETAIL_SUPPRESS_DEPRECATION_POP
 
-        ROCPRIM_DEVICE ROCPRIM_INLINE non_blev_memcpy() { }
+        ROCPRIM_DEVICE ROCPRIM_INLINE non_blev_memcpy() {}
 
         ROCPRIM_DEVICE ROCPRIM_INLINE
         static size_class_counter get_buffer_size_class_histogram(
@@ -626,8 +644,8 @@ private:
                 if(blev_buffer_offset < num_blev_buffers)
                 {
                     auto tile_buffer_id = buffer_by_size_class[blev_buffer_offset].buffer_id;
-                    /* In the case that buffer_size_type is rocthrust::device_reference<T> a static cast to 
-                    / buffer_size_type is needed so that the type passed into ceiling_div is not 
+                    /* In the case that buffer_size_type is rocthrust::device_reference<T> a static cast to
+                    / buffer_size_type is needed so that the type passed into ceiling_div is not
                     / rocthrust::device_reference<T>. This is possible since rocthrust::device_reference<T>
                     / can be implicitly cast to type T.
                     */
@@ -709,8 +727,8 @@ private:
                 buffer_offset += warps_per_block)
             {
                 const auto buffer_id = buffers_by_size_class[buffer_offset].buffer_id;
-                /* In the case that buffer_size_type is rocthrust::device_reference<T> a static cast to 
-                / buffer_size_type is needed so that the type passed into copy_items is not 
+                /* In the case that buffer_size_type is rocthrust::device_reference<T> a static cast to
+                / buffer_size_type is needed so that the type passed into copy_items is not
                 / rocthrust::device_reference<T>. This is possible since rocthrust::device_reference<T>
                 / can be implicitly cast to type T.
                 */
@@ -718,7 +736,9 @@ private:
                     = static_cast<buffer_size_type>(tile_buffers.sizes[buffer_id]);
                 batch_memcpy::copy_items<IsMemCpy>(tile_buffers.srcs[buffer_id],
                                                    tile_buffers.dsts[buffer_id],
-                                                   size);
+                                                   size,
+                                                   ::rocprim::lane_id(),
+                                                   ::rocprim::arch::wavefront::size());
             }
         }
 
@@ -1127,9 +1147,12 @@ public:
                 static_cast<uint32_t>(blev_buffers.sizes[buffer_id] - tile_offset_within_buffer),
                 static_cast<uint32_t>(blev_tile_size));
 
+            // The whole block shares the tile, so stride by the block, not the warp.
             batch_memcpy::copy_items<IsMemCpy>(blev_buffers.srcs[buffer_id],
                                                blev_buffers.dsts[buffer_id],
                                                items_to_copy,
+                                               flat_block_thread_id,
+                                               blev_block_size,
                                                tile_offset_within_buffer);
 
             tile_id += flat_grid_size;
@@ -1161,7 +1184,10 @@ static hipError_t batch_memcpy_func(void*              temporary_storage,
     ROCPRIM_RETURN_ON_ERROR(std::visit(
         [&](auto use_atomic_block_id)
         {
-            using Selector = batch_memcpy_config_selector<InputBufferItType, IsMemCpy>;
+            // Key the config on the copied element type, not on the buffer pointer type.
+            using Selector = batch_memcpy_config_selector<
+                typename AliasType<IsMemCpy, InputBufferItType>::type,
+                IsMemCpy>;
 
             const target current_target(stream);
 

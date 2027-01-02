@@ -49,6 +49,7 @@
 #include <vector>
 
 template<bool IsMemCpy,
+         typename Config,
          typename InputBufferItType,
          typename OutputBufferItType,
          typename BufferSizeItType>
@@ -62,23 +63,23 @@ void batch_copy(void*              temporary_storage,
 {
     if constexpr(IsMemCpy)
     {
-        HIP_CHECK(rocprim::batch_memcpy(temporary_storage,
-                                        storage_size,
-                                        sources,
-                                        destinations,
-                                        sizes,
-                                        num_copies,
-                                        stream));
+        HIP_CHECK(rocprim::batch_memcpy<Config>(temporary_storage,
+                                                storage_size,
+                                                sources,
+                                                destinations,
+                                                sizes,
+                                                num_copies,
+                                                stream));
     }
     else
     {
-        HIP_CHECK(rocprim::batch_copy(temporary_storage,
-                                      storage_size,
-                                      sources,
-                                      destinations,
-                                      sizes,
-                                      num_copies,
-                                      stream));
+        HIP_CHECK(rocprim::batch_copy<Config>(temporary_storage,
+                                              storage_size,
+                                              sources,
+                                              destinations,
+                                              sizes,
+                                              num_copies,
+                                              stream));
     }
 }
 
@@ -120,33 +121,18 @@ BatchMemcpyData<ValueType, BufferSizeType> prepare_data(hipStream_t    stream,
 
     BatchMemcpyData<ValueType, BufferSizeType> result;
 
-    using Selector = rocprim::detail::batch_memcpy_config_selector<ValueType, IsMemCpy>;
-
-    rocprim::detail::target_arch target_arch;
-    hipError_t                   success = host_target_arch(stream, target_arch);
-
-    rocprim::detail::gpu target_gpu;
-    success = host_target_gpu(stream, target_gpu);
-
-    if(success != hipSuccess)
-    {
-        return result;
-    }
-
-    const rocprim::detail::target get_target(target_arch, target_gpu);
-
-    const auto params
-        = rocprim::detail::get_config<Selector>(rocprim::default_config{}, get_target);
-
-    const int32_t wlev_min_size = params.wlev_size_threshold;
-    const int32_t blev_min_size = params.blev_size_threshold;
+    // Fixed size classes (the batch_memcpy_config defaults), so the workload does not change
+    // with the config being benchmarked. memcpy thresholds are in bytes, copy thresholds in items.
+    constexpr int32_t wlev_min_size = 128;
+    constexpr int32_t blev_min_size = 1024;
 
     const size_t num_buffers = num_tlev_buffers + num_wlev_buffers + num_blev_buffers;
 
-    const int32_t wlev_min_elems = rocprim::detail::ceiling_div(wlev_min_size, sizeof(ValueType));
-    const int32_t blev_min_elems = rocprim::detail::ceiling_div(blev_min_size, sizeof(ValueType));
-    constexpr int32_t max_size   = 1024 * 1024;
-    constexpr int32_t max_elems  = max_size / sizeof(ValueType);
+    constexpr size_t  size_divisor   = IsMemCpy ? sizeof(ValueType) : 1;
+    const int32_t     wlev_min_elems = rocprim::detail::ceiling_div(wlev_min_size, size_divisor);
+    const int32_t     blev_min_elems = rocprim::detail::ceiling_div(blev_min_size, size_divisor);
+    constexpr int32_t max_size       = 1024 * 1024;
+    constexpr int32_t max_elems      = max_size / sizeof(ValueType);
 
     // Generate data
     std::mt19937_64 rng(seed);
@@ -361,13 +347,13 @@ private:
 
         size_t                                     temp_storage_bytes = 0;
         BatchMemcpyData<ValueType, BufferSizeType> data;
-        batch_copy<IsMemCpy>(nullptr,
-                             temp_storage_bytes,
-                             data.d_buffer_srcs.get(),
-                             data.d_buffer_dsts.get(),
-                             data.d_buffer_sizes.get(),
-                             num_buffers,
-                             stream);
+        batch_copy<IsMemCpy, Config>(nullptr,
+                                     temp_storage_bytes,
+                                     data.d_buffer_srcs.get(),
+                                     data.d_buffer_dsts.get(),
+                                     data.d_buffer_sizes.get(),
+                                     num_buffers,
+                                     stream);
 
         common::device_ptr<void> d_temp_storage(temp_storage_bytes);
 
@@ -385,13 +371,13 @@ private:
         state.run(
             [&]
             {
-                batch_copy<IsMemCpy>(d_temp_storage.get(),
-                                     temp_storage_bytes,
-                                     data.d_buffer_srcs.get(),
-                                     data.d_buffer_dsts.get(),
-                                     data.d_buffer_sizes.get(),
-                                     num_buffers,
-                                     stream);
+                batch_copy<IsMemCpy, Config>(d_temp_storage.get(),
+                                             temp_storage_bytes,
+                                             data.d_buffer_srcs.get(),
+                                             data.d_buffer_dsts.get(),
+                                             data.d_buffer_sizes.get(),
+                                             num_buffers,
+                                             stream);
             });
     }
 

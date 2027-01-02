@@ -103,6 +103,8 @@ using RocprimDeviceBatchMemcpyTestsParams = ::testing::Types<
     DeviceBatchMemcpyParams<uint8_t, unsigned int, false, false>,
     DeviceBatchMemcpyParams<unsigned int, unsigned int, false, false>,
     DeviceBatchMemcpyParams<uint64_t, unsigned int, false, false>,
+    // Large enough for block-level batch_copy buffers (threshold in items, not bytes)
+    DeviceBatchMemcpyParams<uint64_t, unsigned int, false, false, 1024, 64 * 1024>,
     // size_type: uint16_t
     DeviceBatchMemcpyParams<uint8_t, uint16_t, true, false, 1024, 1024>,
     // size_type: int64_t
@@ -149,13 +151,13 @@ struct RocprimDeviceBatchMemcpyTestsNameGenerator
     template<class Params>
     static std::string GetName(int /*index*/)
     {
-        std::string n = type_tag_or_custom<typename Params::value_type>() + "_"
-                        + type_tag<typename Params::size_type>()
-                        + (Params::isMemCpy ? "_Memcpy" : "_Copy")
-                        + (Params::shuffled ? "_Shuffled" : "") + "_b"
-                        + std::to_string(Params::num_buffers) + "_m"
-                        + std::to_string(Params::max_size);
-        if constexpr(Params::use_indirect_iterator) n += "_Indirect";
+        std::string n
+            = type_tag_or_custom<typename Params::value_type>() + "_"
+              + type_tag<typename Params::size_type>() + (Params::isMemCpy ? "_Memcpy" : "_Copy")
+              + (Params::shuffled ? "_Shuffled" : "") + "_b" + std::to_string(Params::num_buffers)
+              + "_m" + std::to_string(Params::max_size);
+        if constexpr(Params::use_indirect_iterator)
+            n += "_Indirect";
         return n;
     }
 };
@@ -288,7 +290,10 @@ TYPED_TEST(RocprimDeviceBatchMemcpyTests, SizeAndTypeVariation)
     constexpr bool use_indirect_iterator = TestFixture::use_indirect_iterator;
     constexpr bool debug_synchronous     = TestFixture::debug_synchronous;
 
-    using Selector = rocprim::detail::batch_memcpy_config_selector<value_type, isMemCpy>;
+    // Same config key as batch_memcpy_func: memcpy copies bytes, copy copies value_type.
+    using Selector = rocprim::detail::batch_memcpy_config_selector<
+        std::conditional_t<isMemCpy, unsigned char, value_type>,
+        isMemCpy>;
 
     rocprim::detail::target_arch target_arch;
     hipError_t                   success = host_target_arch(hipStreamDefault, target_arch);
@@ -306,9 +311,11 @@ TYPED_TEST(RocprimDeviceBatchMemcpyTests, SizeAndTypeVariation)
     const int32_t wlev_min_size = params.wlev_size_threshold;
     const int32_t blev_min_size = params.blev_size_threshold;
 
-    const int32_t wlev_min_elems = rocprim::detail::ceiling_div(wlev_min_size, sizeof(value_type));
-    const int32_t blev_min_elems = rocprim::detail::ceiling_div(blev_min_size, sizeof(value_type));
-    constexpr int32_t max_elems  = max_size / sizeof(value_type);
+    // memcpy thresholds are in bytes, copy thresholds in items.
+    constexpr size_t  size_divisor   = isMemCpy ? sizeof(value_type) : 1;
+    const int32_t     wlev_min_elems = rocprim::detail::ceiling_div(wlev_min_size, size_divisor);
+    const int32_t     blev_min_elems = rocprim::detail::ceiling_div(blev_min_size, size_divisor);
+    constexpr int32_t max_elems      = max_size / sizeof(value_type);
 
     const int32_t enabled_size_categories
         = (blev_min_elems <= max_elems) + (wlev_min_elems <= max_elems) + 1;
@@ -506,8 +513,7 @@ struct GetPtrToRange
 struct GetRunLength
 {
     __host__ __device__ __forceinline__
-    unsigned int
-        operator()(unsigned int index) const
+    unsigned int operator()(unsigned int index) const
     {
         return d_offsets[index + 1] - d_offsets[index];
     }
