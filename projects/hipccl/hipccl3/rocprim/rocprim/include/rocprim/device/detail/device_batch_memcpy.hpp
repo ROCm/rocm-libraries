@@ -1244,6 +1244,13 @@ static hipError_t batch_memcpy_func(void*              temporary_storage,
                 return hipSuccess;
             }
 
+            // Nothing to copy. With zero copies num_blocks is 0, so the launches below
+            // would get an empty grid, and `batch_memcpy_grid_size - 1` would wrap around.
+            if(num_copies == 0)
+            {
+                return hipSuccess;
+            }
+
             // Compute launch parameters.
 
             int device_id;
