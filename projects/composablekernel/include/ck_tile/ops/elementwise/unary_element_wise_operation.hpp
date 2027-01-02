@@ -68,9 +68,11 @@ CK_TILE_DEVICE fp16x4_t i4_to_half4(int q)
                  : "=v"(res.lo)
                  : "v"(bit_cast<fp16x2_t>(lo)), "v"(bit_cast<fp16x2_t>(SUB)));
 
-    // for two fp16 from highbit, divide 16 and subtract 72 to get correct fp16 value
+    // for two fp16 from highbit, divide 16 and subtract 72 to get correct fp16 value.
+    // An MFMA reading the result needs 2 wait states; the compiler does not count asm.
     asm volatile(
-        "v_pk_fma_f16 %0, %1, %2, %3"
+        "v_pk_fma_f16 %0, %1, %2, %3\n"
+        "s_nop 1"
         : "=v"(res.hi)
         : "v"(bit_cast<fp16x2_t>(hi)), "v"(bit_cast<fp16x2_t>(MUL)), "v"(bit_cast<fp16x2_t>(ADD)));
 
