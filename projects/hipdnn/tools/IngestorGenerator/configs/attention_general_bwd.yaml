@@ -113,6 +113,17 @@ slots:
   trained_catalog_sha256:
     gfx942: 3fefd02306d60b6685428b792c7628c6de104c3d1a8e8d361438048588e556d1
     gfx950: 329334a3fd39058104aaa0e2bd72c4ad71244d08ed76e8fa3b7c0f60d5c0b4e2
+  trained_codegen:
+    gfx942:
+      llvm_flavor: llvm24
+      sha256: 1e544a2c511ed35defd14b0e9a45995aea84de258e2e3b18f414e22ca2d9fcf3
+      trained_at: 9536c09500f4
+      basis: re-recorded
+    gfx950:
+      llvm_flavor: llvm24
+      sha256: 23deb0b259bd312abe39a9759cbfbbefd3f75612a8e8ae232da951f98eb733d5
+      trained_at: 9536c09500f4
+      basis: re-recorded
 packs:
 - name: prep_gfx942
   slot: prep

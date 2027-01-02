@@ -1279,10 +1279,9 @@ def test_body_edit_of_a_helper_a_builder_imports_from_its_package_is_changed(
 def test_compile_step_edit_never_folds_on_equal_ir(mod, capsys, tmp_path):
     # catches: a COMGR option change (-O3 to -O2) folded inert because the IR is equal
     step = ROCKE_PY + "helpers/compile.py"
-    opts = 'def _comgr_options_for_kernel(k):\n    return ["-O3"]\n'
+    opts = 'def comgr_options_for_kernel(k):\n    return ["-O3"]\n'
     files = {
-        BUILDER: "from rocke.helpers.compile import _comgr_options_for_kernel\n"
-        + BUILD,
+        BUILDER: "from rocke.helpers.compile import comgr_options_for_kernel\n" + BUILD,
         KDP: KDP_JSON,
         step: opts,
     }

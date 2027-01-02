@@ -14,17 +14,21 @@ matches it: retrain (or remove the binding) before shipping the edit.
 
 That fingerprint hashes descriptor fields only: a change to the code a kernel's builder emits
 under an unchanged spec does not move it. ``engine.trained_codegen.<arch>`` records the
-fingerprint of the LLVM IR the catalog's kernels lowered to (`tools/codegen_fingerprint.py`,
-at one LLVM flavor), and `TestShippedRankers` fails when the shipped kernels lower to other IR.
+fingerprint of the code the catalog's kernels compiled from (`tools/codegen_fingerprint.py`:
+the packer's code-object identity of each launch's IR, ISA name and options, at one LLVM
+flavor), and `TestShippedRankers` fails when the shipped kernels compile from other code.
 A compiler update that only rebuilds the code objects moves neither fingerprint.
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -38,6 +42,8 @@ sys.path.insert(0, str(_ROOT / "tools"))
 
 from catalog_fingerprint import catalog_fingerprint, catalog_fingerprints  # noqa: E402
 import codegen_fingerprint  # noqa: E402
+import ranker_records  # noqa: E402
+from ranker_records import engine_kdps, slot_kdps  # noqa: E402
 
 _REPO = _ROOT.parents[3]
 _DESCRIPTORS = (
@@ -137,7 +143,12 @@ def test_a_binding_without_a_fingerprint_gates_nothing(scale_add_raw, tmp_path):
     assert load_config(_write(tmp_path, raw)).engine.trained_catalog_sha256 == {}
 
 
-_CODEGEN = {"llvm_flavor": "llvm24", "sha256": _SHA}
+_CODEGEN = {
+    "llvm_flavor": "llvm24",
+    "sha256": _SHA,
+    "trained_at": "0123456789ab",
+    "basis": "retrained",
+}
 
 
 def _with_codegen(raw: dict, codegen) -> dict:
@@ -152,6 +163,23 @@ def test_trained_codegen_is_read_per_bound_arch(scale_add_raw, tmp_path):
     assert config.engine.trained_codegen == {"gfx950": _CODEGEN}
 
 
+@pytest.mark.parametrize(
+    "basis", ["retrained", "unchanged", "re-recorded", "revalidated"]
+)
+def test_every_basis_is_read(scale_add_raw, tmp_path, basis):
+    raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
+    entry = {**_CODEGEN, "basis": basis, "trained_at": "ab" * 20}
+    config = load_config(_write(tmp_path, _with_codegen(raw, {"gfx950": entry})))
+    assert config.engine.trained_codegen == {"gfx950": entry}
+
+
+def test_a_stale_entry_is_read_with_its_commit(scale_add_raw, tmp_path):
+    raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
+    entry = {**_CODEGEN, "basis": "stale", "stale_since": "cd" * 6}
+    config = load_config(_write(tmp_path, _with_codegen(raw, {"gfx950": entry})))
+    assert config.engine.trained_codegen == {"gfx950": entry}
+
+
 def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tmp_path):
     raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
     assert load_config(_write(tmp_path, raw)).engine.trained_codegen == {}
@@ -162,10 +190,19 @@ def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tm
     [
         {"gfx942": _CODEGEN},
         {"gfx950": _CODEGEN, "gfx942": _CODEGEN},
-        {"gfx950": {"sha256": _SHA}},
+        {"gfx950": {k: v for k, v in _CODEGEN.items() if k != "llvm_flavor"}},
         {"gfx950": {**_CODEGEN, "extra": 1}},
-        {"gfx950": {"llvm_flavor": "24", "sha256": _SHA}},
-        {"gfx950": {"llvm_flavor": "llvm24", "sha256": "abc"}},
+        {"gfx950": {**_CODEGEN, "llvm_flavor": "24"}},
+        {"gfx950": {**_CODEGEN, "sha256": "abc"}},
+        {"gfx950": {"llvm_flavor": "llvm24", "sha256": _SHA}},
+        {"gfx950": {k: v for k, v in _CODEGEN.items() if k != "basis"}},
+        {"gfx950": {**_CODEGEN, "trained_at": "0123456"}},
+        {"gfx950": {**_CODEGEN, "trained_at": "0123456789AB"}},
+        {"gfx950": {**_CODEGEN, "trained_at": 123456789012}},
+        {"gfx950": {**_CODEGEN, "basis": "trained"}},
+        {"gfx950": {**_CODEGEN, "basis": "stale"}},
+        {"gfx950": {**_CODEGEN, "basis": "stale", "stale_since": "0123456"}},
+        {"gfx950": {**_CODEGEN, "stale_since": "cd" * 6}},
         {"gfx950": _SHA},
         [_CODEGEN],
     ],
@@ -176,6 +213,15 @@ def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tm
         "extra-key",
         "bad-flavor",
         "short-sha",
+        "no-provenance",
+        "no-basis",
+        "short-commit",
+        "uppercase-commit",
+        "commit-not-a-string",
+        "unknown-basis",
+        "stale-without-commit",
+        "stale-short-commit",
+        "commit-without-stale",
         "not-a-mapping",
         "list",
     ],
@@ -314,44 +360,257 @@ def test_a_slot_fingerprint_spans_its_packs_and_ignores_the_split():
 
 
 @pytest.fixture
-def stub_lowering(monkeypatch):
-    """Lower a kernel_source to text naming its spec's tile and the flavor, so the
-    fingerprint's own rules are checked without importing rocKE."""
+def stub_compile(monkeypatch):
+    """Stand in for building and lowering a kernel_source: its IR names the spec and the
+    flavor, its ISA the arch, and its options come from the spec's ``opts`` (``-O3`` by
+    default), so the fingerprint's own rules are checked without importing rocKE.
+    ``ir[tile]`` overrides one spec's IR text."""
     ir = {}
 
-    def lower(source, arch, flavor):
-        return (
-            ir.get(source["spec"]["tile_size"], f"{arch}/{flavor}/{source['spec']}"),
+    def compile_inputs(source, arch, flavor):
+        spec = source["spec"]
+        text = ir.get(
+            spec.get("tile_size"), f"{flavor}/{json.dumps(spec, sort_keys=True)}"
         )
+        isa = f"amdgcn-amd-amdhsa--{source.get('isa_arch', arch)}"
+        return (text,), isa, tuple(spec.get("opts", ["-O3"]))
 
-    monkeypatch.setattr(codegen_fingerprint, "kernel_irs", lower)
+    monkeypatch.setattr(codegen_fingerprint, "compile_inputs", compile_inputs)
     return ir
 
 
-def test_the_codegen_fingerprint_ignores_kernel_order(stub_lowering):
+def _fingerprint(*kernels, flavor="llvm24"):
+    return codegen_fingerprint.codegen_fingerprint(_kdp(*kernels), "gfx942", flavor)
+
+
+def test_the_codegen_fingerprint_ignores_kernel_order(stub_compile):
     a, b = _kernel("a", spec_tile=32), _kernel("b", spec_tile=64)
-    assert codegen_fingerprint.codegen_fingerprint(
-        _kdp(a, b), "gfx942", "llvm24"
-    ) == codegen_fingerprint.codegen_fingerprint(_kdp(b, a), "gfx942", "llvm24")
+    assert _fingerprint(a, b) == _fingerprint(b, a)
 
 
-def test_the_codegen_fingerprint_moves_with_the_ir_and_the_flavor(stub_lowering):
-    kdp = _kdp(_kernel("a", spec_tile=32), _kernel("b", spec_tile=64))
-    base = codegen_fingerprint.codegen_fingerprint(kdp, "gfx942", "llvm24")
-    assert codegen_fingerprint.codegen_fingerprint(kdp, "gfx942", "llvm23") != base
+def test_the_codegen_fingerprint_moves_with_the_ir_and_the_flavor(stub_compile):
+    kernels = (_kernel("a", spec_tile=32), _kernel("b", spec_tile=64))
+    base = _fingerprint(*kernels)
+    assert _fingerprint(*kernels, flavor="llvm23") != base
     # The same specs, one kernel emitting other code: the catalog fingerprint stays.
-    stub_lowering[64] = "changed IR"
-    assert codegen_fingerprint.codegen_fingerprint(kdp, "gfx942", "llvm24") != base
-    assert catalog_fingerprint(kdp) == catalog_fingerprint(
+    stub_compile[64] = "changed IR"
+    assert _fingerprint(*kernels) != base
+    assert catalog_fingerprint(_kdp(*kernels)) == catalog_fingerprint(
         _kdp(_kernel("a", spec_tile=32), _kernel("b", spec_tile=64))
     )
 
 
-def test_a_modules_digest_moves_with_any_kernel_and_the_link_order():
-    digest = codegen_fingerprint._kernel_digest
-    assert digest(("p", "m")) != digest(("p", "m2"))
-    assert digest(("p", "m")) != digest(("m", "p"))
-    assert digest(("p",)) == codegen_fingerprint._sha256("p")
+def test_the_codegen_fingerprint_moves_with_the_options_and_the_isa(stub_compile):
+    """The IR alone misses a change to the options a kernel implies or to the processor it
+    compiles for; the packer's identity, and so the fingerprint, sees both."""
+    kernel = _kernel("a", spec_tile=32)
+    base = _fingerprint(kernel)
+    vgpr_form = copy.deepcopy(kernel)
+    vgpr_form["kernel_source"]["spec"]["opts"] = [
+        "-O3",
+        "-mllvm",
+        "-amdgpu-mfma-vgpr-form",
+    ]
+    stub_compile[32] = "the same IR"
+    assert _fingerprint(kernel) != _fingerprint(vgpr_form)
+    generic = copy.deepcopy(kernel)
+    generic["kernel_source"]["isa_arch"] = "gfx9-4-generic"
+    assert _fingerprint(kernel) != _fingerprint(generic)
+    del stub_compile[32]
+    assert _fingerprint(kernel) == base
+
+
+@pytest.mark.parametrize("module", [False, True], ids=["kernel", "module"])
+def test_a_launch_identity_is_the_packers_code_object_identity(monkeypatch, module):
+    """The tool's value for a launch is what the packer stamps as its ``identity``: the
+    packer's ``artifact_identity`` of a compile handed the same IR, ISA and options."""
+    codegen_fingerprint._import_paths()
+    rocke_compile = pytest.importorskip("hkp_pack.rocke_compile")
+    irs = ("; primary", "; companion") if module else ("; primary",)
+    isa, options = "amdgcn-amd-amdhsa--gfx942", (
+        "-O3",
+        "-mllvm",
+        "-amdgpu-mfma-vgpr-form",
+    )
+    monkeypatch.setattr(
+        codegen_fingerprint, "compile_inputs", lambda *_: (irs, isa, options)
+    )
+    artifact = SimpleNamespace(
+        llvm_text=irs[0], llvm_texts=irs, isa=isa, options=options
+    )
+    assert codegen_fingerprint.launch_identity(
+        {"kind": "rocke"}, "gfx942", "llvm24"
+    ) == rocke_compile.artifact_identity(artifact, module=module)
+
+
+def _toy_module(monkeypatch, *names, companion_attrs=None):
+    """Make the packer's ``build_rocke_kernel`` return a real ``KernelModule`` of
+    empty kernels named ``names``, primary first, so ``compile_inputs`` lowers it."""
+    codegen_fingerprint._import_paths()
+    rocke_compile = pytest.importorskip("hkp_pack.rocke_compile")
+    pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
+    from rocke.core.ir import KernelDef, Region
+    from rocke.helpers import KernelModule
+
+    kernels = [KernelDef(name, [], Region("entry")) for name in names]
+    kernels[-1].attrs.update(companion_attrs or {})
+    module = KernelModule(
+        kernels[0], {f"part{i}": k for i, k in enumerate(kernels[1:])}
+    )
+    monkeypatch.setattr(
+        rocke_compile, "build_rocke_kernel", lambda *_: (module, "gfx942")
+    )
+    return {"kind": "rocke", "source": "s.py", "builder": "b", "spec": {}}
+
+
+@pytest.mark.parametrize("module", [False, True], ids=["kernel", "module"])
+def test_compile_inputs_are_what_the_compile_path_hands_comgr(monkeypatch, module):
+    """For one kernel and for a module, the IR, ISA name and options equal what rocKE's
+    compile path lowers each kernel to (`lower_kernel_for_comgr`, Python backend) for a
+    compiler of the same LLVM major."""
+    codegen_fingerprint._import_paths()
+    rocke_compile = pytest.importorskip("hkp_pack.rocke_compile")
+    pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
+    import rocke.helpers.compile as compile_helpers
+    from rocke.core.ir import KernelDef, Region
+    from rocke.helpers import KernelModule
+
+    kernels = [KernelDef(n, [], Region("entry")) for n in ("toy_primary", "toy_merge")]
+    built = KernelModule(kernels[0], {"merge": kernels[1]}) if module else kernels[0]
+    monkeypatch.setattr(
+        rocke_compile, "build_rocke_kernel", lambda *_: (built, "gfx942")
+    )
+    source = {"kind": "rocke", "source": "s.py", "builder": "b", "spec": {}}
+    irs, isa, options = codegen_fingerprint.compile_inputs(source, "gfx942", "llvm24")
+
+    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm24")
+    monkeypatch.delenv("ROCKE_DEBUG_LOC", raising=False)
+    monkeypatch.setattr(compile_helpers, "_comgr_llvm_major", lambda: 24)
+    inputs = [
+        compile_helpers.lower_kernel_for_comgr(k, arch="gfx942", backend="python")
+        for k in (kernels if module else kernels[:1])
+    ]
+    assert irs == tuple(i.llvm_text for i in inputs)
+    assert {isa} == {i.isa for i in inputs}
+    assert {options} == {i.options for i in inputs}
+
+
+def test_compile_inputs_leave_the_environment_as_it_was(monkeypatch):
+    """The packer's backend and the absence of debug locations hold only while a launch
+    is built and lowered; later code in the process sees its own settings."""
+    source = _toy_module(monkeypatch, "toy_primary", "toy_merge")
+    monkeypatch.setenv("ROCKE_BACKEND", "cpp")
+    monkeypatch.setenv("ROCKE_DEBUG_LOC", "1")
+    seen = {}
+    real = codegen_fingerprint._lowering_env
+
+    @contextlib.contextmanager
+    def spy():
+        with real():
+            seen.update(
+                backend=os.environ.get("ROCKE_BACKEND"),
+                debug_loc=os.environ.get("ROCKE_DEBUG_LOC"),
+            )
+            yield
+
+    monkeypatch.setattr(codegen_fingerprint, "_lowering_env", spy)
+    codegen_fingerprint.compile_inputs(source, "gfx942", "llvm24")
+    assert seen == {"backend": "python", "debug_loc": None}
+    assert os.environ["ROCKE_BACKEND"] == "cpp"
+    assert os.environ["ROCKE_DEBUG_LOC"] == "1"
+
+
+def test_a_modules_identity_covers_every_kernel_in_link_order(monkeypatch):
+    """A ``KernelModule`` ships as one code object, so its identity hashes every
+    kernel's IR in link order; hashing the primary alone would miss a companion
+    whose code changed."""
+    source = _toy_module(monkeypatch, "toy_primary", "toy_merge")
+    irs, isa, options = codegen_fingerprint.compile_inputs(source, "gfx942", "llvm24")
+    assert [("@toy_primary(" in ir, "@toy_merge(" in ir) for ir in irs] == [
+        (True, False),
+        (False, True),
+    ]
+    from hkp_pack.rocke_compile import code_object_identity
+
+    identity = codegen_fingerprint.launch_identity(source, "gfx942", "llvm24")
+    assert identity == code_object_identity(irs, isa, options)
+    assert identity != code_object_identity(irs[:1], isa, options)
+    _toy_module(monkeypatch, "toy_merge", "toy_primary")
+    swapped = codegen_fingerprint.launch_identity(source, "gfx942", "llvm24")
+    assert swapped != identity
+    _toy_module(monkeypatch, "toy_primary", "toy_other")
+    assert codegen_fingerprint.launch_identity(source, "gfx942", "llvm24") != identity
+
+
+def test_a_module_whose_kernels_imply_different_options_is_refused(monkeypatch):
+    source = _toy_module(
+        monkeypatch,
+        "toy_primary",
+        "toy_merge",
+        companion_attrs={"mfma_vgpr_form": True},
+    )
+    with pytest.raises(ValueError, match="one set of COMGR codegen options"):
+        codegen_fingerprint.compile_inputs(source, "gfx942", "llvm24")
+
+
+def _two_launches(segment_tile=32, reduce_tile=64) -> dict:
+    return {
+        "id": "k-id",
+        "name": "split",
+        "metadata": {},
+        "sources": {
+            "segment": {"kind": "rocke", "spec": {"tile_size": segment_tile}},
+            "reduce": {"kind": "rocke", "spec": {"tile_size": reduce_tile}},
+        },
+    }
+
+
+def test_the_codegen_fingerprint_covers_every_launch(stub_compile):
+    base = _fingerprint(_two_launches())
+    assert _fingerprint(_two_launches(segment_tile=16)) != base
+    assert _fingerprint(_two_launches(reduce_tile=16)) != base
+    rows = codegen_fingerprint.launch_identities(
+        [_kdp(_two_launches())], "gfx942", "llvm24"
+    )
+    assert [(name, launch) for name, launch, _ in rows] == [
+        ("split", "reduce"),
+        ("split", "segment"),
+    ]
+
+
+def test_the_codegen_fingerprint_ignores_the_split_across_kdps(stub_compile):
+    a, b, c = (_kernel(n, spec_tile=t) for n, t in (("a", 1), ("b", 2), ("c", 3)))
+    one = _kdp(a, b, c)
+    split = [_kdp(a), _kdp(c, b)]
+    whole = codegen_fingerprint.codegen_fingerprint(one, "gfx942", "llvm24")
+    assert codegen_fingerprint.codegen_fingerprints(split, "gfx942", "llvm24") == whole
+    assert (
+        codegen_fingerprint.codegen_fingerprints(split[:1], "gfx942", "llvm24") != whole
+    )
+
+
+def test_a_shared_kernel_source_is_built_once(stub_compile, monkeypatch):
+    stubbed = codegen_fingerprint.compile_inputs
+    built = []
+
+    def counting(source, arch, flavor):
+        built.append(source["spec"]["tile_size"])
+        return stubbed(source, arch, flavor)
+
+    monkeypatch.setattr(codegen_fingerprint, "compile_inputs", counting)
+    rows = codegen_fingerprint.launch_identities(
+        [_kdp(_two_launches(16, 16), _kernel("other", spec_tile=16))],
+        "gfx942",
+        "llvm24",
+    )
+    assert built == [16]
+    assert len(rows) == 3 and len({identity for *_, identity in rows}) == 1
+
+
+def test_llvm_major_reads_the_flavor():
+    assert codegen_fingerprint.llvm_major("llvm24") == 24
+    with pytest.raises(ValueError, match="LLVM flavor"):
+        codegen_fingerprint.llvm_major("default")
 
 
 def test_the_codegen_fingerprint_builds_through_the_packer(monkeypatch):
@@ -383,6 +642,14 @@ def test_the_codegen_fingerprint_builds_through_the_packer(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+_CODEGEN_MOVED = (
+    "their generated code changed under unchanged specs, so the model ranks kernels it "
+    "never timed. Mark the record stale with `python3 tools/ranker_records.py "
+    "mark-stale`, re-record it if the kernels' instructions are unchanged, or retrain "
+    '(README, "Trained rankers and catalog changes").'
+)
+
+
 def _binds_a_ranker(path: Path) -> bool:
     """Whether the config binds a trained ``sort_kernel_catalog`` model for any arch.
     Selecting on the binding, not on ``trained_catalog_sha256``, keeps a binding
@@ -396,6 +663,32 @@ _SELECTIONS = [
     for p in sorted((_ROOT / "configs").glob("*.yaml"))
     if not p.name.endswith(".engine.yaml") and _binds_a_ranker(p)
 ]
+
+
+def _present(kdps: list) -> list:
+    """The KDPs of @p kdps this checkout has. Skips only when it has none of them, so a
+    gate still checks every KDP that was pulled."""
+    present = [k for k in kdps if k.is_file()]
+    if not present:
+        pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {kdps}")
+    return present
+
+
+def _present_slot_kdps(config, bundle: Path, record: str) -> list:
+    """``(slot, arch, kdps)`` for every bound slot's arch in its @p record whose KDPs this
+    checkout has all of. Skips only when no arch of any slot can be checked."""
+    found, absent = [], []
+    for slot in _bound_slots(config):
+        for arch in getattr(slot, record):
+            kdps = slot_kdps(config, bundle, slot, arch)
+            missing = [k for k in kdps if not k.is_file()]
+            if missing:
+                absent.extend(missing)
+            else:
+                found.append((slot, arch, kdps))
+    if not found:
+        pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {absent}")
+    return found
 
 
 @pytest.mark.parametrize("selection_path", _SELECTIONS, ids=lambda p: p.name)
@@ -421,10 +714,7 @@ class TestShippedRankers:
         )
 
     def test_trained_on_the_shipped_catalog(self, config, bundle):
-        for pack in config.packs:
-            kdp = bundle / "artifacts" / f"{config.kdp_stem(pack)}.kdp.json"
-            if not kdp.is_file():
-                pytest.skip(f"shipped KDP not in this checkout (dvc pull): {kdp}")
+        for kdp in _present(engine_kdps(config, bundle)):
             shipped = catalog_fingerprint(json.loads(kdp.read_text()))
             bound = config.engine.heuristics["sort_kernel_catalog"]
             for arch, trained in config.engine.trained_catalog_sha256.items():
@@ -441,26 +731,21 @@ class TestShippedRankers:
         "shipped KDP pulled (dvc pull)"
     )
     def test_trained_on_the_shipped_codegen(self, config, bundle):
-        if not config.engine.trained_codegen:
-            pytest.skip(f"{config.engine.name} records no engine.trained_codegen")
         pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
-        for pack in config.packs:
-            kdp = bundle / "artifacts" / f"{config.kdp_stem(pack)}.kdp.json"
-            if not kdp.is_file():
-                pytest.skip(f"shipped KDP not in this checkout (dvc pull): {kdp}")
+        for kdp in _present(engine_kdps(config, bundle)):
             catalog = json.loads(kdp.read_text())
             bound = config.engine.heuristics["sort_kernel_catalog"]
             for arch, trained in config.engine.trained_codegen.items():
+                if trained["basis"] == "stale":
+                    continue
                 shipped = codegen_fingerprint.codegen_fingerprint(
                     catalog, arch, trained["llvm_flavor"]
                 )
                 assert shipped == trained["sha256"], (
                     f"{config.engine.name}'s {arch} ranker(s) {bound[arch]} were trained on "
-                    f"kernels whose {trained['llvm_flavor']} IR fingerprint is "
-                    f"{trained['sha256']}, but {kdp.name}'s kernels now lower to {shipped}: "
-                    f"their generated code changed under unchanged specs, so the model ranks "
-                    f"kernels it never timed. Retrain (hipdnn-uhd skill) and record the new "
-                    f"fingerprint (tools/codegen_fingerprint.py), or remove the binding."
+                    f"kernels whose {trained['llvm_flavor']} codegen fingerprint is "
+                    f"{trained['sha256']}, but {kdp.name}'s kernels now give {shipped}: "
+                    f"{_CODEGEN_MOVED}"
                 )
 
     def test_the_shipped_ued_binds_the_configured_ids(self, config, bundle):
@@ -509,6 +794,51 @@ def _bound_slots(config):
     return [s for s in config.slots if s.heuristics.get("sort_kernel_catalog")]
 
 
+def test_a_slots_kdps_are_its_packs_for_the_arch():
+    def pack(name, slot, arch):
+        return SimpleNamespace(name=name, slot=slot, arch=arch)
+
+    config = SimpleNamespace(
+        packs=[
+            pack("main_gfx942", "main", ["gfx942"]),
+            pack("main_gfx950", "main", ["gfx950"]),
+            pack("main_any", "main", []),
+            pack("prep_gfx942", "prep", ["gfx942"]),
+        ],
+        kdp_stem=lambda p: p.name,
+    )
+    slot = SimpleNamespace(name="main")
+    kdps = slot_kdps(config, Path("b"), slot, "gfx942")
+    assert [k.name for k in kdps] == ["main_gfx942.kdp.json", "main_any.kdp.json"]
+
+
+def test_a_slot_gate_checks_every_arch_whose_kdps_are_pulled(tmp_path):
+    """An arch whose KDPs are absent is left out; the others are still checked. Only a
+    checkout with none of them skips."""
+    config = SimpleNamespace(
+        packs=[
+            SimpleNamespace(name="main_gfx942", slot="main", arch=["gfx942"]),
+            SimpleNamespace(name="main_gfx950", slot="main", arch=["gfx950"]),
+        ],
+        kdp_stem=lambda p: p.name,
+        slots=[
+            SimpleNamespace(
+                name="main",
+                heuristics={"sort_kernel_catalog": {"gfx942": ["a"], "gfx950": ["b"]}},
+                trained_codegen={"gfx942": {}, "gfx950": {}},
+            )
+        ],
+    )
+    (tmp_path / "artifacts").mkdir()
+    with pytest.raises(pytest.skip.Exception):
+        _present_slot_kdps(config, tmp_path, "trained_codegen")
+    (tmp_path / "artifacts" / "main_gfx950.kdp.json").write_text("{}")
+    found = _present_slot_kdps(config, tmp_path, "trained_codegen")
+    assert [(arch, [k.name for k in kdps]) for _slot, arch, kdps in found] == [
+        ("gfx950", ["main_gfx950.kdp.json"])
+    ]
+
+
 @pytest.mark.parametrize("selection_path", _SLOT_SELECTIONS, ids=lambda p: p.name)
 class TestShippedSlotRankers:
     @pytest.fixture
@@ -531,30 +861,41 @@ class TestShippedSlotRankers:
             )
 
     def test_trained_on_the_shipped_slot_catalog(self, config, bundle):
-        for slot in _bound_slots(config):
-            for arch, trained in slot.trained_catalog_sha256.items():
-                packs = [
-                    p
-                    for p in config.packs
-                    if p.slot == slot.name and (not p.arch or arch in p.arch)
-                ]
-                kdps = [
-                    bundle / "artifacts" / f"{config.kdp_stem(p)}.kdp.json"
-                    for p in packs
-                ]
-                absent = [k for k in kdps if not k.is_file()]
-                if absent:
-                    pytest.skip(
-                        f"shipped KDP not in this checkout (dvc pull): {absent}"
-                    )
-                shipped = catalog_fingerprints(json.loads(k.read_text()) for k in kdps)
-                assert shipped == trained, (
-                    f"{config.engine.name} slot {slot.name!r} {arch} ranker(s) "
-                    f"{slot.heuristics['sort_kernel_catalog'][arch]} were trained on "
-                    f"catalog {trained}, but its KDPs {[k.name for k in kdps]} are now "
-                    f"{shipped}: retrain on the new catalog (hipdnn-uhd skill) and record "
-                    f"the new fingerprint, or remove the binding."
-                )
+        for slot, arch, kdps in _present_slot_kdps(
+            config, bundle, "trained_catalog_sha256"
+        ):
+            trained = slot.trained_catalog_sha256[arch]
+            shipped = catalog_fingerprints(json.loads(k.read_text()) for k in kdps)
+            assert shipped == trained, (
+                f"{config.engine.name} slot {slot.name!r} {arch} ranker(s) "
+                f"{slot.heuristics['sort_kernel_catalog'][arch]} were trained on "
+                f"catalog {trained}, but its KDPs {[k.name for k in kdps]} are now "
+                f"{shipped}: retrain on the new catalog (hipdnn-uhd skill) and record "
+                f"the new fingerprint, or remove the binding."
+            )
+
+    @pytest.mark.allow_skip(
+        reason="lowering the shipped kernels needs rocKE importable (numpy) and the "
+        "slot's KDPs pulled (dvc pull)"
+    )
+    def test_trained_on_the_shipped_slot_codegen(self, config, bundle):
+        pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
+        for slot, arch, kdps in _present_slot_kdps(config, bundle, "trained_codegen"):
+            trained = slot.trained_codegen[arch]
+            if trained["basis"] == "stale":
+                continue
+            shipped = codegen_fingerprint.codegen_fingerprints(
+                [json.loads(k.read_text()) for k in kdps],
+                arch,
+                trained["llvm_flavor"],
+            )
+            assert shipped == trained["sha256"], (
+                f"{config.engine.name} slot {slot.name!r} {arch} ranker(s) "
+                f"{slot.heuristics['sort_kernel_catalog'][arch]} were trained on "
+                f"kernels whose {trained['llvm_flavor']} codegen fingerprint is "
+                f"{trained['sha256']}, but its KDPs {[k.name for k in kdps]} now give "
+                f"{shipped}: {_CODEGEN_MOVED}"
+            )
 
     def test_the_shipped_ued_binds_the_configured_slot_ids(self, config, bundle):
         ued = json.loads((bundle / f"{config.engine.slug}.ued.json").read_text())
@@ -584,3 +925,36 @@ class TestShippedSlotRankers:
                     f"slot {slot.name!r} {arch}: {missing} bound but not under "
                     f"{heuristics}/<ued>/{slot.name}"
                 )
+
+
+@pytest.mark.parametrize(
+    "dropped",
+    [
+        ("trained_codegen",),
+        ("trained_catalog_sha256",),
+        ("trained_catalog_sha256", "trained_codegen"),
+    ],
+    ids=["codegen", "catalog", "both"],
+)
+@pytest.mark.parametrize(
+    "selection_path", _SELECTIONS + _SLOT_SELECTIONS, ids=lambda p: p.name
+)
+def test_a_shipped_rocke_binding_without_its_training_records_does_not_load(
+    selection_path, tmp_path, dropped
+):
+    """Every shipped ranker ranks a rocke catalog, so the loader refuses its binding
+    once either record is gone: a ranker cannot ship ungated."""
+    raw = yaml.safe_load(selection_path.read_text())
+    owners = [raw["engine"], *raw.get("slots", [])]
+    bound = [
+        o for o in owners if (o.get("heuristics") or {}).get("sort_kernel_catalog")
+    ]
+    assert bound
+    for owner in bound:
+        for key in dropped:
+            owner.pop(key)
+    path = tmp_path / selection_path.name
+    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    with pytest.raises(ConfigError, match="over a rocke catalog without") as refused:
+        load_config(path)
+    assert all(key in str(refused.value) for key in dropped)

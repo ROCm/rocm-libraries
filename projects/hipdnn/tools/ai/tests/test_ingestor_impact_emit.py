@@ -62,7 +62,7 @@ _LLVM_FLAVOR_LADDER: tuple = (
 # The packer's COMGR inputs: options per kernel, a fresh-process attribute, the ISA name.
 OPTIONS = """
 COMGR_FRESH_PROCESS_ATTR = "comgr_fresh_process"
-def _comgr_options_for_kernel(kernel):
+def comgr_options_for_kernel(kernel):
     return ["-O3"]
 def _resolve_compile_target(arch, isa):
     return arch, "amdgcn-amd-amdhsa--" + arch
@@ -302,6 +302,11 @@ def scenarios():
     for name, level in (("opts_o3", "-O3"), ("opts_o2", "-O2")):
         s[name] = tree_files()
         s[name][compile_py] = COMPILE + OPTIONS.replace("-O3", level)
+    # An older revision, where the options function had a private name.
+    s["opts_private"] = tree_files()
+    s["opts_private"][compile_py] = COMPILE + OPTIONS.replace(
+        "def comgr_options_for_kernel", "def _comgr_options_for_kernel"
+    )
     s["cpp_pin"] = tree_files()
     s["cpp_pin"][
         f"{PROVIDER}/descriptor-packaging/python/hkp_pack/rocke_compile.py"
@@ -803,6 +808,15 @@ def test_comgr_option_change_with_equal_ir_is_comgr_changed(emit, repo, tmp_path
     assert f["comgr_changed"] == ["v_a", "v_b"]
     _, doc = run(emit, repo, "opts_o3", "opts_o3", tmp_path)
     assert only_family(doc)["comgr_changed"] == []
+
+
+def test_comgr_options_compare_across_the_public_rename(emit, repo, tmp_path):
+    # catches: a base revision with only the private options name read as having no COMGR
+    # inputs, so its options are never compared with the head's
+    _, doc = run(emit, repo, "opts_private", "opts_o3", tmp_path)
+    assert only_family(doc)["comgr_changed"] == []
+    _, doc = run(emit, repo, "opts_private", "opts_o2", tmp_path)
+    assert only_family(doc)["comgr_changed"] == ["v_a", "v_b"]
 
 
 def test_packer_pinned_to_another_backend_fails_every_variant(emit, repo, tmp_path):

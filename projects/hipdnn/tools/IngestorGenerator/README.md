@@ -398,7 +398,20 @@ regeneration drops it (and the regeneration gate's byte compare fails):
      heuristics:
        sort_kernel_catalog:
          gfx942: [4b750e22-2656-46ce-89e7-be9ba588d732]
+     trained_catalog_sha256:
+       gfx942: <tools/catalog_fingerprint.py>
+     trained_codegen:
+       gfx942:
+         llvm_flavor: llvm24
+         sha256: <tools/codegen_fingerprint.py>
+         trained_at: <commit the timings were taken at>
+         basis: retrained
    ```
+
+   For a rocke catalog, record beside the binding what the models were trained on:
+   `trained_catalog_sha256` and `trained_codegen` for the same arch keys (see "Trained
+   rankers and catalog changes"). The loader refuses a `sort_kernel_catalog` binding over a
+   rocke catalog without both. Other kernel kinds may omit them.
 
 3. Regenerate. The UED comes out byte-identical to the promoted one; nothing else
    changes, and the reader still resolves the native UHD from `default` only, so the
@@ -410,6 +423,10 @@ regeneration drops it (and the regeneration gate's byte compare fails):
    `heuristics/`; the provider's configure scan and `dvc pull -r ingestor` read it. A build
    that did not pull the model ships without it and warns; one built with
    `HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON` fails instead.
+5. Add a `TRAINING.md` beside the model (in its `sort_kernel_catalog/<arch>/` or metric folder): the
+   catalog and codegen fingerprints, the commit and toolchain it was trained at, and the
+   shape sets it was trained and validated on. Later re-records and revalidations append
+   to it (see "Trained rankers and catalog changes").
 
 Roles are the three promote accepts. Keys are one concrete arch (`gfx942`, not `gfx9` or
 `gfx950-dcgpu`); `default` is allowed except under `sort_kernel_catalog`, whose `default`
@@ -1017,13 +1034,16 @@ engine:
     sort_kernel_catalog:          # role -> arch -> [UHD id]. See "Shipping a trained
       gfx942: [<uhd-uuid>]        # model". Not allowed beside `slots`
                                   # (a slotted engine uses `slots[].heuristics`).
-  trained_catalog_sha256:         # optional; per arch bound under sort_kernel_catalog (all
+  trained_catalog_sha256:         # per arch bound under sort_kernel_catalog (all
     gfx942: <64 hex>              # of them), the catalog its models were trained on. See
-                                  # "Trained rankers and catalog changes".
-  trained_codegen:                # optional; per arch bound (all of them), the IR the
-    gfx942:                       # catalog's kernels lowered to when its models were
-      llvm_flavor: llvm24         # trained, at that flavor (tools/codegen_fingerprint.py).
-      sha256: <64 hex>            # See "Trained rankers and catalog changes".
+                                  # "Trained rankers and catalog changes"; required
+                                  # with trained_codegen for a rocke catalog.
+  trained_codegen:                # per arch bound (all of them), the code the
+    gfx942:                       # catalog's kernels compiled from when its models were
+      llvm_flavor: llvm24         # trained, at that flavor (tools/codegen_fingerprint.py),
+      sha256: <64 hex>            # the commit the models were trained at and how the value
+      trained_at: <commit>        # relates to it: retrained | unchanged | re-recorded |
+      basis: retrained            # revalidated. See "Trained rankers and catalog changes".
 
 kmd_fields:                       # the KMD's fields[] -- one per axis this engine's
   - name: block_size              # kernels vary along
@@ -1082,9 +1102,10 @@ that keeps those ids (a kernel added, removed or renamed) would leave a model bo
 `engine.heuristics.sort_kernel_catalog` ranking a catalog it never saw, silently.
 `engine.trained_catalog_sha256` records, per bound arch, the catalog the models were trained
 on (`tools/catalog_fingerprint.py`, which hashes each kernel's `catalog_diff.entry_key`, the
-identity the regeneration gate g3 compares, independent of ids and order). It is optional, but when set its keys must equal the arch keys under
-`heuristics.sort_kernel_catalog`, and like `heuristics` it goes in both the manifest and the
-selection. Set it whenever you bind a trained ranker.
+identity the regeneration gate g3 compares, independent of ids and order). When set, its keys
+must equal the arch keys under `heuristics.sort_kernel_catalog`, and like `heuristics` it goes
+in both the manifest and the selection. Set it whenever you bind a trained ranker; the loader
+refuses a binding over a rocke catalog without it.
 `tests/test_trained_rankers.py` fails when the shipped KDP no longer matches. After a
 catalog change, retrain on the new catalog and record the new fingerprint:
 
@@ -1095,25 +1116,115 @@ python3 tools/catalog_fingerprint.py <bundle>/artifacts/<pack>.kdp.json
 The catalog fingerprint hashes descriptor fields only, so an edit to a builder, a helper it
 calls or rocKE's lowering that changes the code a kernel emits under an unchanged spec does
 not move it. For a rocke catalog, `engine.trained_codegen` records, per bound arch, the
-fingerprint of the LLVM IR the catalog's kernels lower to (`tools/codegen_fingerprint.py`:
-each kernel built from its `kernel_source` as the packer builds it, lowered at one LLVM flavor,
-no COMGR or device needed), and the same test fails when the shipped kernels lower to other IR.
-A compiler update within the flavor only rebuilds the code objects and moves neither
-fingerprint. It is optional; when set its keys must equal the bound arch keys, and it goes in
-both the manifest and the selection. Record it with the flavor the timings were taken at:
+fingerprint of the code the catalog's kernels compile from (`tools/codegen_fingerprint.py`:
+each launch built from its `kernel_source` as the packer builds it, lowered at one LLVM flavor,
+and hashed as the packer's `code_object_identity` of its IR, COMGR ISA name and COMGR options;
+no COMGR or device needed). Each launch's value is the `identity` a pack at that flavor stamps
+on it, and the same test fails when the shipped kernels compile from other code. A compiler
+update within the flavor only rebuilds the code objects and moves neither fingerprint. The
+loader refuses a binding over a rocke catalog without it; its keys must equal the bound arch
+keys, and it goes in both the manifest and the selection. Record it with the flavor the
+timings were taken at:
 
 ```bash
 python3 tools/codegen_fingerprint.py <bundle>/artifacts/<pack>.kdp.json --arch gfx942 --llvm-flavor llvm24
 ```
 
+Several KDPs (the packs of one catalog) give one fingerprint; `--per-kernel` prints each
+launch's identity, to find which kernels moved.
+
+The per-launch identity is the descriptor packer's digest (`hkp_pack.rocke_compile`), computed
+from rocKE's Python lowering. It stands in for a compile key the rocKE compiler would own and
+report before compiling. When rocKE provides one, the fingerprint is to be computed from it, from
+the kernel metadata rocKE publishes rather than from the KDP. That changes every recorded
+value once; re-record each (`basis: re-recorded`) with evidence that the code objects did not
+change.
+
+Each entry also states where the value comes from. `trained_at` is a commit (12 to 40 hex
+digits) whose kernels compile from the code the models were timed on: the commit they were
+trained at, or one whose code objects are the same. It must stay reachable, since the
+re-record methods below rebuild at it: a commit on develop, or one a pull request's head ref
+keeps (`refs/pull/<number>/head`, which GitHub does not delete with the branch); the model's
+`TRAINING.md` names that ref. `basis` is one of:
+
+- `retrained`: the models were trained at `trained_at`, and `sha256` was computed there;
+- `unchanged`: the kernels' code has not changed since `trained_at`, so `sha256` is the
+  value computed there;
+- `re-recorded`: `sha256` moved since `trained_at` while the kernels' instructions did not, for
+  example when the IR's local values or a kernel argument were renamed or the fingerprint's
+  formula changed, and was re-recorded without a retrain;
+- `revalidated`: the kernels' code changed since `trained_at`, and the models, not retrained,
+  passed Stage V on the code `sha256` names;
+- `stale`: the models are not known to rank the current code well. `sha256` keeps the value
+  the entry held when it was marked and is not compared; `stale_since` (required with this
+  basis only) is the develop commit it was marked on top of. A release ships no stale entry.
+
+Re-record only when the code objects are unchanged apart from symbol and metadata names (a
+renamed kernel argument changes the AMDGPU metadata note, and the offsets of the sections
+after it, but no instruction). Show it on machine code: build the code objects at
+`trained_at` and at the new commit under one compiler, and show their sha256 are equal, or
+that they differ only in those names (equal instruction streams, and metadata equal once the
+names are mapped). Equal IR after renumbering local names is not enough on its own: a change
+the IR does not show, such as the datalayout, can still change the code. Record the
+comparison, and the compiler it ran with, in the model's `TRAINING.md`.
+
+When the code changed, revalidate instead: run the `hipdnn-uhd` skill's Stage V for the role
+(`sort_kernel_catalog`: the shipped root against a copy whose UED drops that arch's binding,
+paired interleaved rounds) on a build whose code objects are those of the new commit, on graphs
+where the catalog offers the model more than one kernel (held out from its training data when
+that is kept), and record `sha256` at that commit only if the model passes. The model's
+`TRAINING.md` names what changed in the code, the commit and toolchain Stage V ran on, the
+sample and how it was drawn (commit the sample's shapes and seed beside the model when they are
+not a `hipdnn_corpus_gen` seed), and the verdict per metric. The measured ratios go in the pull
+request that records the value, not in the tree. A model that fails needs a retrain or the
+binding removed; so does any other move.
+
+The model passes when, on at least 30 graphs where it has a choice, the mean of its per-graph
+ratio (model median over native median) is at most 1.005 (the noise slack the `hipdnn-uhd`
+skill's `decide.py` allows), and at most 5% of those graphs are more than 10% slower than the
+native scorer's choice. Report the mean ratio, the count over 10% and the worst graph in the
+pull request; reviewers judge whether the sample and the worst cases are enough. A model
+within these numbers may still be marked stale (below) when a reviewer judges a worst case too
+costly.
+
+#### During development and at release
+
+During development a moved codegen fingerprint does not hold up the pull request that moves
+it. `tests/test_trained_rankers.py` fails and names the fix. Either re-record (above), or mark
+the record stale:
+
+```bash
+python3 tools/ranker_records.py mark-stale
+```
+
+It recomputes every bound ranker's fingerprint from the KDPs this checkout has (pull them
+with DVC first), sets `basis: stale` and `stale_since` (HEAD's merge-base with
+`origin/develop`, or `--base`/`--since`) on each moved record in every file that holds it,
+both configs and, for the backward main slot,
+`descriptor-packaging/tools/general_bwd_trained_rankers.yaml`, and notes it in the model's
+`TRAINING.md`. `--engine <name> --arch <arch> [--slot <slot>] --reason <text>` marks one
+record without a moved fingerprint, such as a model whose revalidation a reviewer did not
+accept. The gate then skips a stale record's code comparison. A catalog change is not marked
+stale: it still needs a retrain, since the model would rank kernels it has no features for.
+
+Before a release branch is cut, every stale model is retrained or revalidated, the trained
+rankers (`sort_kernel_catalog`) first, then the engine predictors trained under them, then
+Stage V on both. Retraining a trained ranker expires the engine predictors trained above it.
+`python3 tools/ranker_records.py report --fail-on-stale` lists every record and exits 1 while
+any is stale. A release build registers it as the CTest entry `hipdnn_ranker_release_check`
+by configuring with `-DHIPDNN_ENABLE_TOOLING_TESTS=ON -DHIPDNN_ENABLE_RANKER_RELEASE_CHECK=ON`.
+Other builds leave it unregistered, since CI runs every registered test and development
+branches may carry stale records.
+
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.
 
-A slotted engine records the same two facts per slot, as `slots[].heuristics` and
-`slots[].trained_catalog_sha256` (see "Slotted engines"). A slot ranker is trained on every
-pack serving its slot on that arch, so its fingerprint hashes all of those KDPs together:
-name each of them, `python3 tools/catalog_fingerprint.py <kdp> [<kdp>...]` (one KDP gives the
-same value as above). `TestShippedSlotRankers` in `tests/test_trained_rankers.py` is the slot
+A slotted engine records the same facts per slot, as `slots[].heuristics`,
+`slots[].trained_catalog_sha256` and `slots[].trained_codegen` (see "Slotted engines"). A slot
+ranker is trained on every pack serving its slot on that arch, so its fingerprints hash all of
+those KDPs together: name each of them, `python3 tools/catalog_fingerprint.py <kdp> [<kdp>...]`
+and `python3 tools/codegen_fingerprint.py <kdp> [<kdp>...] --arch <arch> --llvm-flavor <flavor>`
+(one KDP gives the same value as above). `TestShippedSlotRankers` in `tests/test_trained_rankers.py` is the slot
 form of the gate: it recomputes the fingerprint from the shipped KDPs of every slot that binds
 a ranker and compares it with the config.
 
@@ -1363,8 +1474,9 @@ kind. See the
 
 A config with a `slots` list describes a slotted engine (RFC 0021): `engine.shared_workspace`
 names the shared-workspace token, each slot declares `name`, `kmd_fields`, `knobs`, `ranker`,
-`specialization` and, for a slot with `ranker: true`, optionally `heuristics` and
-`trained_catalog_sha256`, and every pack names its `slot`. The loader refuses `kmd_fields`,
+`specialization` and, for a slot with `ranker: true`, optionally `heuristics`,
+`trained_catalog_sha256` and `trained_codegen` (both required when it binds a ranker over
+rocke packs), and every pack names its `slot`. The loader refuses `kmd_fields`,
 `specialization`, `engine.knobs` and a non-`none` `engine.heuristic` beside `slots`, so a
 slotted config declares them per slot. `tests/fixtures/slotted_three_slot.yaml` is the
 reference. A slotted config generates descriptors only: no native stub, census, matcher test or fragments,
@@ -1387,9 +1499,15 @@ slots:
       gfx942: [<uhd-uuid>]        # concrete arch keys only: `default` is the native UHD
   trained_catalog_sha256:         # per bound arch, the fingerprint of every KDP of the slot
     gfx942: <64 hex>              # on that arch (`tools/catalog_fingerprint.py <kdp>...`)
+  trained_codegen:                # per bound arch, as engine.trained_codegen, over every
+    gfx942:                       # KDP of the slot on that arch
+      llvm_flavor: llvm24
+      sha256: <64 hex>
+      trained_at: <commit>
+      basis: retrained
 ```
 
-Both keys need `ranker: true`; the fingerprint keys must equal the arches bound under
+These keys need `ranker: true`; the fingerprint keys must equal the arches bound under
 `heuristics`. The UED's slot entry is written `{"default": <native id>, "<arch>": [ids]}`, the
 form `promote` produces, and the fingerprint stays in the config only.
 

@@ -602,8 +602,10 @@ class _Helpers:
 def _comgr_inputs(rcompile, kd, arch):
     """What the packer's COMGR step takes besides the IR text: the ISA name and, per kernel,
     the codegen options and whether it compiles in a fresh process. None when this revision
-    has no `_comgr_options_for_kernel`."""
-    options_for = getattr(rcompile, "_comgr_options_for_kernel", None)
+    has neither `comgr_options_for_kernel` nor the private name older revisions use."""
+    options_for = getattr(rcompile, "comgr_options_for_kernel", None) or getattr(
+        rcompile, "_comgr_options_for_kernel", None
+    )
     if not callable(options_for):
         return None
     kernels = getattr(kd, "kernels", None)  # a KernelModule links several kernels

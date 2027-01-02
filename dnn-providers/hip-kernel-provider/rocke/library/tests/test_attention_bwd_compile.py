@@ -407,7 +407,7 @@ def test_iglp1_code_objects_do_not_depend_on_what_the_process_compiled_before():
     import dataclasses
 
     from rocke.core.lower_llvm import lower_kernel_to_llvm
-    from rocke.helpers.compile import _comgr_options_for_kernel
+    from rocke.helpers.compile import comgr_options_for_kernel
     from rocke.runtime.comgr import build_hsaco_from_llvm_ir
 
     from kernels.common.attention_bwd import build_attn_bwd_main
@@ -424,7 +424,7 @@ def test_iglp1_code_objects_do_not_depend_on_what_the_process_compiled_before():
 
     def lowered(s):
         k = build_attn_bwd_main(s, arch=arch)
-        return lower_kernel_to_llvm(k, arch=arch), _comgr_options_for_kernel(k)
+        return lower_kernel_to_llvm(k, arch=arch), comgr_options_for_kernel(k)
 
     probe = spec("atomic", stage_order="g4g1g3")
     other = spec("direct", head_pack=True, stage_order="g3g4g1")

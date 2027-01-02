@@ -645,6 +645,14 @@ def test_every_shipped_main_kernel_states_each_token_and_knob(knob_sources, arch
         assert not missing, (pack, kernel["name"], missing)
 
 
+_CODEGEN_942 = (
+    "trained_codegen:\n  gfx942:\n    llvm_flavor: llvm24\n    sha256: "
+    + "b" * 64
+    + "\n"
+    "    trained_at: 9536c09500f4\n    basis: re-recorded\n"
+)
+
+
 @pytest.mark.parametrize(
     "text, fails",
     [
@@ -652,7 +660,7 @@ def test_every_shipped_main_kernel_states_each_token_and_knob(knob_sources, arch
         (
             "sort_kernel_catalog:\n  gfx942: [10c3f054-934d-4c8d-98ca-f8c9111c8009]\n"
             "trained_catalog_sha256:\n  gfx942: " + "a" * 64 + "\n",
-            False,
+            True,
         ),
         (
             "sort_kernel_catalog:\n  gfx942: [10c3f054-934d-4c8d-98ca-f8c9111c8009]\n"
@@ -670,10 +678,33 @@ def test_every_shipped_main_kernel_states_each_token_and_knob(knob_sources, arch
             "trained_catalog_sha256:\n  gfx950: " + "a" * 64 + "\n",
             True,
         ),
+        (
+            "sort_kernel_catalog:\n  gfx942: [10c3f054-934d-4c8d-98ca-f8c9111c8009]\n"
+            "trained_catalog_sha256:\n  gfx942: " + "a" * 64 + "\n" + _CODEGEN_942,
+            False,
+        ),
+        (
+            "sort_kernel_catalog: {}\ntrained_catalog_sha256: {}\n" + _CODEGEN_942,
+            True,
+        ),
+        (
+            "sort_kernel_catalog:\n  gfx950: [8b6c4f63-6c5a-4206-941a-da5c14a10aff]\n"
+            "trained_catalog_sha256:\n  gfx950: " + "a" * 64 + "\n" + _CODEGEN_942,
+            True,
+        ),
     ],
-    ids=["empty", "bound-and-gated", "no-fingerprint", "no-binding", "arch-mismatch"],
+    ids=[
+        "empty",
+        "no-codegen",
+        "no-fingerprint",
+        "no-binding",
+        "arch-mismatch",
+        "codegen-recorded",
+        "codegen-without-binding",
+        "codegen-arch-mismatch",
+    ],
 )
-def test_trained_rankers_file_binds_an_arch_only_with_its_fingerprint(
+def test_trained_rankers_file_binds_an_arch_only_with_its_fingerprints(
     generator_deps, tmp_path, text, fails
 ):
     sys.path.insert(0, str(TOOLS))
@@ -687,4 +718,6 @@ def test_trained_rankers_file_binds_an_arch_only_with_its_fingerprint(
         with pytest.raises(catalog.CatalogError):
             catalog.trained_rankers(path)
     else:
-        assert bool(catalog.trained_rankers(path)) == ("gfx942" in text)
+        trained = catalog.trained_rankers(path)
+        assert bool(trained) == ("gfx942" in text)
+        assert ("trained_codegen" in trained) == ("trained_codegen" in text)
