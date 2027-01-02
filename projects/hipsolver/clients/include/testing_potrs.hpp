@@ -26,31 +26,46 @@
 #include "clientcommon.hpp"
 #include "hipsolver_timer.hpp"
 
-template <testAPI_t API, typename T, typename U, typename V>
+template <testAPI_t API, typename I, typename SIZE, typename T, typename U, typename V>
 void potrs_checkBadArgs(const hipsolverHandle_t   handle,
+                        const hipsolverDnParams_t params,
                         const hipsolverFillMode_t uplo,
-                        const int                 n,
-                        const int                 nrhs,
+                        const I                   n,
+                        const I                   nrhs,
                         T                         dA,
-                        const int                 lda,
-                        const int                 stA,
+                        const I                   lda,
+                        const I                   stA,
                         T                         dB,
-                        const int                 ldb,
-                        const int                 stB,
+                        const I                   ldb,
+                        const I                   stB,
                         V                         dWork,
-                        const int                 lwork,
+                        const SIZE                lwork,
                         U                         dInfo,
                         const int                 bc)
 {
     // handle
-    EXPECT_ROCBLAS_STATUS(
-        hipsolver_potrs(
-            API, nullptr, uplo, n, nrhs, dA, lda, stA, dB, ldb, stB, dWork, lwork, dInfo, bc),
-        HIPSOLVER_STATUS_NOT_INITIALIZED);
+    EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
+                                          nullptr,
+                                          params,
+                                          uplo,
+                                          n,
+                                          nrhs,
+                                          dA,
+                                          lda,
+                                          stA,
+                                          dB,
+                                          ldb,
+                                          stB,
+                                          dWork,
+                                          lwork,
+                                          dInfo,
+                                          bc),
+                          HIPSOLVER_STATUS_NOT_INITIALIZED);
 
     // values
     EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
                                           handle,
+                                          params,
                                           hipsolverFillMode_t(-1),
                                           n,
                                           nrhs,
@@ -68,8 +83,27 @@ void potrs_checkBadArgs(const hipsolverHandle_t   handle,
 
 #if defined(__HIP_PLATFORM_HCC__) || defined(__HIP_PLATFORM_AMD__)
     // pointers
+    if constexpr(!std::is_same<I, int>::value)
+        EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
+                                              handle,
+                                              (hipsolverDnParams_t) nullptr,
+                                              uplo,
+                                              n,
+                                              nrhs,
+                                              dA,
+                                              lda,
+                                              stA,
+                                              dB,
+                                              ldb,
+                                              stB,
+                                              dWork,
+                                              lwork,
+                                              dInfo,
+                                              bc),
+                              HIPSOLVER_STATUS_INVALID_VALUE);
     EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
                                           handle,
+                                          params,
                                           uplo,
                                           n,
                                           nrhs,
@@ -86,6 +120,7 @@ void potrs_checkBadArgs(const hipsolverHandle_t   handle,
                           HIPSOLVER_STATUS_INVALID_VALUE);
     EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
                                           handle,
+                                          params,
                                           uplo,
                                           n,
                                           nrhs,
@@ -100,28 +135,42 @@ void potrs_checkBadArgs(const hipsolverHandle_t   handle,
                                           dInfo,
                                           bc),
                           HIPSOLVER_STATUS_INVALID_VALUE);
-    EXPECT_ROCBLAS_STATUS(
-        hipsolver_potrs(
-            API, handle, uplo, n, nrhs, dA, lda, stA, dB, ldb, stB, dWork, lwork, (U) nullptr, bc),
-        HIPSOLVER_STATUS_INVALID_VALUE);
+    EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
+                                          handle,
+                                          params,
+                                          uplo,
+                                          n,
+                                          nrhs,
+                                          dA,
+                                          lda,
+                                          stA,
+                                          dB,
+                                          ldb,
+                                          stB,
+                                          dWork,
+                                          lwork,
+                                          (U) nullptr,
+                                          bc),
+                          HIPSOLVER_STATUS_INVALID_VALUE);
 #endif
 }
 
-template <testAPI_t API, bool BATCHED, bool STRIDED, typename T>
+template <testAPI_t API, bool BATCHED, bool STRIDED, typename T, typename I, typename SIZE>
 void testing_potrs_bad_arg()
 {
     // safe arguments
     hipsolver_local_handle handle;
-    int                    n    = 1;
-    int                    nrhs = 1;
-    int                    lda  = 1;
-    int                    ldb  = 1;
-    int                    stA  = 1;
-    int                    stB  = 1;
+    hipsolver_local_params params;
+    I                      n    = 1;
+    I                      nrhs = 1;
+    I                      lda  = 1;
+    I                      ldb  = 1;
+    I                      stA  = 1;
+    I                      stB  = 1;
     int                    bc   = 1;
     hipsolverFillMode_t    uplo = HIPSOLVER_FILL_MODE_UPPER;
 
-    if(BATCHED)
+    if constexpr(BATCHED)
     {
         // memory allocations
         device_batch_vector<T>           dA(1, 1, 1);
@@ -131,15 +180,16 @@ void testing_potrs_bad_arg()
         CHECK_HIP_ERROR(dB.memcheck());
         CHECK_HIP_ERROR(dInfo.memcheck());
 
-        int size_W;
+        SIZE size_W;
         hipsolver_potrs_bufferSize(
-            API, handle, uplo, n, nrhs, dA.data(), lda, dB.data(), ldb, &size_W, bc);
+            API, handle, params, uplo, n, nrhs, dA.data(), lda, dB.data(), ldb, &size_W, bc);
         device_strided_batch_vector<T> dWork(size_W, 1, size_W, 1);
         if(size_W)
             CHECK_HIP_ERROR(dWork.memcheck());
 
         // check bad arguments
         potrs_checkBadArgs<API>(handle,
+                                params,
                                 uplo,
                                 n,
                                 nrhs,
@@ -164,15 +214,16 @@ void testing_potrs_bad_arg()
         CHECK_HIP_ERROR(dB.memcheck());
         CHECK_HIP_ERROR(dInfo.memcheck());
 
-        int size_W;
+        SIZE size_W;
         hipsolver_potrs_bufferSize(
-            API, handle, uplo, n, nrhs, dA.data(), lda, dB.data(), ldb, &size_W, bc);
+            API, handle, params, uplo, n, nrhs, dA.data(), lda, dB.data(), ldb, &size_W, bc);
         device_strided_batch_vector<T> dWork(size_W, 1, size_W, 1);
         if(size_W)
             CHECK_HIP_ERROR(dWork.memcheck());
 
         // check bad arguments
         potrs_checkBadArgs<API>(handle,
+                                params,
                                 uplo,
                                 n,
                                 nrhs,
@@ -189,17 +240,17 @@ void testing_potrs_bad_arg()
     }
 }
 
-template <bool CPU, bool GPU, typename T, typename Td, typename Th>
+template <bool CPU, bool GPU, typename T, typename I, typename Td, typename Th>
 void potrs_initData(const hipsolverHandle_t   handle,
                     const hipsolverFillMode_t uplo,
-                    const int                 n,
-                    const int                 nrhs,
+                    const I                   n,
+                    const I                   nrhs,
                     Td&                       dA,
-                    const int                 lda,
-                    const int                 stA,
+                    const I                   lda,
+                    const I                   stA,
                     Td&                       dB,
-                    const int                 ldb,
-                    const int                 stB,
+                    const I                   ldb,
+                    const I                   stB,
                     const int                 bc,
                     Th&                       hA,
                     Th&                       hB)
@@ -213,7 +264,7 @@ void potrs_initData(const hipsolverHandle_t   handle,
         for(int b = 0; b < bc; ++b)
         {
             // scale to ensure positive definiteness
-            for(int i = 0; i < n; i++)
+            for(I i = 0; i < n; i++)
                 hA[b][i + i * lda] = hA[b][i + i * lda] * conj(hA[b][i + i * lda]) * 400;
 
             // do the Cholesky factorization of matrix A w/ the reference LAPACK routine
@@ -231,23 +282,26 @@ void potrs_initData(const hipsolverHandle_t   handle,
 
 template <testAPI_t API,
           typename T,
+          typename I,
+          typename SIZE,
           typename Td,
           typename Ud,
           typename Vd,
           typename Th,
           typename Uh>
 void potrs_getError(const hipsolverHandle_t   handle,
+                    const hipsolverDnParams_t params,
                     const hipsolverFillMode_t uplo,
-                    const int                 n,
-                    const int                 nrhs,
+                    const I                   n,
+                    const I                   nrhs,
                     Td&                       dA,
-                    const int                 lda,
-                    const int                 stA,
+                    const I                   lda,
+                    const I                   stA,
                     Td&                       dB,
-                    const int                 ldb,
-                    const int                 stB,
+                    const I                   ldb,
+                    const I                   stB,
                     Vd&                       dWork,
-                    const int                 lwork,
+                    const SIZE                lwork,
                     Ud&                       dInfo,
                     const int                 bc,
                     Th&                       hA,
@@ -264,6 +318,7 @@ void potrs_getError(const hipsolverHandle_t   handle,
     // GPU lapack
     CHECK_ROCBLAS_ERROR(hipsolver_potrs(API,
                                         handle,
+                                        params,
                                         uplo,
                                         n,
                                         nrhs,
@@ -311,23 +366,26 @@ void potrs_getError(const hipsolverHandle_t   handle,
 
 template <testAPI_t API,
           typename T,
+          typename I,
+          typename SIZE,
           typename Td,
           typename Ud,
           typename Vd,
           typename Th,
           typename Uh>
 void potrs_getPerfData(const hipsolverHandle_t   handle,
+                       const hipsolverDnParams_t params,
                        const hipsolverFillMode_t uplo,
-                       const int                 n,
-                       const int                 nrhs,
+                       const I                   n,
+                       const I                   nrhs,
                        Td&                       dA,
-                       const int                 lda,
-                       const int                 stA,
+                       const I                   lda,
+                       const I                   stA,
                        Td&                       dB,
-                       const int                 ldb,
-                       const int                 stB,
+                       const I                   ldb,
+                       const I                   stB,
                        Vd&                       dWork,
-                       const int                 lwork,
+                       const SIZE                lwork,
                        Ud&                       dInfo,
                        const int                 bc,
                        Th&                       hA,
@@ -362,6 +420,7 @@ void potrs_getPerfData(const hipsolverHandle_t   handle,
 
         CHECK_ROCBLAS_ERROR(hipsolver_potrs(API,
                                             handle,
+                                            params,
                                             uplo,
                                             n,
                                             nrhs,
@@ -390,6 +449,7 @@ void potrs_getPerfData(const hipsolverHandle_t   handle,
         timer.start(stream);
         hipsolver_potrs(API,
                         handle,
+                        params,
                         uplo,
                         n,
                         nrhs,
@@ -408,32 +468,34 @@ void potrs_getPerfData(const hipsolverHandle_t   handle,
     *gpu_time_used = timer.get_combined();
 }
 
-template <testAPI_t API, bool BATCHED, bool STRIDED, typename T>
+template <testAPI_t API, bool BATCHED, bool STRIDED, typename T, typename I, typename SIZE>
 void testing_potrs(Arguments& argus)
 {
     // get arguments
     hipsolver_local_handle handle;
+    hipsolver_local_params params;
     char                   uploC = argus.get<char>("uplo");
-    int                    n     = argus.get<int>("n");
-    int                    nrhs  = argus.get<int>("nrhs", n);
-    int                    lda   = argus.get<int>("lda", n);
-    int                    ldb   = argus.get<int>("ldb", n);
-    int                    stA   = argus.get<int>("strideA", lda * n);
-    int                    stB   = argus.get<int>("strideB", ldb * nrhs);
+    I                      n     = argus.get<int>("n");
+    I                      nrhs  = argus.get<int>("nrhs", n);
+    I                      lda   = argus.get<int>("lda", n);
+    I                      ldb   = argus.get<int>("ldb", n);
+    I                      stA   = argus.get<int>("strideA", lda * n);
+    I                      stB   = argus.get<int>("strideB", ldb * nrhs);
 
     hipsolverFillMode_t uplo      = char2hipsolver_fill(uploC);
     int                 bc        = argus.batch_count;
     int                 hot_calls = argus.iters;
 
-    int stBRes = (argus.unit_check || argus.norm_check) ? stB : 0;
+    I stBRes = (argus.unit_check || argus.norm_check) ? stB : 0;
 
     // check non-supported values
     if(uplo != HIPSOLVER_FILL_MODE_UPPER && uplo != HIPSOLVER_FILL_MODE_LOWER)
     {
-        if(BATCHED)
+        if constexpr(BATCHED)
         {
             EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
                                                   handle,
+                                                  params,
                                                   uplo,
                                                   n,
                                                   nrhs,
@@ -444,7 +506,7 @@ void testing_potrs(Arguments& argus)
                                                   ldb,
                                                   stB,
                                                   (T*)nullptr,
-                                                  0,
+                                                  (SIZE)0,
                                                   (int*)nullptr,
                                                   bc),
                                   HIPSOLVER_STATUS_INVALID_VALUE);
@@ -453,6 +515,7 @@ void testing_potrs(Arguments& argus)
         {
             EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
                                                   handle,
+                                                  params,
                                                   uplo,
                                                   n,
                                                   nrhs,
@@ -463,7 +526,7 @@ void testing_potrs(Arguments& argus)
                                                   ldb,
                                                   stB,
                                                   (T*)nullptr,
-                                                  0,
+                                                  (SIZE)0,
                                                   (int*)nullptr,
                                                   bc),
                                   HIPSOLVER_STATUS_INVALID_VALUE);
@@ -486,10 +549,11 @@ void testing_potrs(Arguments& argus)
     bool invalid_size = (n < 0 || nrhs < 0 || lda < n || ldb < n || bc < 0);
     if(invalid_size)
     {
-        if(BATCHED)
+        if constexpr(BATCHED)
         {
             EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
                                                   handle,
+                                                  params,
                                                   uplo,
                                                   n,
                                                   nrhs,
@@ -500,7 +564,7 @@ void testing_potrs(Arguments& argus)
                                                   ldb,
                                                   stB,
                                                   (T*)nullptr,
-                                                  0,
+                                                  (SIZE)0,
                                                   (int*)nullptr,
                                                   bc),
                                   HIPSOLVER_STATUS_INVALID_VALUE);
@@ -509,6 +573,7 @@ void testing_potrs(Arguments& argus)
         {
             EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
                                                   handle,
+                                                  params,
                                                   uplo,
                                                   n,
                                                   nrhs,
@@ -519,7 +584,7 @@ void testing_potrs(Arguments& argus)
                                                   ldb,
                                                   stB,
                                                   (T*)nullptr,
-                                                  0,
+                                                  (SIZE)0,
                                                   (int*)nullptr,
                                                   bc),
                                   HIPSOLVER_STATUS_INVALID_VALUE);
@@ -532,13 +597,13 @@ void testing_potrs(Arguments& argus)
     }
 
     // memory size query is necessary
-    int size_W;
-    if(BATCHED)
+    SIZE size_W;
+    if constexpr(BATCHED)
         hipsolver_potrs_bufferSize(
-            API, handle, uplo, n, nrhs, (T**)nullptr, lda, (T**)nullptr, ldb, &size_W, bc);
+            API, handle, params, uplo, n, nrhs, (T**)nullptr, lda, (T**)nullptr, ldb, &size_W, bc);
     else
         hipsolver_potrs_bufferSize(
-            API, handle, uplo, n, nrhs, (T*)nullptr, lda, (T*)nullptr, ldb, &size_W, bc);
+            API, handle, params, uplo, n, nrhs, (T*)nullptr, lda, (T*)nullptr, ldb, &size_W, bc);
 
     if(argus.mem_query)
     {
@@ -546,7 +611,7 @@ void testing_potrs(Arguments& argus)
         return;
     }
 
-    if(BATCHED)
+    if constexpr(BATCHED)
     {
         // memory allocations
         host_batch_vector<T>             hA(size_A, 1, bc);
@@ -569,6 +634,7 @@ void testing_potrs(Arguments& argus)
         // check computations
         if(argus.unit_check || argus.norm_check)
             potrs_getError<API, T>(handle,
+                                   params,
                                    uplo,
                                    n,
                                    nrhs,
@@ -592,6 +658,7 @@ void testing_potrs(Arguments& argus)
         // collect performance data
         if(argus.timing && hot_calls > 0)
             potrs_getPerfData<API, T>(handle,
+                                      params,
                                       uplo,
                                       n,
                                       nrhs,
@@ -637,6 +704,7 @@ void testing_potrs(Arguments& argus)
         // check computations
         if(argus.unit_check || argus.norm_check)
             potrs_getError<API, T>(handle,
+                                   params,
                                    uplo,
                                    n,
                                    nrhs,
@@ -660,6 +728,7 @@ void testing_potrs(Arguments& argus)
         // collect performance data
         if(argus.timing && hot_calls > 0)
             potrs_getPerfData<API, T>(handle,
+                                      params,
                                       uplo,
                                       n,
                                       nrhs,
@@ -695,7 +764,7 @@ void testing_potrs(Arguments& argus)
             std::cerr << "\n============================================\n";
             std::cerr << "Arguments:\n";
             std::cerr << "============================================\n";
-            if(BATCHED)
+            if constexpr(BATCHED)
             {
                 rocsolver_bench_output("uplo", "n", "nrhs", "lda", "ldb", "batch_c");
                 rocsolver_bench_output(uploC, n, nrhs, lda, ldb, bc);

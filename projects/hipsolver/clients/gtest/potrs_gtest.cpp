@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2021-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2021-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -91,7 +91,7 @@ Arguments potrs_setup_arguments(potrs_tuple tup)
     return arg;
 }
 
-template <testAPI_t API>
+template <testAPI_t API, typename I, typename SIZE>
 class POTRS_BASE : public ::TestWithParam<potrs_tuple>
 {
 protected:
@@ -106,22 +106,26 @@ protected:
         Arguments arg = potrs_setup_arguments(GetParam());
 
         if(arg.peek<rocblas_int>("n") == -1 && arg.peek<rocblas_int>("nrhs") == -1)
-            testing_potrs_bad_arg<API, BATCHED, STRIDED, T>();
+            testing_potrs_bad_arg<API, BATCHED, STRIDED, T, I, SIZE>();
 
         arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
-        testing_potrs<API, BATCHED, STRIDED, T>(arg);
+        testing_potrs<API, BATCHED, STRIDED, T, I, SIZE>(arg);
     }
 };
 
-class POTRS : public POTRS_BASE<API_NORMAL>
+class POTRS : public POTRS_BASE<API_NORMAL, int, int>
 {
 };
 
-class POTRS_FORTRAN : public POTRS_BASE<API_FORTRAN>
+class POTRS_FORTRAN : public POTRS_BASE<API_FORTRAN, int, int>
 {
 };
 
-class POTRS_COMPAT : public POTRS_BASE<API_COMPAT>
+class POTRS_COMPAT : public POTRS_BASE<API_COMPAT, int, int>
+{
+};
+
+class POTRS_COMPAT_64 : public POTRS_BASE<API_COMPAT, int64_t, size_t>
 {
 };
 
@@ -183,6 +187,26 @@ TEST_P(POTRS_COMPAT, __float_complex)
 }
 
 TEST_P(POTRS_COMPAT, __double_complex)
+{
+    run_tests<false, false, rocblas_double_complex>();
+}
+
+TEST_P(POTRS_COMPAT_64, __float)
+{
+    run_tests<false, false, float>();
+}
+
+TEST_P(POTRS_COMPAT_64, __double)
+{
+    run_tests<false, false, double>();
+}
+
+TEST_P(POTRS_COMPAT_64, __float_complex)
+{
+    run_tests<false, false, rocblas_float_complex>();
+}
+
+TEST_P(POTRS_COMPAT_64, __double_complex)
 {
     run_tests<false, false, rocblas_double_complex>();
 }
@@ -274,4 +298,13 @@ INSTANTIATE_TEST_SUITE_P(checkin_lapack,
 
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          POTRS_COMPAT,
+                         Combine(ValuesIn(matrix_sizeA_range), ValuesIn(matrix_sizeB_range)));
+
+// INSTANTIATE_TEST_SUITE_P(daily_lapack,
+//                          POTRS_COMPAT_64,
+//                          Combine(ValuesIn(large_matrix_sizeA_range),
+//                                  ValuesIn(large_matrix_sizeB_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         POTRS_COMPAT_64,
                          Combine(ValuesIn(matrix_sizeA_range), ValuesIn(matrix_sizeB_range)));
