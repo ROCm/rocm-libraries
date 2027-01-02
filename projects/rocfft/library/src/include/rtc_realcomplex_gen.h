@@ -57,11 +57,18 @@ struct RealComplexEvenSpecs : public RealComplexSpecs
 
 struct RealComplexEvenTransposeSpecs : public RealComplexSpecs
 {
+    RealComplexEvenTransposeSpecs(RealComplexSpecs&& baseSpecs, TransposeGridMode gridMode)
+        : RealComplexSpecs(baseSpecs)
+        , gridMode(gridMode)
+    {
+    }
     RealComplexEvenTransposeSpecs(RealComplexSpecs&& baseSpecs)
         : RealComplexSpecs(baseSpecs)
+        , gridMode(baseSpecs.grid3D ? TransposeGridMode::Grid3D : TransposeGridMode::Grid1D)
     {
     }
 
+    TransposeGridMode   gridMode;
     static unsigned int TileX(ComputeScheme scheme)
     {
         // r2c uses 16x16 tiles, c2r uses 32x16

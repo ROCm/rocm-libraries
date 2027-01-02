@@ -630,8 +630,20 @@ std::string realcomplex_even_transpose_rtc_kernel_name(const RealComplexEvenTran
     kernel_name += load_store_name_suffix(specs.loadOps, specs.storeOps);
     kernel_name += rtc_cbtype_name(specs.cbtype);
 
-    if(!specs.grid3D)
+    switch(specs.gridMode)
+    {
+    case TransposeGridMode::Grid3D:
+        break;
+    case TransposeGridMode::Grid1D:
         kernel_name += "_grid1D";
+        break;
+    case TransposeGridMode::GridFlat32:
+        kernel_name += "_gridFlat32";
+        break;
+    case TransposeGridMode::GridFlat64:
+        kernel_name += "_gridFlat64";
+        break;
+    }
 
     return kernel_name;
 }
@@ -664,8 +676,16 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
     Variable lengths{"lengths", "integer_type", true, true};
     Variable inStride{"inStride", "integer_type", true, true};
     Variable outStride{"outStride", "integer_type", true, true};
-    Variable gridY{"gridY", "const " + std::string(rtc_kint_type(KIntType::U32))};
-    Variable gridZ{"gridZ", "const " + std::string(rtc_kint_type(KIntType::U32))};
+
+    const bool isGrid3D   = specs.gridMode == TransposeGridMode::Grid3D;
+    const bool isGridFlat = specs.gridMode == TransposeGridMode::GridFlat32
+                            || specs.gridMode == TransposeGridMode::GridFlat64;
+    const KIntType grid_kint
+        = specs.gridMode == TransposeGridMode::GridFlat64 ? KIntType::U64 : KIntType::U32;
+    const std::string grid_type = rtc_kint_type(grid_kint);
+    Variable          gridX{"gridX", "const " + grid_type};
+    Variable          gridY{"gridY", "const " + grid_type};
+    Variable          gridZ{"gridZ", "const " + grid_type};
 
     // r2c uses a device function helper to work out which dimension
     // we're transposing to
@@ -705,16 +725,21 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
     for(const auto& arg : get_callback_args().arguments)
         func.arguments.append(arg);
 
+    if(isGridFlat)
+        func.arguments.append(gridX);
     func.arguments.append(gridY);
     func.arguments.append(gridZ);
 
-    Variable old_blockIdx_x{"old_blockIdx_x", "integer_type"};
-    Variable old_blockIdx_y{"old_blockIdx_y", "integer_type"};
-    Variable old_blockIdx_z{"old_blockIdx_z", "integer_type"};
+    const std::string old_idx_type
+        = specs.gridMode == TransposeGridMode::GridFlat64 ? grid_type : "integer_type";
+    Variable old_blockIdx_x{"old_blockIdx_x", old_idx_type};
+    Variable old_blockIdx_y{"old_blockIdx_y", old_idx_type};
+    Variable old_blockIdx_z{"old_blockIdx_z", old_idx_type};
     Variable remaining{"remaining", "integer_type"};
 
-    // if a 1-D grid was provided because creating a natural 3-D grid exceeded allowed limits, then remap it to a 3-D grid.
-    if(!specs.grid3D)
+    // if a 1-D or flattened grid was provided because creating a natural 3-D grid exceeded
+    // allowed limits, remap it to a 3-D grid.
+    if(specs.gridMode == TransposeGridMode::Grid1D)
     {
         func.body += CommentLines{"since gridDim is passed as {gridX, 1, 1}, use the",
                                   "following variables to recover block indices in a 3-D fashion:"};
@@ -723,13 +748,41 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
         func.body += Declaration{old_blockIdx_y, (remaining / gridZ)};
         func.body += Declaration{old_blockIdx_z, Literal{"blockIdx.x"} % gridZ};
     }
+    else if(isGridFlat)
+    {
+        Variable flat_block_id{"flat_block_id", "const " + grid_type};
+        Variable rem_xy{"rem_xy", "const " + grid_type};
+        func.body += CommentLines{"recover 3-D block indices from flattened launch grid:"};
+        if(specs.gridMode == TransposeGridMode::GridFlat64)
+        {
+            func.body += Declaration{
+                flat_block_id,
+                Literal{"blockIdx.x"}
+                    + Literal{"static_cast<size_t>(gridDim.x)"}
+                          * (Literal{"blockIdx.y"}
+                             + Literal{"static_cast<size_t>(gridDim.y)"} * Literal{"blockIdx.z"})};
+        }
+        else
+        {
+            func.body += Declaration{
+                flat_block_id,
+                Literal{"blockIdx.x"}
+                    + Literal{"gridDim.x"}
+                          * (Literal{"blockIdx.y"} + Literal{"gridDim.y"} * Literal{"blockIdx.z"})};
+        }
+        func.body += Declaration{old_blockIdx_z, flat_block_id % gridZ};
+        func.body += Declaration{rem_xy, flat_block_id / gridZ};
+        func.body += Declaration{old_blockIdx_y, rem_xy % gridY};
+        func.body += Declaration{old_blockIdx_x, rem_xy / gridY};
+        func.body += If{old_blockIdx_x >= gridX, {Return{}}};
+    }
 
     func.body += LineBreak{};
 
     Variable input_batch_start{"input_batch_start", "integer_type"};
     Variable output_batch_start{"output_batch_start", "integer_type"};
 
-    const auto kernel_bidx_z = specs.grid3D ? "blockIdx.z" : "old_blockIdx_z";
+    const auto kernel_bidx_z = isGrid3D ? "blockIdx.z" : "old_blockIdx_z";
     if(specs.lensz > specs.dim)
     {
         Variable dim_batch_idx{"dim_batch_idx", "integer_type"};
@@ -801,7 +854,7 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
         tile_size_init = Ternary{(len_row - 1) / 2 < tileX, (len_row - 1) / 2, tileX};
         row_limit_init = Ternary{dim == 2, lengths[1], lengths[1] * lengths[2]};
 
-        if(specs.grid3D)
+        if(isGrid3D)
         {
             left_col_start_init = Literal{"blockIdx.x"} * tile_size + 1;
             row_start_init      = Literal{"blockIdx.y"} * tileY;
@@ -823,7 +876,7 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
         tile_size_init = Ternary{(len_row - 1) / 2 < tileY, (len_row - 1) / 2, tileY};
         row_limit_init = Ternary{dim == 2, lengths[0], lengths[0] * lengths[1]};
 
-        if(specs.grid3D)
+        if(isGrid3D)
         {
             left_col_start_init = Literal{"blockIdx.y"} * tile_size + 1;
             row_start_init      = Literal{"blockIdx.x"} * tileX;
@@ -910,7 +963,7 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
         read_right_idx = input_batch_start + input_row_base
                          + (len_row - (left_col_start + cols_to_read - 1)) + lds_col;
 
-        if(specs.grid3D)
+        if(isGrid3D)
         {
             read_first_condition = Literal{"blockIdx.x"} == 0 && Literal{"threadIdx.x"} == 0
                                    && row_start + lds_row < row_end;
@@ -924,7 +977,7 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
         read_first_idx  = input_batch_start + input_row_base;
         read_middle_idx = input_batch_start + input_row_base + len_row / 2;
 
-        if(specs.grid3D)
+        if(isGrid3D)
         {
             write_condition = Literal{"blockIdx.x"} == 0 && Literal{"threadIdx.x"} == 0
                               && row_start + lds_row < row_end;
@@ -968,7 +1021,7 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
         read_right_idx = input_batch_start + input_col_base
                          + (len_row - (left_col_start + lds_row)) * input_col_stride;
 
-        if(specs.grid3D)
+        if(isGrid3D)
         {
             read_first_condition = Literal{"blockIdx.y"} == 0 && Literal{"threadIdx.y"} == 0
                                    && row_start + lds_col < row_end;
@@ -983,7 +1036,7 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
         read_middle_idx = input_batch_start + input_col_base + middle * input_col_stride;
         read_last_idx   = input_batch_start + input_col_base + len_row * input_col_stride;
 
-        if(specs.grid3D)
+        if(isGrid3D)
         {
             write_condition = Literal{"blockIdx.y"} == 0 && Literal{"threadIdx.y"} == 0
                               && row_start + lds_col < row_end;
@@ -1065,7 +1118,7 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
 
         If butterfly{row_start + lds_row < row_end && lds_col < cols_to_read, {}};
 
-        if(specs.grid3D)
+        if(isGrid3D)
         {
             butterfly.body
                 += Declaration{col, Literal{"blockIdx.x"} * tile_size + 1 + Literal{"threadIdx.x"}};

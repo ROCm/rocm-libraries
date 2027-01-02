@@ -47,6 +47,8 @@ Documentation for rocFFT is available at
   `rocfft_status_invalid_arg_value`.
 * Fixed `rocfft_setup` failing when a kernel cache file is corrupt or not a database.  The bad file is now skipped
   and the next cache location is used; the skip is logged when RTC logging is enabled in `ROCFFT_LAYER`.
+* Fixed silent incorrect results in real/complex transposing kernels and plain transpose kernels
+  for very large batched transforms whose flattened launch grid size overflowed 32 bits.
 
 ### Known issues
 

@@ -72,9 +72,20 @@ std::string transpose_rtc_kernel_name(const TransposeSpecs& specs)
     kernel_name += load_store_name_suffix(specs.loadOps, specs.storeOps);
     kernel_name += rtc_cbtype_name(specs.cbtype);
 
-    if(!specs.grid3D)
+    switch(specs.gridMode)
+    {
+    case TransposeGridMode::Grid3D:
+        break;
+    case TransposeGridMode::Grid1D:
         kernel_name += "_grid1D";
-
+        break;
+    case TransposeGridMode::GridFlat32:
+        kernel_name += "_gridFlat32";
+        break;
+    case TransposeGridMode::GridFlat64:
+        kernel_name += "_gridFlat64";
+        break;
+    }
     return kernel_name;
 }
 
@@ -106,9 +117,14 @@ std::string transpose_rtc(const std::string& kernel_name, const TransposeSpecs& 
     Variable length0_var{"length0", "integer_type"};
     Variable length1_var{"length1", "integer_type"};
     Variable length2_var{"length2", "integer_type"};
-    Variable gridX{"gridX", "const " + std::string(rtc_kint_type(KIntType::U32))};
-    Variable gridY{"gridY", "const " + std::string(rtc_kint_type(KIntType::U32))};
-    Variable gridZ{"gridZ", "const " + std::string(rtc_kint_type(KIntType::U32))};
+
+    const KIntType grid_kint
+        = specs.gridMode == TransposeGridMode::GridFlat64 ? KIntType::U64 : KIntType::U32;
+    const std::string grid_type = rtc_kint_type(grid_kint);
+    Variable          gridX{"gridX", "const " + grid_type};
+    Variable          gridY{"gridY", "const " + grid_type};
+    Variable          gridZ{"gridZ", "const " + grid_type};
+
     Variable lengths_var{"lengths", "const integer_type", true, true};
     Variable stride_in0_var{"stride_in0", "integer_type"};
     Variable stride_in1_var{"stride_in1", "integer_type"};
@@ -163,24 +179,65 @@ std::string transpose_rtc(const std::string& kernel_name, const TransposeSpecs& 
     lds.size2D = Literal{specs.tileX};
     func.body += Declaration{lds};
 
-    // recover a 3D GPU grid layout
-    func.body += CommentLines{"since gridDim is passed as {gridX, 1, 1}, use the",
-                              "following variables to recover block indices in a 3-D fashion:"};
+    const bool isGrid3D   = specs.gridMode == TransposeGridMode::Grid3D;
+    const bool isGridFlat = specs.gridMode == TransposeGridMode::GridFlat32
+                            || specs.gridMode == TransposeGridMode::GridFlat64;
+    const std::string block_idx_type
+        = specs.gridMode == TransposeGridMode::GridFlat32 ? "integer_type" : grid_type;
 
-    Variable old_blockIdx_x{"old_blockIdx_x", rtc_kint_type(KIntType::U32)};
-    Variable old_blockIdx_y{"old_blockIdx_y", rtc_kint_type(KIntType::U32)};
-    Variable old_blockIdx_z{"old_blockIdx_z", rtc_kint_type(KIntType::U32)};
-    Variable tileBlockIdx_y{"tileBlockIdx_y", rtc_kint_type(KIntType::U32)};
-    Variable tileBlockIdx_x{"tileBlockIdx_x", rtc_kint_type(KIntType::U32)};
-    Variable remaining{"remaining", rtc_kint_type(KIntType::U32)};
+    if(!isGridFlat)
+    {
+        // recover a 3D GPU grid layout
+        func.body += CommentLines{"since gridDim is passed as {gridX, 1, 1}, use the",
+                                  "following variables to recover block indices in a 3-D fashion:"};
+    }
 
-    // if a 1-D grid was provided because creating a natural 3-D grid exceeded allowed limits, then remap it to a 3-D grid.
-    if(!specs.grid3D)
+    Variable old_blockIdx_x{"old_blockIdx_x", grid_type};
+    Variable old_blockIdx_y{"old_blockIdx_y", grid_type};
+    Variable old_blockIdx_z{"old_blockIdx_z", grid_type};
+    Variable tileBlockIdx_y{"tileBlockIdx_y", block_idx_type};
+    Variable tileBlockIdx_x{"tileBlockIdx_x", block_idx_type};
+    Variable remaining{"remaining", block_idx_type};
+
+    // if a 1-D or flattened grid was provided because creating a natural 3-D grid exceeded
+    // allowed limits, remap it to a 3-D grid.
+    if(specs.gridMode == TransposeGridMode::Grid1D)
     {
         func.body += Declaration{old_blockIdx_x, Literal{"blockIdx.x"} / (gridY * gridZ)};
         func.body += Declaration{remaining, Literal{"blockIdx.x"} % (gridY * gridZ)};
         func.body += Declaration{old_blockIdx_y, (remaining / gridZ)};
         func.body += Declaration{old_blockIdx_z, Literal{"blockIdx.x"} % gridZ};
+
+        func.body += Declaration{tileBlockIdx_y, "old_blockIdx_y"};
+        func.body += Declaration{tileBlockIdx_x, "old_blockIdx_x"};
+    }
+    else if(isGridFlat)
+    {
+        Variable flat_block_id{"flat_block_id", "const " + grid_type};
+        Variable rem_xy{"rem_xy", "const " + grid_type};
+        func.body += CommentLines{"recover 3-D block indices from flattened launch grid:"};
+        if(specs.gridMode == TransposeGridMode::GridFlat64)
+        {
+            func.body += Declaration{
+                flat_block_id,
+                Literal{"blockIdx.x"}
+                    + Literal{"static_cast<size_t>(gridDim.x)"}
+                          * (Literal{"blockIdx.y"}
+                             + Literal{"static_cast<size_t>(gridDim.y)"} * Literal{"blockIdx.z"})};
+        }
+        else
+        {
+            func.body += Declaration{
+                flat_block_id,
+                Literal{"blockIdx.x"}
+                    + Literal{"gridDim.x"}
+                          * (Literal{"blockIdx.y"} + Literal{"gridDim.y"} * Literal{"blockIdx.z"})};
+        }
+        func.body += Declaration{old_blockIdx_z, flat_block_id % gridZ};
+        func.body += Declaration{rem_xy, flat_block_id / gridZ};
+        func.body += Declaration{old_blockIdx_y, rem_xy % gridY};
+        func.body += Declaration{old_blockIdx_x, rem_xy / gridY};
+        func.body += If{old_blockIdx_x >= gridX, {Return{}}};
 
         func.body += Declaration{tileBlockIdx_y, "old_blockIdx_y"};
         func.body += Declaration{tileBlockIdx_x, "old_blockIdx_x"};
@@ -197,7 +254,7 @@ std::string transpose_rtc(const std::string& kernel_name, const TransposeSpecs& 
     {
         Variable bid{"bid", "auto"};
 
-        if(specs.grid3D)
+        if(isGrid3D)
         {
             func.body += Declaration{bid, "blockIdx.x + gridDim.x * blockIdx.y"};
             func.body += Assign{tileBlockIdx_y, bid % Variable{"gridDim.y", ""}};
@@ -230,13 +287,17 @@ std::string transpose_rtc(const std::string& kernel_name, const TransposeSpecs& 
     func.body += CommentLines{"work out offset for dimensions after the first 3"};
     Variable offset_in{"offset_in", "integer_type"};
     Variable offset_out{"offset_out", "integer_type"};
-    if(specs.grid3D)
+    if(isGrid3D)
     {
         func.body += Declaration{remaining, "blockIdx.z"};
     }
-    else
+    else if(specs.gridMode == TransposeGridMode::Grid1D)
     {
         func.body += Assign{remaining, "old_blockIdx_z"};
+    }
+    else
+    {
+        func.body += Declaration{remaining, "old_blockIdx_z"};
     }
     func.body += Declaration{offset_in, 0};
     func.body += Declaration{offset_out, 0};

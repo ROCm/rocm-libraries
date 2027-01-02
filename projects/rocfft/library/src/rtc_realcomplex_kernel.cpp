@@ -230,6 +230,49 @@ RTCKernelArgs RTCKernelRealComplexEven::get_launch_args(DeviceCallIn& data)
     return kargs;
 }
 
+namespace
+{
+    struct Grid3D
+    {
+        size_t x, y, z;
+    };
+
+    Grid3D realcomplex_even_transpose_grid(const TreeNode& node)
+    {
+        const size_t tileX = RealComplexEvenTransposeSpecs::TileX(node.scheme);
+        const size_t tileY = RealComplexEvenTransposeSpecs::TileY();
+
+        size_t       n   = node.length[0];
+        size_t       m   = node.length[1];
+        const size_t dim = node.dimension;
+        const size_t gridZ
+            = node.batch * product(node.length.begin() + node.dimension, node.length.end());
+
+        size_t gridX;
+        size_t gridY;
+        if(node.scheme == CS_KERNEL_R_TO_CMPLX_TRANSPOSE)
+        {
+            // In a 3-D grid, gridX handles 2 tiles at a time, gridY handles the second
+            // dimension (times the third in 3-D), and gridZ handles batches and higher dims.
+            gridX = (n - 1) / tileX / 2 + 1;
+            gridY = ((m - 1) / tileY + 1) * (dim > 2 ? node.length[2] : 1);
+        }
+        else
+        {
+            // In a 3-D grid, gridX handles the first dimension (times the second in 3-D),
+            // and gridY handles 2 tiles at a time halfway across 'm'.
+            if(dim > 2)
+            {
+                n *= node.length[1];
+                m = node.length[2];
+            }
+            gridX = (n - 1) / tileX + 1;
+            gridY = std::max<size_t>((((m - 1) / 2) + (tileY - 1)) / tileY, 1);
+        }
+        return {gridX, gridY, gridZ};
+    }
+}
+
 RTCKernel::RTCGenerator RTCKernelRealComplexEvenTranspose::generate_from_node(
     const LeafNode& node, const std::string& gpu_arch, CallbackType cbtype)
 {
@@ -241,60 +284,12 @@ RTCKernel::RTCGenerator RTCKernelRealComplexEvenTranspose::generate_from_node(
     const unsigned int tileX = RealComplexEvenTransposeSpecs::TileX(node.scheme);
     const unsigned int tileY = RealComplexEvenTransposeSpecs::TileY();
 
-    unsigned int m   = node.length[1];
-    unsigned int n   = node.length[0];
-    unsigned int dim = node.dimension;
+    const auto [gridX, gridY, gridZ] = realcomplex_even_transpose_grid(node);
+    generator.blockDim               = {tileX, tileY, 1};
 
-    unsigned int gridX;
-    unsigned int gridX_1d;
-    unsigned int gridY;
-    unsigned int gridZ
-        = node.batch * product(node.length.begin() + node.dimension, node.length.end());
-
-    if(node.scheme == CS_KERNEL_R_TO_CMPLX_TRANSPOSE)
-    {
-        // In a 3-D grid, gridX handles 2 tiles at a time, gridY, the second
-        // dimension - multiplied by the third dimension, and gridZ, the number of batches
-        gridX    = (n - 1) / tileX / 2 + 1;
-        gridX_1d = (tileX * tileY) * gridX;
-        gridY = ((m - 1) / tileY + 1) * (dim > 2 ? static_cast<unsigned int>(node.length[2]) : 1);
-    }
-    else
-    {
-        // In a 3-D grid, gridX handles the first dimension - multiplied by the second dimension
-        if(dim > 2)
-        {
-            n *= node.length[1];
-            m = node.length[2];
-        }
-        gridX    = (n - 1) / tileX + 1;
-        gridX_1d = (tileX * tileY) * (n - 1) / tileX + 1;
-
-        // gridY dimension handles 2 tiles at a time, so allocate enough
-        // blocks to go halfway across 'm'
-        gridY = std::max<unsigned int>((((m - 1) / 2) + (tileY - 1)) / tileY, 1);
-    }
-
-    // check if it is possible to directly use a 3-D grid of GPUs
-    bool grid3D = false;
-    if(gridY < (1U << 16) && gridZ < (1U << 16))
-    {
-        // grid sizes are within limits to use a 3-D grid of GPUs
-        generator.gridDim = {gridX, gridY, gridZ};
-        grid3D            = true;
-    }
-    else
-    {
-        // grid sizes exceed (1U << 16) - 1 limits, then use a 1-D grid,
-        // a natural remap to a 3-D grid is then performed when creating the kernel source code
-        size_t elems      = gridX_1d * gridY * gridZ;
-        generator.gridDim = {
-            static_cast<unsigned int>(DivRoundingUp<size_t>(elems, LAUNCH_BOUNDS_R2C_C2R_KERNEL)),
-            1,
-            1};
-    }
-
-    generator.blockDim = {tileX, tileY, 1};
+    const auto launch
+        = transpose_launch_grid(gridX, gridY, gridZ, generator.blockDim, node.deviceProp);
+    generator.gridDim = launch.gridDim;
 
     const KIntType itype = node.GetKIntType();
 
@@ -308,7 +303,8 @@ RTCKernel::RTCGenerator RTCKernelRealComplexEvenTranspose::generate_from_node(
                                          cbtype,
                                          node.loadOps,
                                          node.storeOps,
-                                         grid3D}};
+                                         launch.mode == TransposeGridMode::Grid3D},
+                                        launch.mode};
 
     generator.generate_name = [=]() { return realcomplex_even_transpose_rtc_kernel_name(specs); };
 
@@ -320,8 +316,8 @@ RTCKernel::RTCGenerator RTCKernelRealComplexEvenTranspose::generate_from_node(
                                         std::shared_future<hipModule_wrapper_t>& module,
                                         dim3                                     gridDim,
                                         dim3                                     blockDim) {
-        return std::unique_ptr<RTCKernel>(
-            new RTCKernelRealComplexEvenTranspose(kernel_name, itype, module, gridDim, blockDim));
+        return std::unique_ptr<RTCKernel>(new RTCKernelRealComplexEvenTranspose(
+            kernel_name, itype, launch.mode, module, gridDim, blockDim));
     };
 
     return generator;
@@ -351,35 +347,14 @@ RTCKernelArgs RTCKernelRealComplexEvenTranspose::get_launch_args(DeviceCallIn& d
     kargs.append_ptr(data.callbacks.store_cb_fn);
     kargs.append_ptr(data.callbacks.store_cb_data);
 
-    // pass gridY and gridZ to restore a 3-D GPU grid, if needed for large grids
-    unsigned int gridY;
-    unsigned int gridZ
-        = data.node->batch
-          * product(data.node->length.begin() + data.node->dimension, data.node->length.end());
-
-    if(data.node->scheme == CS_KERNEL_R_TO_CMPLX_TRANSPOSE)
-    {
-        const unsigned int tileY = RealComplexEvenTransposeSpecs::TileY();
-        unsigned int       m     = data.node->length[1];
-
-        gridY = ((m - 1) / tileY + 1)
-                * (data.node->dimension > 2 ? static_cast<unsigned int>(data.node->length[2]) : 1);
-    }
-    else
-    {
-        unsigned int       m     = data.node->length[1];
-        const unsigned int tileY = RealComplexEvenTransposeSpecs::TileY();
-
-        if(data.node->dimension > 2)
-        {
-            m = data.node->length[2];
-        }
-
-        gridY = std::max<unsigned int>((((m - 1) / 2) + (tileY - 1)) / tileY, 1);
-    }
-
-    kargs.append_kint(gridY, KIntType::U32);
-    kargs.append_kint(gridZ, KIntType::U32);
+    // pass gridY and gridZ (plus gridX when flattened across Y/Z) to restore a 3-D GPU grid
+    const auto [gridX, gridY, gridZ] = realcomplex_even_transpose_grid(*data.node);
+    const KIntType grid_kint
+        = gridMode == TransposeGridMode::GridFlat64 ? KIntType::U64 : KIntType::U32;
+    if(gridMode == TransposeGridMode::GridFlat32 || gridMode == TransposeGridMode::GridFlat64)
+        kargs.append_kint(gridX, grid_kint);
+    kargs.append_kint(gridY, grid_kint);
+    kargs.append_kint(gridZ, grid_kint);
 
     append_load_store_args(kargs, *data.node);
 

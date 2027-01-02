@@ -27,11 +27,35 @@
 #include "rtc_transpose_kernel.h"
 #include "tree_node.h"
 
+namespace
+{
+    struct Grid3D
+    {
+        size_t x, y, z;
+    };
+
+    Grid3D transpose_grid(const TreeNode& node)
+    {
+        const auto&  length = node.length;
+        const size_t tileX  = node.precision == rocfft_precision_single ? 64 : 32;
+
+        // grid Y counts rows on dims Y+Z, sliced into tiles of tileX.
+        // grid Z counts any dims beyond Y+Z, plus batch.
+        const size_t gridYrows = length[1] * (length.size() > 2 ? length[2] : 1);
+        const auto   highdim   = std::min<size_t>(length.size(), 3);
+
+        const size_t gridX = DivRoundingUp<size_t>(length[0], tileX);
+        const size_t gridY = DivRoundingUp<size_t>(gridYrows, tileX);
+        const size_t gridZ = std::accumulate(
+            length.begin() + highdim, length.end(), node.batch, std::multiplies<size_t>());
+        return {gridX, gridY, gridZ};
+    }
+}
+
 RTCKernel::RTCGenerator RTCKernelTranspose::generate_from_node(const LeafNode&    node,
                                                                const std::string& gpu_arch,
                                                                CallbackType       cbtype)
 {
-    const auto& length = node.length;
 
     RTCGenerator generator;
     if(node.scheme != CS_KERNEL_TRANSPOSE && node.scheme != CS_KERNEL_TRANSPOSE_XY_Z
@@ -41,32 +65,12 @@ RTCKernel::RTCGenerator RTCKernelTranspose::generate_from_node(const LeafNode&  
     unsigned int tileX = node.precision == rocfft_precision_single ? 64 : 32;
     unsigned int tileY = node.precision == rocfft_precision_single ? 16 : 32;
 
-    // grid Y counts rows on dims Y+Z, sliced into tiles of tileX.
-    // grid Z counts any dims beyond Y+Z, plus batch
-    unsigned int gridYrows = length[1] * (length.size() > 2 ? length[2] : 1);
-    auto         highdim   = std::min<size_t>(length.size(), 3);
+    const auto [gridX, gridY, gridZ] = transpose_grid(node);
+    generator.blockDim               = {tileX, tileY, 1};
 
-    unsigned int gridX = DivRoundingUp<unsigned int>(length[0], tileX);
-    unsigned int gridY = DivRoundingUp<unsigned int>(gridYrows, tileX);
-    unsigned int gridZ = std::accumulate(
-        length.begin() + highdim, length.end(), node.batch, std::multiplies<unsigned int>());
-
-    // check if it is possible to directly use a 3-D grid of GPUs
-    bool grid3D = false;
-    if(gridY < (1U << 16) && gridZ < (1U << 16))
-    {
-        // grid sizes are within limits to use a 3-D grid of GPUs
-        generator.gridDim = {gridX, gridY, gridZ};
-        grid3D            = true;
-    }
-    else
-    {
-        // grid sizes exceed (1U << 16) - 1 limits, then use a 1-D grid,
-        // a natural remap to a 3-D grid is then performed when creating the kernel source code
-        generator.gridDim = {gridX * gridY * gridZ, 1, 1};
-    }
-
-    generator.blockDim = {tileX, tileY};
+    const auto launch
+        = transpose_launch_grid(gridX, gridY, gridZ, generator.blockDim, node.deviceProp);
+    generator.gridDim = launch.gridDim;
 
     size_t largeTwdSteps = 0;
     if(node.large1D > (size_t)256 * 256 * 256 * 256 * 256)
@@ -110,7 +114,7 @@ RTCKernel::RTCGenerator RTCKernelTranspose::generate_from_node(const LeafNode&  
                          cbtype,
                          node.loadOps,
                          node.storeOps,
-                         grid3D};
+                         launch.mode};
 
     generator.generate_name = [=]() { return transpose_rtc_kernel_name(specs); };
 
@@ -122,7 +126,7 @@ RTCKernel::RTCGenerator RTCKernelTranspose::generate_from_node(const LeafNode&  
                                         dim3                                     gridDim,
                                         dim3                                     blockDim) {
         return std::unique_ptr<RTCKernel>(
-            new RTCKernelTranspose(kernel_name, itype, module, gridDim, blockDim));
+            new RTCKernelTranspose(kernel_name, itype, launch.mode, module, gridDim, blockDim));
     };
     return generator;
 }
@@ -162,21 +166,12 @@ RTCKernelArgs RTCKernelTranspose::get_launch_args(DeviceCallIn& data)
     kargs.append_kint(data.node->oDist);
 
     // pass gridX, gridY and gridZ to restore a 3-D GPU grid, if needed for large grids
-    unsigned int tileX = data.node->precision == rocfft_precision_single ? 64 : 32;
-    unsigned int gridYrows
-        = data.node->length[1] * (data.node->length.size() > 2 ? data.node->length[2] : 1);
-    auto highdim = std::min<size_t>(data.node->length.size(), 3);
-
-    unsigned int gridX = DivRoundingUp<unsigned int>(data.node->length[0], tileX);
-    unsigned int gridY = DivRoundingUp<unsigned int>(gridYrows, tileX);
-    unsigned int gridZ = std::accumulate(data.node->length.begin() + highdim,
-                                         data.node->length.end(),
-                                         data.node->batch,
-                                         std::multiplies<unsigned int>());
-
-    kargs.append_kint(gridX, KIntType::U32);
-    kargs.append_kint(gridY, KIntType::U32);
-    kargs.append_kint(gridZ, KIntType::U32);
+    const auto [gridX, gridY, gridZ] = transpose_grid(*data.node);
+    const KIntType grid_kint
+        = gridMode == TransposeGridMode::GridFlat64 ? KIntType::U64 : KIntType::U32;
+    kargs.append_kint(gridX, grid_kint);
+    kargs.append_kint(gridY, grid_kint);
+    kargs.append_kint(gridZ, grid_kint);
 
     // callback params
     kargs.append_ptr(data.callbacks.load_cb_fn);

@@ -796,6 +796,24 @@ INSTANTIATE_TEST_SUITE_P(adhoc_stockham_grid_y_split_slow,
                              adhoc_stockham_grid_y_split_slow_tokens)),
                          accuracy_test::TestName);
 
+// Regression cases for AIFFT-637: 2D real/complex transposing kernels whose
+// 1-D launch grid count previously overflowed 32 bits, silently launching too few
+// blocks and leaving most of the output unwritten.
+const auto adhoc_transpose_grid_overflow_slow_tokens = {
+    // clang-format off
+    // R_TO_CMPLX_TRANSPOSE: 2D real forward 48x8 in-place, batch 5592406 (~10 GiB data / ~20 GiB total)
+    "real_forward_len_48_8_single_ip_batch_5592406_istride_10_1_R_ostride_5_1_HI_idist_480_odist_240_ioffset_0_0_ooffset_0_0",
+    // TRANSPOSE_CMPLX_TO_R: 2D real inverse 48x8 out-of-place, batch 5703808 (~18 GiB data)
+    "real_inverse_len_48_8_single_op_batch_5703808_istride_5_1_HI_ostride_8_1_R_idist_240_odist_384_ioffset_0_0_ooffset_0_0",
+    // clang-format on
+};
+INSTANTIATE_TEST_SUITE_P(adhoc_transpose_grid_overflow_slow,
+                         accuracy_test,
+                         ::testing::ValuesIn(param_generator_token(
+                             quick_tests_only ? 0.0 : test_prob* very_large_prob_factor,
+                             adhoc_transpose_grid_overflow_slow_tokens)),
+                         accuracy_test::TestName);
+
 inline auto param_even_real_odd_base_index()
 {
     std::vector<fft_params> params;

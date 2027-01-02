@@ -27,10 +27,12 @@ struct RTCKernelTranspose : public RTCKernel
 {
     RTCKernelTranspose(const std::string&                       kernel_name,
                        KIntType                                 itype,
+                       TransposeGridMode                        gridMode,
                        std::shared_future<hipModule_wrapper_t>& module,
                        dim3                                     gridDim,
                        dim3                                     blockDim)
         : RTCKernel(kernel_name, itype, module, gridDim, blockDim)
+        , gridMode(gridMode)
     {
     }
 
@@ -38,6 +40,7 @@ struct RTCKernelTranspose : public RTCKernel
         generate_from_node(const LeafNode& node, const std::string& gpu_arch, CallbackType cbtype);
 
     virtual RTCKernelArgs get_launch_args(DeviceCallIn& data) override;
+    TransposeGridMode     gridMode;
 };
 
 #endif
