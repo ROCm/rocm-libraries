@@ -66,7 +66,8 @@ kernels for each cohort shape at the **production `num_segments`** (`_num_segmen
 including the gfx950 pre-bump clamp) and the **production-resolved `num_cus`** (so
 the cohort routes to 3D exactly as at runtime), launches them with an fp32 partials
 workspace, and compares the merged output against an **independent numpy** paged
-decode-attention reference — `max_abs ≤ tol` (bf16 band `5e-2`, runbook §1.4). It
+decode-attention reference — `max|out_f - ref| / max|ref| <= rtol` (default `0.1`,
+configurable via `--rtol`, requiring finite non-zero output when `max|ref| > 0`). It
 sweeps the full cohort and is wired into `tools/run_checks.py --steps numeric`
 (self-skips with exit 0 off gfx950).
 

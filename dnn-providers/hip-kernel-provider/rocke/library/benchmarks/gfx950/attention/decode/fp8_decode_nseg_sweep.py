@@ -22,11 +22,16 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import struct
 import sys
 
 import numpy as np
 
+from builders.gfx950.attention.decode.fp8_decode_3d_verify import (
+    _DEFAULT_RTOL,
+    _check_numeric_output,
+    _pack_3d_kernargs,
+    _poison_3d_buffers,
+)
 from rocke.helpers import compile_kernel
 from kernels.common import attention_unified as au
 from rocke.runtime.hip_module import Runtime, get_device_arch
@@ -44,7 +49,7 @@ except Exception as e:  # pragma: no cover
 
 _HD, _NQH, _NKVH, _BS = 64, 64, 8, 16
 _NQK = _NQH // _NKVH
-_TOL = 5e-2
+_RTOL = _DEFAULT_RTOL
 _K_SCALE = _V_SCALE = 1.0
 _CANDIDATES = (8, 16, 32, 64, 128)
 
@@ -72,7 +77,17 @@ def _ref_decode(
 
 
 def _sweep_shape(
-    arch, *, num_seqs, kv_len, use_sinks, seed, warmup, iters, repeat, shipped
+    arch,
+    *,
+    num_seqs,
+    kv_len,
+    use_sinks,
+    seed,
+    warmup,
+    iters,
+    repeat,
+    shipped,
+    rtol=_RTOL,
 ):
     total_q = num_seqs
     scale = float(_HD**-0.5)
@@ -172,7 +187,7 @@ def _sweep_shape(
             seg_art = compile_kernel(build_seg(seg_spec, arch=arch), arch=arch)
             red_art = compile_kernel(build_red(red_spec, arch=arch), arch=arch)
         except Exception as exc:  # noqa: BLE001
-            rows.append((nseg, None, None, f"build ERR: {exc!r}"[:40]))
+            rows.append((nseg, None, None, None, f"build ERR: {exc!r}"[:40]))
             continue
         seg_mod = rt.load_module(seg_art.hsaco)
         seg_fn = seg_mod.get_function(seg_art.kernel_name)
@@ -184,37 +199,44 @@ def _sweep_shape(
         segm_out_d = rt.alloc(4 * segm_out_n)
         segm_max_d = rt.alloc(4 * segm_ml_n)
         segm_exp_d = rt.alloc(4 * segm_ml_n)
-        rt.memset(od, 0, out.nbytes)
+        _poison_3d_buffers(
+            rt,
+            od=od,
+            out_nbytes=out.nbytes,
+            segm_out_d=segm_out_d,
+            segm_max_d=segm_max_d,
+            segm_exp_d=segm_exp_d,
+            segm_out_n=segm_out_n,
+            segm_ml_n=segm_ml_n,
+        )
 
         seg_grid = (int(total_num_q_blocks), int(_NKVH), int(nseg))
         seg_waves = int(getattr(seg_spec, "num_waves", 1))
         seg_blk = (wave_size * seg_waves, 1, 1)
         red_grid = (int(total_q), int(_NQH), 1)
         red_blk = (wave_size, 1, 1)
-        seg_packed = struct.pack(
-            "<" + "Q" * 12 + "f" * 4 + "i" * 3,
-            segm_out_d,
-            segm_max_d,
-            segm_exp_d,
-            qd,
-            kd,
-            vd,
-            sink_d,
-            bt_d,
-            sl_d,
-            alibi_d,
-            qq_d,
-            cuq_d,
-            scale,
-            _K_SCALE,
-            _V_SCALE,
-            0.0,
-            num_seqs,
-            int(block_tables.shape[1]),
-            0,
-        )
-        red_packed = struct.pack(
-            "<" + "Q" * 5, od, segm_out_d, segm_max_d, segm_exp_d, sl_d
+
+        seg_packed, red_packed = _pack_3d_kernargs(
+            arch=arch,
+            problem=problem,
+            od=od,
+            segm_out_d=segm_out_d,
+            segm_max_d=segm_max_d,
+            segm_exp_d=segm_exp_d,
+            qd=qd,
+            kd=kd,
+            vd=vd,
+            sink_d=sink_d,
+            bt_d=bt_d,
+            sl_d=sl_d,
+            alibi_d=alibi_d,
+            qq_d=qq_d,
+            cuq_d=cuq_d,
+            scale=scale,
+            k_scale=_K_SCALE,
+            v_scale=_V_SCALE,
+            num_seqs=num_seqs,
+            block_table_stride=block_tables.shape[1],
         )
 
         def _run():
@@ -230,8 +252,7 @@ def _sweep_shape(
                 .reshape(out.shape)
                 .astype(np.float32)
             )
-            err = float(np.abs(got - ref).max())
-            nan = bool(np.isnan(got).any())
+            ok, err, rel_err, nan = _check_numeric_output(got, ref, rtol)
             for _ in range(warmup):
                 _run()
             rt.sync()
@@ -246,10 +267,14 @@ def _sweep_shape(
                 samples.append(ev0.elapsed_to(ev1) * 1000.0 / iters)
             samples.sort()
             us = samples[len(samples) // 2]  # median over repeat blocks
-            status = "OK" if (not nan and err < _TOL) else ("NaN" if nan else "DIFF")
-            rows.append((nseg, err, us, status))
+            status = (
+                "OK"
+                if ok
+                else ("NaN" if nan else ("ZERO" if not np.any(got != 0) else "DIFF"))
+            )
+            rows.append((nseg, err, rel_err, us, status))
         except Exception as exc:  # noqa: BLE001
-            rows.append((nseg, None, None, f"run ERR: {exc!r}"[:40]))
+            rows.append((nseg, None, None, None, f"run ERR: {exc!r}"[:40]))
         for ptr in (segm_out_d, segm_max_d, segm_exp_d):
             rt.free(ptr)
         seg_mod.unload()
@@ -259,16 +284,17 @@ def _sweep_shape(
         rt.free(ptr)
 
     label = f"{'sink' if use_sinks else 'flash'}_b{num_seqs}_kv{kv_len}"
-    ok_rows = [(n, u) for n, e, u, s in rows if s == "OK" and u is not None]
+    ok_rows = [(n, u) for n, _e, _r, u, s in rows if s == "OK" and u is not None]
     best = min(ok_rows, key=lambda t: t[1]) if ok_rows else None
     print(f"\n{label}  (shipped num_segments={shipped})")
-    for nseg, err, us, status in rows:
+    for nseg, err, rel_err, us, status in rows:
         mark = "  <= shipped" if nseg == shipped else ""
         best_mark = "  * best" if best and nseg == best[0] else ""
         us_s = f"{us:8.2f}" if us is not None else "     -- "
         err_s = f"{err:.3e}" if err is not None else "   --   "
+        rel_s = f"{rel_err:.3e}" if rel_err is not None else "   --   "
         print(
-            f"    seg={nseg:<4} {us_s} us  max_abs={err_s}  {status}{mark}{best_mark}"
+            f"    seg={nseg:<4} {us_s} us  max_abs={err_s}  rel={rel_s}  {status}{mark}{best_mark}"
         )
     if best and shipped in [n for n, _ in ok_rows]:
         ship_us = dict(ok_rows)[shipped]
@@ -290,6 +316,12 @@ def main() -> int:
         "--repeat", type=int, default=1, help="timing blocks to median over"
     )
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--rtol",
+        type=float,
+        default=_RTOL,
+        help="max|out - ref| / max|ref| tolerance",
+    )
     args = ap.parse_args()
 
     arch = get_device_arch()
@@ -335,6 +367,7 @@ def main() -> int:
                     iters=args.iters,
                     repeat=args.repeat,
                     shipped=shipped,
+                    rtol=args.rtol,
                 )
     return 0
 
