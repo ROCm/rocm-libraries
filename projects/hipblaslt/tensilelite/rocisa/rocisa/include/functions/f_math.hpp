@@ -440,10 +440,20 @@ namespace rocisa
             {
                 throw std::runtime_error("Invalid tmpSgprRes, must be at least 2");
             }
+            if(divisor < 0)
+            {
+                throw std::runtime_error("Invalid divisor, must be positive");
+            }
             int  tmpSgprIdx = tmpSgprRes->idx;
             auto tmpSgpr    = sgpr(tmpSgprIdx);
             auto tmpSgpr1   = sgpr(tmpSgprIdx + 1);
             auto tmp2Sgpr   = sgpr(tmpSgprIdx, 2);
+            // The dividend is read again after tmp is written.
+            if(dRegSgpr->toString() == tmpSgpr->toString()
+               || dRegSgpr->toString() == tmpSgpr1->toString())
+            {
+                throw std::runtime_error("Invalid tmpSgprRes, must not hold the dividend");
+            }
             /*
             if divisor == 30:
                 shift = 32+2
@@ -466,7 +476,14 @@ namespace rocisa
             module->addT<SMulI32>(tmpSgpr, dRegSgpr, magic, "tmp = dividend * magic");
             module->addT<SLShiftRightB64>(
                 tmp2Sgpr, shift, tmp2Sgpr, "tmp = (dividend * magic) >> shift");
-            module->addT<SMovB32>(qRegSgpr, tmpSgpr, "quotient");
+            // Exact for every 32-bit dividend. magic * divisor exceeds 2^33 by less than
+            // divisor, so tmp is the quotient or one above it, and one correction is
+            // enough. One above it makes dividend - tmp * divisor negative, which as 32
+            // unsigned bits is at least divisor. A true remainder is below divisor.
+            module->addT<SMulI32>(tmpSgpr1, tmpSgpr, divisor, "tmp * divisor");
+            module->addT<SSubU32>(tmpSgpr1, dRegSgpr, tmpSgpr1, "dividend - tmp * divisor");
+            module->addT<SCmpGeU32>(tmpSgpr1, divisor, "tmp one above the quotient?");
+            module->addT<SSubBU32>(qRegSgpr, tmpSgpr, 0, "quotient");
 
             if(doRemainder)
             {
@@ -531,6 +548,10 @@ namespace rocisa
             {
                 throw std::runtime_error("Invalid tmpSgprRes, must be at least 2");
             }
+            if(divisor < 0)
+            {
+                throw std::runtime_error("Invalid divisor, must be positive");
+            }
             int  tmpSgprIdx = tmpSgprRes->idx;
             auto tmpSgpr    = sgpr(tmpSgprIdx);
             auto tmpSgpr1   = sgpr(tmpSgprIdx + 1);
@@ -556,11 +577,17 @@ namespace rocisa
                 tmpSgpr1, dRegSgpr, magic, "STATIC_DIV: divisor=" + std::to_string(divisor));
             module->addT<SMulI32>(tmpSgpr, dRegSgpr, magic, "tmp = dividend * magic");
             module->addT<SLShiftRightB64>(tmp2Sgpr, shift, tmp2Sgpr, "tmp0 = quotient");
+            // Exact for every 32-bit dividend. tmp0 is the quotient or one above it
+            // (see scalarStaticDivideAndRemainder), and one above it is the ceiling.
+            // Only a quotient that leaves a remainder makes tmp0 * divisor - dividend
+            // negative, which reads as at least divisor in 32 unsigned bits.
             module->addT<SMulI32>(tmpSgpr1, tmpSgpr, divisor, "tmp1 = quotient * divisor");
-            module->addT<SCmpLgU32>(
-                tmpSgpr1, dRegSgpr, "if (quotient * divisor != dividend), result+=1");
+            module->addT<SSubU32>(
+                tmpSgpr1, tmpSgpr1, dRegSgpr, "tmp1 = quotient * divisor - dividend");
+            module->addT<SCmpGeU32>(
+                tmpSgpr1, divisor, "if (quotient * divisor < dividend), result+=1");
             module->addT<SAddCU32>(
-                qRegSgpr, tmpSgpr, 0, "if (quotient * divisor != dividend), result+=1");
+                qRegSgpr, tmpSgpr, 0, "if (quotient * divisor < dividend), result+=1");
         }
 
         return module;
