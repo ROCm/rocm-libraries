@@ -25,6 +25,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -87,7 +88,34 @@ void run_flip(const TestConfig& cfg, const FlipParams& op) {
 
     // Uses the test's own ROI copy: HIP rewrites the op's ROI to LTRB in place.
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roiVec.data(), XYWH, 0.0));
+
+    // Outside the output block, dst must keep its initial contents (logical pixels; padding is
+    // slack).
+    std::size_t changedOutside = 0;
+    const Rpp32u C = dstDesc.c;
+    for (Rpp32u n = 0; n < dstDesc.n; ++n)
+        for (Rpp32u y = 0; y < dstDesc.h; ++y)
+            for (Rpp32u x = 0; x < dstDesc.w; ++x) {
+                const Rpp32u rw = static_cast<Rpp32u>(roiVec[n].xywhROI.roiWidth);
+                const Rpp32u rh = static_cast<Rpp32u>(roiVec[n].xywhROI.roiHeight);
+                if (y < rh && x < rw) continue;
+                for (Rpp32u ch = 0; ch < C; ++ch) {
+                    const std::size_t i = dstDesc.layout == RpptLayout::NHWC
+                                              ? std::size_t(n) * dstDesc.strides.nStride +
+                                                    std::size_t(y) * dstDesc.strides.hStride +
+                                                    x * C + ch
+                                              : std::size_t(n) * dstDesc.strides.nStride +
+                                                    std::size_t(ch) * dstDesc.strides.cStride +
+                                                    std::size_t(y) * dstDesc.strides.hStride + x;
+                    if (std::memcmp(&actual[i], &dstInit[i], sizeof(T)) != 0) ++changedOutside;
+                }
+            }
+    EXPECT_EQ(changedOutside, 0u) << "dst written outside the output block";
 }
+
+// Narrower than one 8-pixel HIP block and one HOST vector (8 or 16 pixels), so with the full ROI
+// (x = 0) a horizontal flip mirrors each row entirely within its last, partial block.
+constexpr Size kNarrowWidthSize{1, 45, 6};
 
 }  // namespace
 
@@ -108,7 +136,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::ValuesIn(with_params<FlipParams>(
         concat_configs({
             make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFullConv,
-                         {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
+                         {Roi::Full, Roi::Partial}, {presets::kTailWidthSize, kNarrowWidthSize}),
             make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFull,
                          {Roi::Full, Roi::Partial},
                          {presets::kDefaultSize, presets::kSubVectorSize}),
