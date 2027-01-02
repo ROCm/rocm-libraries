@@ -1337,6 +1337,7 @@ Tests:
     - quick_frequency_monitor
     - rocblas_init_fills
     - quick_rotg_special_values
+    - quick_trsv_scaled
     - quick_index_helpers
     precision: *single_precision
 

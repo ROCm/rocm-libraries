@@ -227,7 +227,7 @@ void ROCBLAS_TRSV_INVERT_ILF rocblas_trsv_invert(T* const __restrict__ A, T* con
             {
                 // Diagonal is already stored as 1 / A[x], so A[0] and A[LDA + 1] are already done
                 // A[1] = -A[1] * (1 / A[0]) * (1 / A[LDA + 1])
-                A[1] = A[1] * (A[0] * A[LDA + 1]);
+                A[1] = (A[1] * A[0]) * A[LDA + 1];
             }
             if(TRANS)
             {
@@ -292,7 +292,7 @@ void ROCBLAS_TRSV_INVERT_ILF rocblas_trsv_invert_upper(T* const __restrict__ A,
             {
                 // Diagonal is already stored as 1 / A[x], so A[0] and A[LDA + 1] are already done
                 // A[1] = -A[1] * (1 / A[0]) * (1 / A[LDA + 1])
-                A[LDA] = A[LDA] * (A[0] * A[LDA + 1]);
+                A[LDA] = (A[LDA] * A[0]) * A[LDA + 1];
             }
             if(TRANS)
             {
