@@ -44,6 +44,16 @@
 
 ROCSOLVER_BEGIN_NAMESPACE
 
+/** Maps info = 1 (non-convergence) to min(m,n) + 1, the value cuSOLVER's gesvdj reports, since
+    hipSOLVER passes info through to callers written against cuSOLVER. **/
+ROCSOLVER_KERNEL void
+    gesvdj_notransv_set_info(rocblas_int* info, const rocblas_int k, const rocblas_int bc)
+{
+    rocblas_int b = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
+    if(b < bc && info[b] == 1)
+        info[b] = k + 1;
+}
+
 /** Argument checking **/
 template <typename T, typename SS, typename W>
 rocblas_status rocsolver_gesvdj_notransv_argCheck(rocblas_handle handle,
@@ -355,6 +365,9 @@ rocblas_status rocsolver_gesvdj_notransv_template(rocblas_handle handle,
                 handle, n, (right_full ? n : m), m, V_gemm, 0, ldv_gemm, strideV_gemm, (T*)work5_ipiv,
                 m, batch_count, scalars, (T*)work2, (T*)work3, (T*)work4, (T**)work6_workArr);
     }
+
+    ROCSOLVER_LAUNCH_KERNEL(gesvdj_notransv_set_info, dim3((batch_count - 1) / BS1 + 1, 1, 1),
+                            dim3(BS1, 1, 1), 0, stream, info, std::min(m, n), batch_count);
 
     return rocblas_status_success;
 }

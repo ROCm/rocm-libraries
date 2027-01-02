@@ -10,6 +10,9 @@ Full documentation for hipSOLVER is available at the [hipSOLVER Documentation](h
 ### Removed
 ### Optimized
 ### Resolved issues
+
+* With rocSOLVER 3.40.0 or later, when rocSOLVER reports that `gesvdj` or `gesvdjBatched` did not converge, they now return `info = min(m,n) + 1`, as cuSOLVER documents, instead of 1, so callers that check for that value, such as PyTorch's fallback to `gesvd`, see it. For min(m,n) <= 58, which covers every `gesvdjBatched` size cuSOLVER accepts, `info` stays 0 because rocSOLVER's small-matrix Jacobi kernel does not report non-convergence.
+
 ### Known issues
 ### Upcoming changes
 
