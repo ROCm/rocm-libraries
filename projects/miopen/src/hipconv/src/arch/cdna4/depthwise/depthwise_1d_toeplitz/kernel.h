@@ -12,9 +12,10 @@
 // weight prologue differs (a one-hot diagonal tap); the rest is inherited.
 //
 // Scope: fp16/bf16 and tf32 (stored fp32, split into a bf16 pair for the MFMA); kh x kw in
-// filter_buckets.h (odd squares 3..11, 1 x kw up to 127, kh x 1 up to 31); kh is the vertical loop
-// bound. Fprop stride 1/2; Dgrad = rot180 correlation of dY (stride 2 runs it over dY upsampled 2x
-// via cfg.dilation). 5x5 is also served by depthwise_2d_toeplitz; this path wins large-spatial.
+// filter_buckets.h (odd squares 3..11, 1 x kw up to 127, kh x 1 up to 31, where faster run as
+// its 1 x kh transpose, runs_transposed); kh is the vertical loop bound. Fprop stride 1/2;
+// Dgrad = rot180 correlation of dY (stride 2 runs it over dY upsampled 2x via cfg.dilation).
+// 5x5 is also served by depthwise_2d_toeplitz; this path wins large-spatial.
 //
 // conv3d (odd square plane filters, kd <= 7): output depth folds into the batch, and each input row
 // is streamed once per depth tap into the same accumulator ring before the row flushes.
@@ -23,13 +24,18 @@
 #include "config_desc.h"
 #include "config_table.h"
 #include "depthwise_conv_kernel.h"
+#include "direction_view.h"
 #include "../../bunnies_cdna4.hpp"
 #include "../../grouped/grouped_8c_transforms.h"
 #include "../../grouped/depth_taps.h"
+#include "../../mfma_flops.h"
+#include "../../input_type_dispatch.h"
+#include "../../resident_waves.h"
 #include "matrix_layout.h"
 #include "swizzle.h"
 #include "detail.h"
 #include "hip_util.h"
+#include "layer_work.h"
 #include "types.h"
 #include "mathutil.h"
 #include "launch_params.h"
@@ -40,7 +46,9 @@
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <cstdlib>
 
 namespace hipconv::cdna4
 {
@@ -56,7 +64,11 @@ using arch = bunnies::arch_cdna4;
 // Builds the one-hot diagonal weight operand: each lane passing `pred` issues one coalesced
 // load routed to `slot(mb,nb,lane)`, and the rest keep their pre-zeroed contents -- which
 // avoids load_sparse's per-slot scan over an operand whose live slot is known in closed form.
-template <typename LoadInst,
+//
+// BRANCHLESS loads every lane from a clamped address and zeroes the failing ones instead: under
+// a runtime `pred` a branched load waits for itself before the next one issues.
+template <bool BRANCHLESS,
+          typename LoadInst,
           bunnies::reg_tile_concept RegTile,
           typename MemT,
           typename SlotMap,
@@ -72,7 +84,14 @@ __device__ void load_scatter(RegTile& rt, MemT* base, SlotMap&& slot, OffsetMap&
 #pragma unroll
         for(int nb = 0; nb < RegTile::col_blocks; ++nb)
         {
-            if(pred(mb, nb, lane))
+            if constexpr(BRANCHLESS)
+            {
+                const bool live = pred(mb, nb, lane);
+                elem_t v;
+                LoadInst::load(base + (live ? off(mb, nb, lane) : 0), &v);
+                rt.block(mb, nb).data[slot(mb, nb, lane)] = live ? v : elem_t(0);
+            }
+            else if(pred(mb, nb, lane))
             {
                 elem_t v;
                 LoadInst::load(base + off(mb, nb, lane), &v);
@@ -185,6 +204,39 @@ __device__ __forceinline__ int depth_tap_plane(int b, int t, const DepthParams& 
     return depth_tap_input(b % dp.d_out, t, dp, u) ? b / dp.d_out * dp.d_in + u : -1;
 }
 
+// The kernel's STAGE_W: whether cfg stages a 1-D filter's weights in LDS, through a buffer
+// resource over all C × kh × kw weights whose size field is 32 bits.
+constexpr bool stages_weights(const Config& cfg)
+{
+    return (cfg.kh == 1 || cfg.kw == 1) && cfg.kd == 1 && !cfg.narrow_c &&
+           cfg.kw >= (cfg.elem_bytes == 4 ? 39 : 15);
+}
+
+// The input rows that chunk h of num_h_chunks streams, of `rows` rows whose first
+// n_full_blocks × kh form whole blocks of kh rows.
+//
+// Each chunk owns n_full_blocks / num_h_chunks blocks, and the last chunk also owns the rest.
+struct RowChunk
+{
+    bool last;
+    int own_y_lo;    // First owned row.
+    int stream_y_lo; // First streamed row, one warm-up block before own_y_lo.
+    int main_y_hi;   // End of the owned whole blocks.
+    int end_y;       // End of the streamed rows.
+};
+
+constexpr RowChunk row_chunk(int h, int num_h_chunks, int n_full_blocks, int rows, int kh)
+{
+    const bool last        = h == num_h_chunks - 1;
+    const int chunk_blocks = n_full_blocks / num_h_chunks;
+    const int own_blk_lo   = h * chunk_blocks;
+    const int own_blk_hi   = last ? n_full_blocks : (own_blk_lo + chunk_blocks);
+    const int own_y_lo     = own_blk_lo * kh;
+    const int stream_y_lo  = (own_blk_lo > 0) ? (own_blk_lo - 1) * kh : 0;
+    const int main_y_hi    = own_blk_hi * kh;
+    return {last, own_y_lo, stream_y_lo, main_y_hi, last ? rows : main_y_hi};
+}
+
 template <Config cfg, DataType DT>
 __device__ __forceinline__ void
 conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
@@ -200,7 +252,8 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
                                        int fx,
                                        int py,
                                        int px,
-                                       DepthParams dp)
+                                       DepthParams dp,
+                                       bool transposed)
 {
     using namespace grouped_8c_transforms;
     // 1-D families are compiled per size bucket: cfg.kh/kw bound the layer's filter, whose
@@ -245,7 +298,7 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
     constexpr int BLOCK_W = BLOCK_Q + (cfg.kw - 1);
     // Dense horizontal passes: one MFMA contracts 4 input positions (K==32); a tile
     // spans kw+1 positions, so ceil((kw+1)/4) passes (kw=3 -> 1, kw=5/7 -> 2).
-    constexpr int KWP = ((cfg.kw + 1) + 3) / 4;
+    constexpr int KWP = cfg.dense_passes();
 
     // Structured-sparse (smfmac) path: the one-hot diagonal fits 2:4 sparsity trivially.
     //
@@ -253,9 +306,9 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
     // pass count (KSP == ceil(KWP/2)). Enabled only where it wins (KWP>=2); kw=3 stays dense
     // (a K==64 pass would waste half its contraction). tf32 keeps the sparse path: the split
     // just feeds the bf16 smfmac three times, same structure.
-    constexpr bool USE_SPARSE = (KWP >= 2);
+    constexpr bool USE_SPARSE = cfg.sparse();
     // Sparse passes: each smfmac spans 8 input positions (== 2 dense passes).
-    constexpr int KSP = (KWP + 1) / 2;
+    constexpr int KSP = cfg.sparse_passes();
     // Weights are staged 1:4 (one tap per group of 4) and cast to the 2:4 form smfmac
     // consumes -- for tf32 that cast also splits, so the fp32 2:4 operand never takes
     // registers; see bunnies_cdna4.hpp.
@@ -344,11 +397,16 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
     const int block_c_uint4 = block_group * GROUP_UINT4;
 
     const int C_UINT4 = C / CH_PER_UINT4;
+    // Transposed, a kernel row steps one pixel of the layer and a kernel column one layer row.
+    const int in_col_uint4  = transposed ? hi * C_UINT4 : C_UINT4;
+    const int out_col_uint4 = transposed ? ho * C_UINT4 : C_UINT4;
 
     // Input-upsample factor (Dgrad stride-2 => 2, else 1): a dense stride-1 conv over a
     // virtual grid whose real (dY) samples sit at multiples of UPS, the rest zero.
     constexpr int UPS = cfg.dilation;
     const int hi_eff  = (UPS > 1) ? ((hi - 1) * UPS + 1) : hi;
+    // A transposed tile's descriptor starts at its first column, so 32-bit offsets span the tile.
+    const int col0 = transposed ? (block_q > px ? block_q - px : 0) / UPS : 0;
 
     // H-tiling: split the serial vertical stream into num_h_chunks spans of kh-row
     // blocks (one workgroup each, packed into gridDim.z) so parallelism scales with H.
@@ -370,7 +428,7 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
     // Highest input row this chunk will touch (for prefetch bounds).
     const int end_y = is_last_chunk ? hi_eff : main_y_hi;
 
-    const size_t wo_stride = (size_t)wo * C_UINT4;
+    const size_t wo_stride = transposed ? (size_t)C_UINT4 : (size_t)wo * C_UINT4;
 
     const int wave_group = wave;
 
@@ -393,6 +451,31 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
     const auto depth_w = [&](int t) {
         return cfg.direction == Direction::Dgrad ? kd_w - 1 - t : t;
     };
+    // A 1-D filter's taps for the workgroup's channels are one contiguous slab. It is
+    // staged into the last input ring slot, which the ring prime leaves free, with a few
+    // wide loads, so each lane reads its scattered taps from LDS instead of global memory.
+    // Narrower filters load few enough taps that the extra barrier costs more than it saves.
+    constexpr bool STAGE_W = stages_weights(cfg);
+    static_assert(!STAGE_W || USE_SPARSE);
+    constexpr int MAX_W_UINT4   = cfg.block_c() * cfg.kh * cfg.kw * (int)sizeof(element_t) / 16;
+    constexpr int W_LOAD_PASSES = (MAX_W_UINT4 + cfg.block_size() - 1) / cfg.block_size();
+    static_assert(!STAGE_W || cfg.block_c() * cfg.kh * cfg.kw * (int)sizeof(element_t) % 16 == 0);
+    static_assert(!STAGE_W || MAX_W_UINT4 <= INPUT_LDS_BUFFER_UINT4);
+    uint4* const w_lds_uint4     = input_lds + (NUM_INPUT_LDS_BUFFERS - 1) * INPUT_LDS_BUFFER_UINT4;
+    const element_t* const w_lds = reinterpret_cast<const element_t*>(w_lds_uint4);
+    const auto stage_weights     = [&] {
+        const int slab_bytes = cfg.block_c() * fh * fw * (int)sizeof(element_t);
+        const auto w_rsrc    = arch::make_buffer(wei, static_cast<int64_t>(C) * fh * fw);
+        const int slab_off   = block_k * fh * fw * (int)sizeof(element_t);
+        static_for<W_LOAD_PASSES>([&]<int p>() {
+            const int u = p * cfg.block_size() + tid;
+            if(u < MAX_W_UINT4)
+                arch::buffer_load_lds<16>::load(w_rsrc,
+                                                w_lds_uint4 + p * cfg.block_size() + wave * 64,
+                                                u * 16 < slab_bytes ? slab_off + u * 16 : INT32_MAX,
+                                                0);
+        });
+    };
     // An exact-size layer keeps the tap bounds compile-time, so the masks fold away.
     const auto load_weights = [&]<bool EXACT>() {
         const int tfh = EXACT ? cfg.kh : fh;
@@ -411,7 +494,7 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
             // Scattered into the data form (one element per lane), then cast: the split has no
             // element-wise slot to load into.
             bunnies::reg_tile<mat_a_data, KWP, cfg.kh * KD> weights_data{};
-            load_scatter<arch::global_load<sizeof(element_t)>>(
+            load_scatter<!EXACT, arch::global_load<sizeof(element_t)>>(
                 weights_data,
                 const_cast<element_t*>(wei),
                 [&](int, int, int) { return k_val; }, // one-hot slot: the lane's own channel
@@ -452,34 +535,47 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
                     smat_a_1of4 w1of4;
                     w1of4.fill([](int row, int) { return row % 4; },
                                [&](int row, int kk) -> elem_t {
-                        const int k = row % 8;
-                        if(kk % 8 != k)
-                            return elem_t(0);
-                        const int s_val = (8 * sp + kk / 8) - row / 8;
-                        if(r >= tfh || rd / cfg.kh >= kd_w || s_val < 0 || s_val >= tfw)
-                            return elem_t(0);
+                        const int k         = row % 8;
+                        const int s_val     = (8 * sp + kk / 8) - row / 8;
                         const int global_ch = block_k + wave_group * cfg.group_size + k;
+                        bool live = kk % 8 == k && r < tfh && rd / cfg.kh < kd_w && s_val >= 0 &&
+                                    s_val < tfw;
                         if constexpr(cfg.narrow_c)
-                        {
-                            if(global_ch >= C)
-                                return elem_t(0);
-                        }
-                        const size_t wbase =
-                            ((size_t)global_ch * kd_w + depth_w(rd / cfg.kh)) * tfh * tfw;
+                            live = live && global_ch < C;
+                        // Branchless off the exact size, as in load_scatter.
+                        if(EXACT && !live)
+                            return elem_t(0);
                         const int r_w = (cfg.direction == Direction::Dgrad) ? (tfh - 1 - r) : r;
                         const int s_w =
                             (cfg.direction == Direction::Dgrad) ? (tfw - 1 - s_val) : s_val;
-                        return elem_t(wei[wbase + (size_t)r_w * tfw + s_w]);
+                        if constexpr(STAGE_W)
+                        {
+                            const int lidx =
+                                ((wave_group * cfg.group_size + k) * tfh + r_w) * tfw + s_w;
+                            const elem_t v = elem_t(w_lds[live ? lidx : 0]);
+                            return live ? v : elem_t(0);
+                        }
+                        const size_t idx =
+                            (((size_t)global_ch * kd_w + depth_w(rd / cfg.kh)) * tfh + r_w) * tfw +
+                            s_w;
+                        const elem_t v = elem_t(wei[live ? idx : 0]);
+                        return live ? v : elem_t(0);
                     });
                     arch::matrix_cast(sweights_reg.block(sp, rd), w1of4);
                 });
             });
         }
     };
-    if(fh == cfg.kh && fw == cfg.kw)
-        load_weights.template operator()<true>();
+    const auto load_weights_any = [&] {
+        if(fh == cfg.kh && fw == cfg.kw)
+            load_weights.template operator()<true>();
+        else
+            load_weights.template operator()<false>();
+    };
+    if constexpr(STAGE_W)
+        stage_weights();
     else
-        load_weights.template operator()<false>();
+        load_weights_any();
 
     // Each row's descriptor is rebased at that row, so the 32-bit offset spans only one row
     // (wi*C) and the image offset lives in the 64-bit base; a pad / upsample-zero row gets
@@ -489,9 +585,10 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
     // COL_OOB stays out of range in both: past any image that fits, even plus its size.
     // Folded tiles carry one image base per sub-image (block_g_idx + s*n_groups).
     constexpr uint32_t COL_OOB = 0x80000000u;
-    const size_t row_elems     = static_cast<size_t>(wi) * C;
+    const size_t row_elems     = transposed ? static_cast<size_t>(C) : static_cast<size_t>(wi) * C;
     const uint32_t row_bytes   = static_cast<uint32_t>(row_elems * sizeof(element_t));
-    const size_t image_elems   = static_cast<size_t>(hi) * row_elems;
+    const size_t image_elems =
+        static_cast<size_t>(hi) * (transposed ? static_cast<size_t>(wi) * C : row_elems);
     const bool image_fits      = image_elems * sizeof(element_t) <= INT32_MAX;
     const uint32_t image_bytes = static_cast<uint32_t>(image_elems * sizeof(element_t));
     const ToType<DT>* image_base[F];
@@ -513,9 +610,13 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
     const bool tensor_fits      = tensor_elems * sizeof(element_t) <= INT32_MAX;
     const uint32_t tensor_bytes = static_cast<uint32_t>(tensor_elems * sizeof(element_t));
     const auto tensor_rsrc      = arch::make_buffer(in, static_cast<int64_t>(tensor_elems));
-    auto row_rsrc               = [&](const ToType<DT>* image, int dY_row, bool live) {
-        return arch::make_buffer(image + (live ? (size_t)dY_row * row_elems : 0),
-                                 live ? static_cast<int64_t>(row_elems) : 0);
+    // Transposed, valid offsets stay below 2^31 bytes and the rest take COL_OOB, so the span
+    // need not end at the image.
+    const size_t tile_off = (size_t)col0 * hi * C;
+    auto row_rsrc         = [&](const ToType<DT>* image, int dY_row, bool live) {
+        const size_t span = transposed ? INT32_MAX / sizeof(element_t) : row_elems;
+        return arch::make_buffer(image + (live ? tile_off + (size_t)dY_row * row_elems : 0),
+                                 live ? static_cast<int64_t>(span) : 0);
     };
 
     // Per-pass input-load plan: active lanes, LDS destination, and buffer v-offset of
@@ -543,8 +644,8 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
             const bool zero_col  = (UPS > 1) && ((global_col % UPS) != 0);
             const int dY_col     = (UPS > 1) ? (global_col / UPS) : global_col;
             if(pl.active[p] && global_col >= 0 && !zero_col && dY_col < wi)
-                pl.voffset[p] =
-                    sizeof(uint4) * ((size_t)dY_col * C_UINT4 + block_c_uint4 + c_uint4_p);
+                pl.voffset[p] = sizeof(uint4) * ((size_t)(dY_col - col0) * in_col_uint4 +
+                                                 block_c_uint4 + c_uint4_p);
             else
                 pl.voffset[p] = COL_OOB;
         });
@@ -601,7 +702,9 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
                 const int gch        = (block_c_uint4 + c_uint4_p) * CH_PER_UINT4 + ch;
                 const bool ok        = col_ok && !zero_row && gch < C;
                 const int v_offset =
-                    ok ? (int)(sizeof(element_t) * ((size_t)dY_col * C + gch)) : (int)row_bytes;
+                    ok ? (int)(sizeof(element_t) *
+                               ((size_t)(dY_col - col0) * (transposed ? hi * C : C) + gch))
+                       : (transposed ? (int)COL_OOB : (int)row_bytes);
                 arch::buffer_load<sizeof(element_t)>::load(rsrc, &regs[p], v_offset, 0);
             });
             arch::s_wait_vmcnt<0>();
@@ -694,6 +797,13 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
     // loop always has PREFETCH_AHEAD-1 later steps in flight while computing the current one.
     static_for<PREFETCH_AHEAD>(
         [&]<int j>() { issue_input_load.template operator()<j, j % KD>(stream_y_lo + j / KD); });
+    // The first input sync's barrier keeps the ring from refilling the slot until all read it.
+    if constexpr(STAGE_W)
+    {
+        arch::s_wait_vmcnt<0>();
+        __syncthreads();
+        load_weights_any();
+    }
 
     // Folded tiles: the 16 tile-columns (lane % 16) split into F sub-images of SUBTILES.
     //
@@ -825,8 +935,8 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
                 {
                     const int K_UINT4 = C / CH_PER_UINT4;
                     o.store_global    = reinterpret_cast<uint4*>(out) +
-                                     (size_t)n_out * ho * wo * K_UINT4 + (size_t)q_out * K_UINT4 +
-                                     block_c_uint4 + c_uint4;
+                                     (size_t)n_out * ho * wo * K_UINT4 +
+                                     (size_t)q_out * out_col_uint4 + block_c_uint4 + c_uint4;
                 }
             }
         }
@@ -917,7 +1027,9 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
                 const int wo_row = (cfg.stride == 2) ? (p_out / 2) : p_out;
                 const auto* src  = reinterpret_cast<const element_t*>(ostore.load_lds);
                 const size_t base =
-                    ((size_t)block_n * ho * wo + (size_t)wo_row * wo + ostore.q_out) * C +
+                    (transposed
+                         ? (size_t)block_n * ho * wo * C + ((size_t)ostore.q_out * ho + wo_row) * C
+                         : ((size_t)block_n * ho * wo + (size_t)wo_row * wo + ostore.q_out) * C) +
                     ostore.ch_base;
                 for(int ch = 0; ch < CH_PER_UINT4; ch++)
                     if(ostore.ch_base + ch < C)
@@ -1087,8 +1199,9 @@ conv2d_depthwise_1d_toeplitz_nhwc_impl(const ToType<DT>* __restrict__ in,
     }
 }
 
-template <Config cfg, DataType DT>
-__global__ __launch_bounds__(cfg.block_size()) void conv2d_depthwise_1d_toeplitz_nhwc_cdna4(
+template <Config cfg, DataType DT, bool TRANSPOSED = false>
+__global__
+__launch_bounds__(cfg.block_size(), cfg.min_waves_per_simd()) void conv2d_depthwise_1d_toeplitz_nhwc_cdna4(
     const ToType<DT>* __restrict__ in,
     const ToType<DT>* __restrict__ wei,
     double /*alpha*/,
@@ -1112,30 +1225,129 @@ __global__ __launch_bounds__(cfg.block_size()) void conv2d_depthwise_1d_toeplitz
     int px,
     DepthParams dp)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_smfmac_f32_16x16x64_f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_smfmac_f32_16x16x64_bf16))
+    conv2d_depthwise_1d_toeplitz_nhwc_impl<cfg, DT>(
+        in, wei, out, N, C, hi, wi, ho, wo, fy, fx, py, px, dp, TRANSPOSED);
+}
+
+// Weight elements one wave loads for its 8 channels, the first live_ch of which lie inside C.
+//
+// A filter of the config's kh × kw loads only its nonzero taps. A smaller 1-D filter run on a
+// larger config loads every element of the weight operands, zero taps included.
+inline int wave_weight_loads(const Config& cfg, int fh, int fw, int kd_w, int live_ch)
+{
+    const bool sparse = cfg.sparse();
+    const int passes  = cfg.passes();
+    const int rds     = cfg.kh * cfg.kd;
+    if(fh != cfg.kh || fw != cfg.kw)
+        return passes * rds * (sparse ? 256 : 64);
+    int live = 0;
+    for(int rd = 0; rd < rds; ++rd)
     {
-        conv2d_depthwise_1d_toeplitz_nhwc_impl<cfg, DT>(
-            in, wei, out, N, C, hi, wi, ho, wo, fy, fx, py, px, dp);
+        if(rd / cfg.kh >= kd_w)
+            continue;
+        for(int p = 0; p < passes; ++p)
+        {
+            if(sparse)
+            {
+                // Row m holds channel m % 8 at output column m / 8; group g, position kk.
+                for(int m = 0; m < 16; ++m)
+                    for(int g = 0; g < 16; ++g)
+                    {
+                        const int kk = 4 * g + m % 4;
+                        const int s  = 8 * p + kk / 8 - m / 8;
+                        live += kk % 8 == m % 8 && m % 8 < live_ch && s >= 0 && s < fw;
+                    }
+            }
+            else
+            {
+                for(int lane = 0; lane < 64; ++lane)
+                {
+                    const int row = lane % 16;
+                    const int s   = 4 * p + lane / 16 - grouped_8c_transforms::GT::q(row);
+                    live += grouped_8c_transforms::GT::k(row) < live_ch && s >= 0 && s < fw;
+                }
+            }
+        }
     }
+    return live;
+}
+
+// HIPCONV_DW1D_TRANSPOSE=0 or 1 pins runs_transposed where both paths have configs, -1 if unset.
+inline int transpose_pin()
+{
+    static const int pin = [] {
+        const char* v = std::getenv("HIPCONV_DW1D_TRANSPOSE");
+        return v ? (std::atoi(v) != 0 ? 1 : 0) : -1;
+    }();
+    return pin;
+}
+
+// Whether a kh × 1 layer runs on the 1 × kw configs with H and W exchanged; no data moves.
+//
+// tf32 past kh 25 has only the transposed configs. Elsewhere the layer transposes where a fit
+// of the two paths' measured times predicts it more than 1.5× faster
+// (docs/algorithms/details/toeplitz/depthwise-1d-toeplitz-transpose.md).
+inline bool runs_transposed(const ConvParams& par)
+{
+    if(par.dims != 2 || par.kw != 1 || par.kh < 2)
+        return false;
+    if(sizeof_data_type(par.input_type) == 4 &&
+       compiled_filter(par.kh, 1).kh > depthwise_filters::tf32_max_col_kh)
+        return true;
+    if(par.stride_h != 1 && par.stride_h != 2)
+        return false;
+    if(transpose_pin() >= 0)
+        return transpose_pin() == 1;
+    const DirectionView v = direction_view(par);
+    if(v.p <= 0 || v.q <= 0)
+        return false;
+    const int tile  = par.direction == Direction::Fprop ? BLOCK_Q / par.stride_h : BLOCK_Q;
+    const auto fill = [tile](int n) { return double(n) / (tile * divup(n, tile)); };
+    // Workgroups of a path, past MI355X's 256 CUs adding no parallelism to the estimate.
+    const int64_t groups = int64_t(par.n) * divup(par.c, 8);
+    const auto wgs = [&](int n) { return double(std::min<int64_t>(groups * divup(n, tile), 256)); };
+    const double log_kh      = std::log(par.kh);
+    const double narrow      = par.c % 8 != 0 ? 1.0 : 0.0;
+    const double log_speedup = -0.8379 + 0.5188 * std::log(fill(v.p) / fill(v.q)) +
+                               0.6266 * log_kh - 0.0920 * std::log(par.w) +
+                               narrow * (0.9251 - 0.3287 * log_kh) + 0.0602 * std::log(par.c) -
+                               0.0031 * std::log(par.n) + 0.1697 * std::log(wgs(v.p) / wgs(v.q));
+    return log_speedup > std::log(1.5);
+}
+
+// The layer the kernel runs: `par`, or for a kh × 1 layer its 1 × kh transpose.
+inline ConvParams run_params(const ConvParams& par)
+{
+    if(!runs_transposed(par))
+        return par;
+    ConvParams t = par;
+    std::swap(t.h, t.w);
+    std::swap(t.kh, t.kw);
+    std::swap(t.pad_h, t.pad_w);
+    std::swap(t.stride_h, t.stride_w);
+    std::swap(t.dilation_h, t.dilation_w);
+    std::swap(t.p, t.q);
+    return t;
 }
 
 template <Config cfg>
 void launch_impl(const LaunchParams& lp,
                  const Device&,
-                 const ConvParams& par,
+                 const ConvParams& layer,
                  const void* in,
                  const void* wei,
                  void* out,
                  void* /*workspace*/,
                  hipStream_t stream)
 {
-    auto typed_launch = [&]<DataType DT>() {
-        using dtype   = ToType<DT>;
-        auto view     = SizeView<cfg.direction>(par);
-        auto kernel   = conv2d_depthwise_1d_toeplitz_nhwc_cdna4<cfg, DT>;
+    const ConvParams par = run_params(layer);
+    auto typed_launch    = [&]<DataType DT>() {
+        using dtype = ToType<DT>;
+        auto view   = SizeView<cfg.direction>(par);
+        auto kernel = conv2d_depthwise_1d_toeplitz_nhwc_cdna4<cfg, DT>;
+        if constexpr(cfg.kh == 1 && cfg.kw > 1)
+            if(runs_transposed(layer))
+                kernel = conv2d_depthwise_1d_toeplitz_nhwc_cdna4<cfg, DT, true>;
         const auto dp = DepthParams::of(par);
         kernel<<<lp.grid, lp.block_size, lp.dynamic_shared_bytes, stream>>>(
             static_cast<const dtype*>(in),
@@ -1165,10 +1377,149 @@ void launch_impl(const LaunchParams& lp,
     {
         typed_launch.template operator()<DataType::tf32>();
     }
-    else if(par.input_type == DataType::bf16)
-        typed_launch.template operator()<DataType::bf16>();
     else
-        typed_launch.template operator()<DataType::fp16>();
+        dispatch_half_type(par.input_type, typed_launch);
+}
+
+// The kernel launch_impl<cfg> launches on `par`.
+template <Config cfg>
+KernelHandles kernel_handles(const Device&, const ConvParams& par)
+{
+    KernelHandles handles;
+    auto handle = [&]<DataType DT>() {
+        handles.main = kernel_handle(conv2d_depthwise_1d_toeplitz_nhwc_cdna4<cfg, DT>);
+        if constexpr(cfg.kh == 1 && cfg.kw > 1)
+            if(runs_transposed(par))
+                handles.main =
+                    kernel_handle(conv2d_depthwise_1d_toeplitz_nhwc_cdna4<cfg, DT, true>);
+    };
+    if constexpr(cfg.elem_bytes == 4)
+        handle.template operator()<DataType::tf32>();
+    else
+        dispatch_half_type(par.input_type, handle);
+    return handles;
+}
+
+// The fields of a config that must equal the layer's, and the dispatch key they hash to.
+struct Key
+{
+    Direction direction;
+    int elem_bytes;
+    int kd;
+    int kh;
+    int kw;
+    // Dgrad maps the forward stride to the upsample factor (cfg.dilation) and forward dilation to
+    // cfg.stride, mirroring SizeView<Dgrad>.
+    int stride;
+    int dilation;
+    // Route by channel alignment: narrow owns C % 8 != 0, wide owns C % 8 == 0.
+    bool narrow_c;
+    // The batch fold preferred_wfold picks, so one fold family is valid per shape.
+    //
+    // On a small map the F=1 configs drop out and the folded configs run. Auto-pad rounds compute
+    // up to a full tile (blocks_w = divup(out_w, w_sub)); padded columns read 0 and are masked on
+    // store, so unfoldable widths (e.g. 7) fold for free.
+    int w_fold;
+
+    constexpr bool operator==(const Key&) const = default;
+};
+
+constexpr Key key_of(const Config& cfg)
+{
+    return {cfg.direction,
+            cfg.elem_bytes,
+            cfg.kd,
+            cfg.kh,
+            cfg.kw,
+            cfg.stride,
+            cfg.dilation,
+            cfg.narrow_c,
+            cfg.w_fold};
+}
+
+// Every forward config has dilation 1, so a forward layer with dilation != 1 has no matching key.
+static_assert([] {
+    for(const Config& c : configs)
+        if(c.direction != Direction::Dgrad && c.dilation != 1)
+            return false;
+    return true;
+}());
+
+// A wide config's block_c is a multiple of 8, so it tiles only layers with C % 8 == 0, as
+// narrow_c encodes.
+static_assert([] {
+    for(const Config& c : configs)
+        if(!c.narrow_c && c.block_c() % 8 != 0)
+            return false;
+    return true;
+}());
+
+// A conv3d folds output depth into the batch, so its tiles see this many images.
+inline int planes(const ConvParams& par)
+{
+    return par.n * DepthParams::of(par).d_out;
+}
+
+// Auto-pick heuristic: the batch-fold factor for `par` (1 = none).
+//
+// Single source of truth for auto-selection. The tile stride is the fprop output
+// subsample; dgrad runs a stride-1 tile carrying the forward stride as input
+// upsampling, so its geometry is stride-independent. A single-image tile makes
+// tile_out = BLOCK_Q/kstride outputs; we auto-fold only small maps (out_w <=
+// tile_out/2, tile <= 50% full), where folding is a proven win -- larger maps keep
+// F=1 (halo re-read outweighs the tail reclaim). Prefer the smallest F (widest
+// sub-tile) that fills the tile with a majority-real tail, since wider sub-tiles
+// re-read less halo (F=2 beat F=4 at W=16).
+inline int preferred_wfold(const ConvParams& par)
+{
+    // A direct is_valid_config call reaches this through key_for without is_applicable.
+    //
+    // is_applicable admits only strides 1 and 2, and a larger stride would divide by zero
+    // below.
+    if(par.stride_h != 1 && par.stride_h != 2)
+        return 1;
+    const bool is_dgrad = par.direction == Direction::Dgrad;
+    if(par.dilation_h != 1 || par.dilation_w != 1)
+        return 1; // forward dilation only
+    if(is_one_d(compiled_filter(par.kh, par.kw)))
+        return 1;
+    if((par.c % 8) != 0)
+        return 1; // wide path only
+    // Tile stride: fprop subsamples the output; dgrad runs a stride-1 tile (the
+    // forward stride becomes input upsampling), so its geometry is stride-1.
+    const int kstride  = is_dgrad ? 1 : par.stride_h;
+    const int out_w    = direction_view(par).q;
+    const int tile_out = BLOCK_Q / kstride; // outputs per single-image tile
+    if(out_w <= 0 || (out_w % tile_out) == 0)
+        return 1; // tile-aligned: no tail
+    if(2 * out_w > tile_out)
+        return 1; // >50% full: keep F=1
+    const auto fills = [&](int F) {
+        const int out_sub = (BLOCK_Q / F) / kstride; // outputs per sub-image
+        const int rem     = out_w % out_sub;         // padded tail must be majority-real
+        return (planes(par) % F) == 0 && (rem == 0 || rem * 2 > out_sub);
+    };
+    if(fills(2))
+        return 2;
+    if(fills(4))
+        return 4;
+    return 1;
+}
+
+inline Key key_for(const ConvParams& layer)
+{
+    const ConvParams par     = run_params(layer);
+    const bool dgrad         = par.direction == Direction::Dgrad;
+    const FilterShape filter = compiled_filter(par.kh, par.kw);
+    return {par.direction,
+            static_cast<int>(sizeof_data_type(par.input_type)),
+            depth_tap_capacity(par),
+            filter.kh,
+            filter.kw,
+            dgrad ? par.dilation_h : par.stride_h,
+            dgrad ? par.stride_h : par.dilation_h,
+            par.c % 8 != 0,
+            preferred_wfold(par)};
 }
 
 class Depthwise_1D_Toeplitz_ConvKernel : public DepthwiseConvKernel
@@ -1180,7 +1531,9 @@ public:
     {
     }
 
-    std::string_view name() const override { return "depthwise_1d_toeplitz"; }
+    static constexpr std::string_view FAMILY = "depthwise_1d_toeplitz";
+
+    std::string_view name() const override { return FAMILY; }
 
     KVDescriptor config_descriptor() const override { return config_fields(cfg_); }
 
@@ -1210,8 +1563,14 @@ public:
             return false;
         // The buffer is rebased per input row, so only one row must fit a 32-bit offset;
         // the image and the batch may push the tensors past 2GB. Dgrad's input row is dY's (q).
-        const int64_t in_w = (par.direction == Direction::Dgrad) ? par.q : par.w;
-        if(in_w * par.c * (int64_t)sizeof_data_type(par.input_type) > INT32_MAX)
+        // A transposed layer's kernel rows are its columns, H pixels long.
+        const int64_t elem = sizeof_data_type(par.input_type);
+        if(int64_t(direction_view(run_params(par)).w) * par.c * elem > INT32_MAX)
+            return false;
+        // A transposed tile's input columns, at most 62, are rows of the layer under one
+        // 32-bit offset.
+        const DirectionView v = direction_view(par);
+        if(runs_transposed(par) && std::min<int64_t>(v.h, 64) * v.w * par.c * elem > INT32_MAX)
             return false;
         // Output planes fold into the batch, and both plane counts are int on host and device.
         const DepthParams dp = DepthParams::of(par);
@@ -1222,111 +1581,139 @@ public:
 
     bool is_valid_config(const Device& dev, const ConvParams& par) const override
     {
-        if(par.direction != cfg_.direction)
+        // key_for reads the H stride and dilation.
+        if(par.stride_w != par.stride_h || par.dilation_w != par.dilation_h)
             return false;
-        if((int)sizeof_data_type(par.input_type) != cfg_.elem_bytes)
+        if(key_of(cfg_) != key_for(par))
             return false;
-        if(depth_tap_capacity(par) != cfg_.kd)
+        // The wide path needs block_c to tile C exactly.
+        if(!cfg_.narrow_c && par.c % cfg_.block_c() != 0)
             return false;
-        if(compiled_filter(par.kh, par.kw) != FilterShape{cfg_.kh, cfg_.kw})
+        if(stages_weights(cfg_) && ConvSize(par).weight_bytes() > INT32_MAX)
             return false;
-        if(cfg_.direction == Direction::Dgrad)
-        {
-            // Dgrad maps the forward stride to the upsample factor (cfg.dilation) and
-            // forward dilation to cfg.stride, mirroring SizeView<Dgrad>.
-            if(par.stride_h != cfg_.dilation || par.stride_w != cfg_.dilation)
-                return false;
-            if(par.dilation_h != cfg_.stride || par.dilation_w != cfg_.stride)
-                return false;
-        }
-        else
-        {
-            if(par.stride_h != cfg_.stride || par.stride_w != cfg_.stride)
-                return false;
-            if(par.dilation_h != 1 || par.dilation_w != 1)
-                return false;
-        }
-        // Route by channel alignment: narrow owns C % 8 != 0; wide owns C % 8 == 0 and
-        // needs block_c to tile C exactly.
-        if(cfg_.narrow_c)
-        {
-            if((par.c % 8) == 0)
-                return false;
-        }
-        else
-        {
-            if((par.c % cfg_.block_c()) != 0)
-                return false;
-        }
-        // Batch-fold auto-pick + auto-pad.
-        //
-        // Auto-pick takes the first is_valid_config match, so exactly one fold family is
-        // valid per shape (w_fold == preferred_wfold(par)); on a small map the F=1 configs
-        // drop out and the folded ladder becomes the front. Auto-pad rounds compute up to
-        // a full tile (blocks_w = divup(out_w, w_sub)), padded columns read 0 and are
-        // masked on store, so unfoldable widths (e.g. 7) fold for free.
-        if(cfg_.w_fold != preferred_wfold(par))
-            return false;
-        if(get_launch_params(dev, par).grid.z > max_grid_z)
+        if(!grid_fits(get_launch_params(dev, par)))
             return false;
         return true;
     }
 
-    // A conv3d folds output depth into the batch, so its tiles see this many images.
-    static int planes(const ConvParams& par) { return par.n * DepthParams::of(par).d_out; }
-
-    // Auto-pick heuristic: the batch-fold factor for `par` (1 = none).
-    //
-    // Single source of truth for auto-selection. The tile stride is the fprop output
-    // subsample; dgrad runs a stride-1 tile carrying the forward stride as input
-    // upsampling, so its geometry is stride-independent. A single-image tile makes
-    // tile_out = BLOCK_Q/kstride outputs; we auto-fold only small maps (out_w <=
-    // tile_out/2, tile <= 50% full), where folding is a proven win -- larger maps keep
-    // F=1 (halo re-read outweighs the tail reclaim). Prefer the smallest F (widest
-    // sub-tile) that fills the tile with a majority-real tail, since wider sub-tiles
-    // re-read less halo (F=2 beat F=4 at W=16).
-    static int preferred_wfold(const ConvParams& par)
+    LaunchParams get_launch_params(const Device& dev, const ConvParams& par) const override
     {
-        // Applicable directions (Fprop/Dgrad) and stride_h==stride_w in {1,2} are
-        // guaranteed by is_applicable.
-        const bool is_dgrad = par.direction == Direction::Dgrad;
-        if(par.dilation_h != 1 || par.dilation_w != 1)
-            return 1; // forward dilation only
-        if(is_one_d(compiled_filter(par.kh, par.kw)))
-            return 1;
-        if((par.c % 8) != 0)
-            return 1; // wide path only
-        // Tile stride: fprop subsamples the output; dgrad runs a stride-1 tile (the
-        // forward stride becomes input upsampling), so its geometry is stride-1.
-        const int kstride  = is_dgrad ? 1 : par.stride_h;
-        const int out_w    = is_dgrad ? par.w : par.q;
-        const int tile_out = BLOCK_Q / kstride; // outputs per single-image tile
-        if(out_w <= 0 || (out_w % tile_out) == 0)
-            return 1; // tile-aligned: no tail
-        if(2 * out_w > tile_out)
-            return 1; // >50% full: keep F=1
-        const auto fills = [&](int F) {
-            const int out_sub = (BLOCK_Q / F) / kstride; // outputs per sub-image
-            const int rem     = out_w % out_sub;         // padded tail must be majority-real
-            return (planes(par) % F) == 0 && (rem == 0 || rem * 2 > out_sub);
-        };
-        if(fills(2))
-            return 2;
-        if(fills(4))
-            return 4;
-        return 1;
+        return launch_params(tile_plan(dev, run_params(par)));
     }
 
-    LaunchParams get_launch_params(const Device& dev, const ConvParams& par) const override
+    // One conv kernel, whose workgroups each stream one row chunk of an n-group.
+    //
+    // A workgroup whose n-group lies inside the batch runs every row of its chunk, warm-up rows
+    // included, through kd depth taps; the others exit at once. Each (row, tap) step issues kh
+    // MFMA passes per wave and loads one input row into an LDS row buffer.
+    //
+    // Loads of upsample zero rows, rows past the input, depth taps that miss the input and
+    // columns outside the input read nothing: they get an out-of-range offset or are skipped.
+    LaunchCost get_launch_cost(const Device& dev, const ConvParams& layer) const override
+    {
+        const ConvParams par    = run_params(layer);
+        const TilePlan t        = tile_plan(dev, par);
+        const DirectionView v   = view(par);
+        const int hi_eff        = cfg_.streamed_rows(v.h);
+        const int n_full_blocks = hi_eff / cfg_.kh;
+        const int ups           = cfg_.dilation;
+
+        // (row, tap) steps of one workgroup of each chunk, and each chunk's real input rows (the
+        // multiples of ups), summed over chunks.
+        double steps     = 0;
+        double real_rows = 0;
+        for(int h = 0; h < t.num_h_chunks; ++h)
+        {
+            const RowChunk c = row_chunk(h, t.num_h_chunks, n_full_blocks, hi_eff, cfg_.kh);
+            steps += (c.end_y - c.stream_y_lo) * cfg_.kd;
+            real_rows += multiples_in(c.stream_y_lo, c.end_y - 1, ups, v.h);
+        }
+
+        // Depth taps that hit the input, summed over the output planes of the batch.
+        const DepthParams dp = DepthParams::of(par);
+        const double taps    = static_cast<double>(live_depth_taps(dp)) * par.n;
+
+        // Input columns that load, summed over the column blocks. A block spans w_sub + kw - 1
+        // columns of the upsampled row; the multiples of ups inside the input load.
+        double cols = 0;
+        for(int b = 0; b < t.blocks_w; ++b)
+        {
+            const int start = b * cfg_.w_sub() - v.pad_w;
+            cols += multiples_in(start, start + cfg_.w_sub() + cfg_.kw - 2, ups, v.w);
+        }
+
+        const MfmaShape inst = cfg_.sparse() ? SMFMAC_16X16X64 : MFMA_16X16X32;
+        const double step_instrs =
+            mfmas_per_product(cfg_.elem_bytes == 4) * cfg_.waves_per_wg * cfg_.kh * cfg_.passes();
+        const int elem = cfg_.elem_bytes;
+        // Every channel block lies inside C: without narrow_c, C % block_c == 0 is required; with
+        // narrow_c, only channels below C load.
+        const double input_reads = real_rows * taps * cols * static_cast<double>(par.c) * elem;
+
+        // Each workgroup whose n-group lies inside the batch loads its channel block's weights.
+        const int fh        = cfg_.filter_h(par.kh);
+        const int fw        = cfg_.filter_w(par.kw);
+        const int kd_w      = cfg_.kd == 1 ? 1 : dp.kd;
+        double weight_elems = 0;
+        if(stages_weights(cfg_))
+            weight_elems = static_cast<double>(t.blocks_c) * cfg_.block_c() * cfg_.kh * cfg_.kw;
+        else if(!cfg_.narrow_c)
+            weight_elems = static_cast<double>(t.blocks_c) * cfg_.waves_per_wg *
+                           wave_weight_loads(cfg_, fh, fw, kd_w, cfg_.group_size);
+        else
+            for(int b = 0; b < t.blocks_c; ++b)
+                weight_elems += wave_weight_loads(
+                    cfg_, fh, fw, kd_w, min(cfg_.group_size, par.c - b * cfg_.group_size));
+
+        const double wgs = static_cast<double>(t.blocks_w) * t.blocks_c * t.n_groups;
+        PassCost conv    = conv_pass(
+            launch_params(t), resources_of(launched_kernels(dev, layer).main), dev.cu_count);
+        conv.matrix_flops  = wgs * steps * (step_instrs * inst.flops);
+        conv.matrix_cycles = wgs * steps * (step_instrs * inst.cycles);
+        conv.bytes_read    = input_reads + static_cast<double>(t.blocks_w) * t.n_groups *
+                                            t.num_h_chunks * weight_elems * elem;
+        conv.bytes_written = result_bytes(par);
+        LaunchCost cost;
+        cost.add(conv);
+        return cost;
+    }
+
+private:
+    // The fprop-shaped problem cfg_'s kernel runs.
+    DirectionView view(const ConvParams& par) const
+    {
+        return cfg_.direction == Direction::Dgrad ? direction_view<Direction::Dgrad>(par)
+                                                  : direction_view<Direction::Fprop>(par);
+    }
+
+    // The launch's tiling: w-tiles × n-group folds in x, channel blocks in y, and n-group fold
+    // blocks × row chunks in z.
+    struct TilePlan
+    {
+        int blocks_w;
+        int blocks_c;
+        int n_groups;
+        int eff_n_fold;
+        int blocks_n_fold;
+        int num_h_chunks;
+    };
+
+    LaunchParams launch_params(const TilePlan& t) const
+    {
+        LaunchParams launch;
+        launch.grid = dim3(t.blocks_w * t.eff_n_fold, t.blocks_c, t.blocks_n_fold * t.num_h_chunks);
+        launch.block_size = dim3(cfg_.block_size(), 1, 1);
+        return launch;
+    }
+
+    TilePlan tile_plan(const Device& dev, const ConvParams& par) const
     {
         // Folded W tiling: the w-tile is w_sub()-wide and the batch is enumerated in
         // n_groups slots of w_fold images.
         const int output_block_q = cfg_.w_sub() / cfg_.stride;
-        // Dgrad produces dX (width par.w); Fprop produces Y (width par.q).
-        const int out_w    = (cfg_.direction == Direction::Dgrad) ? par.w : par.q;
-        const int blocks_w = divup(out_w, output_block_q);
-        const int blocks_c = divup(par.c, cfg_.block_c());
-        const int n_groups = divup(planes(par), cfg_.w_fold);
+        const int blocks_w       = divup(view(par).q, output_block_q);
+        const int blocks_c       = divup(par.c, cfg_.block_c());
+        const int n_groups       = divup(planes(par), cfg_.w_fold);
         // Cap n_fold at n_groups so a small folded batch spawns no empty x-slots.
         // Must match the device decode.
         const int eff_n_fold    = min(cfg_.n_fold, n_groups);
@@ -1338,9 +1725,7 @@ public:
         //
         // Split into num_h_chunks workgroups (gridDim.z) chosen to just fill it, capped so
         // chunks stay large enough to bound the warm-up halo re-read.
-        const int view_h        = (cfg_.direction == Direction::Dgrad) ? par.p : par.h;
-        const int hi_eff        = (cfg_.dilation > 1) ? ((view_h - 1) * cfg_.dilation + 1) : view_h;
-        const int n_full_blocks = hi_eff / cfg_.kh;
+        const int n_full_blocks = cfg_.streamed_rows(view(par).h) / cfg_.kh;
 
         int num_h_chunks = 1;
         if(n_full_blocks > 1)
@@ -1363,14 +1748,9 @@ public:
                 num_h_chunks = max(num_h_chunks, 1);
             }
         }
-
-        LaunchParams launch;
-        launch.grid       = dim3(blocks_w_n, blocks_c, blocks_n_fold * num_h_chunks);
-        launch.block_size = dim3(cfg_.block_size(), 1, 1);
-        return launch;
+        return {blocks_w, blocks_c, n_groups, eff_n_fold, blocks_n_fold, num_h_chunks};
     }
 
-private:
     const Config& cfg_;
 };
 

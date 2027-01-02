@@ -9,9 +9,14 @@
 #include "config_desc.h"
 #include "config_table.h"
 #include "direct_conv_kernel.h"
+#include "direction_field.h"
 #include "grouped/mfma_dispatch.h"
+#include "mfma_flops.h"
+#include "input_type_dispatch.h"
+#include "resident_waves.h"
 #include "detail.h"
 #include "lds_layout.h"
+#include "narrow_dw.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,6 +33,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
+#include <optional>
 #include <type_traits>
 
 namespace hipconv::cdna4::patch_embed
@@ -58,6 +64,7 @@ struct LayerPars
     MagicDiv q_div;      // wgrad decodes a row per staged piece, so its divides go magic
     MagicDiv p_div;
     int tiles_n; // fprop/dgrad: N tiles per M tile in the flattened grid
+    int pad_h, pad_w;
 };
 
 // Whether a staged granule of the A matrix stays inside one filter row.
@@ -85,7 +92,7 @@ inline int wgrad_filter_axis(const Config& cfg, const ConvParams& par)
 // the extra splits' atomics cost more than the occupancy returns.
 inline int wgrad_slots(const Config& cfg)
 {
-    const int lds  = 160 * 1024 / cfg.lds_bytes();
+    const int lds  = static_cast<int>(bunnies::arch_cdna4::lds_bytes) / cfg.lds_bytes();
     const int regs = 512 / (cfg.acc_vgprs() + 96) / std::max(1, cfg.waves() / 4);
     return std::clamp(std::min(lds, regs), 1, 3);
 }
@@ -96,9 +103,16 @@ inline int wgrad_slots(const Config& cfg)
 inline int64_t span_rows(const ConvParams& par)
 {
     const int64_t limit = INT32_MAX / static_cast<int64_t>(sizeof_data_type(par.input_type));
-    const int64_t image = static_cast<int64_t>(par.h) * par.w * par.c;
-    const int64_t by_x  = (limit / image - 2) * par.p * par.q;
-    const int64_t by_r  = limit / std::max(par.k, par.kh * par.kw * par.c);
+    // The padded image, so a patch corner in the padding still fits the offsets. Padding near the
+    // int range overflows the product, which would otherwise wrap to a small image.
+    int64_t image = 0;
+    if(__builtin_mul_overflow(int64_t{par.h} + 2 * int64_t{par.pad_h},
+                              int64_t{par.w} + 2 * int64_t{par.pad_w},
+                              &image) ||
+       __builtin_mul_overflow(image, int64_t{par.c}, &image) || image > limit)
+        return 0;
+    const int64_t by_x = (limit / image - 2) * par.p * par.q;
+    const int64_t by_r = limit / std::max(par.k, par.kh * par.kw * par.c);
     return std::min(by_x, by_r);
 }
 
@@ -147,8 +161,20 @@ inline LayerPars layer_pars(const Config& cfg, const ConvParams& par, int cu_cou
         MagicDiv(static_cast<uint32_t>(par.q)),
         MagicDiv(static_cast<uint32_t>(par.p)),
         ((par.direction == Direction::Dgrad ? par.kh * par.kw * par.c : par.k) + cfg.n_tile() - 1) /
-            cfg.n_tile()};
+            cfg.n_tile(),
+        par.pad_h,
+        par.pad_w};
 }
+
+// How a kernel treats padding: none; padding whose image edges fall on granule boundaries, so a
+// granule lies wholly inside or outside X; or edges that cut granules, whose elements each test.
+// See docs/algorithms/details/direct/patch-embed-padding.md.
+enum PadMode : int
+{
+    NO_PAD,
+    PAD_WHOLE,
+    PAD_EDGE,
+};
 
 namespace detail
 {
@@ -168,11 +194,49 @@ __device__ inline int lds_offset(int row, int g)
     return row * cfg.k_chunk + swizzled<cfg>(row, g) * GRANULE;
 }
 
-// The input element offset an A row reads from: the (n_i, p_i, q_i) it decodes to.
+// Where a patch starts in X: its row, and its element of that row. Padding puts either before
+// the image.
+struct Corner
+{
+    int y, xc;
+};
+
+__device__ inline Corner patch_corner(const LayerPars& pars, int p_i, int q_i)
+{
+    return {p_i * pars.sh - pars.pad_h, (q_i * pars.sw - pars.pad_w) * pars.c};
+}
+
+// Whether element s of filter row r, in the patch starting at `at`, lies inside X.
+__device__ inline bool in_image(const LayerPars& pars, Corner at, int r, int s)
+{
+    return static_cast<uint32_t>(at.y + r) < static_cast<uint32_t>(pars.h) &&
+           static_cast<uint32_t>(at.xc + s) < static_cast<uint32_t>(pars.w * pars.c);
+}
+
+// The elements [lo, hi) of the granule at element s of filter row r that lie inside X; empty
+// when lo == hi. Padding that is no whole number of granules puts an image edge inside one.
+struct Span
+{
+    int lo, hi;
+};
+
+__device__ inline Span in_image_span(const LayerPars& pars, Corner at, int r, int s)
+{
+    if(static_cast<uint32_t>(at.y + r) >= static_cast<uint32_t>(pars.h))
+        return {0, 0};
+    const int x  = at.xc + s;
+    const int lo = std::max(0, -x);
+    return {lo, std::max(lo, std::min(GRANULE, pars.w * pars.c - x))};
+}
+
+// The input element offset an A row reads from: the (n_i, p_i, q_i) it decodes to. With PAD the
+// offset can fall before the row's image, and `at` takes the patch's corner.
 //
 // A row past the problem gets an offset past the buffer, which the descriptor zero-fills.
 // img0 is the image the caller's descriptor starts on.
-__device__ inline int row_origin(const LayerPars& pars, int m, int oob, int img0)
+template <bool PAD = false>
+__device__ inline int
+row_origin(const LayerPars& pars, int m, int oob, int img0, Corner* at = nullptr)
 {
     if(m >= pars.rows)
         return oob;
@@ -180,16 +244,27 @@ __device__ inline int row_origin(const LayerPars& pars, int m, int oob, int img0
     const int rest = m / pars.q;
     const int p_i  = rest % pars.p;
     const int n_i  = rest / pars.p - img0;
+    if constexpr(PAD)
+    {
+        *at = patch_corner(pars, p_i, q_i);
+        return (n_i * pars.h + at->y) * pars.w * pars.c + at->xc;
+    }
     return ((n_i * pars.h + p_i * pars.sh) * pars.w + q_i * pars.sw) * pars.c;
 }
 
 // row_origin for a row known to be in range, with the two divides magic.
-__device__ inline int row_origin_magic(const LayerPars& pars, int m, int img0)
+template <bool PAD = false>
+__device__ inline int row_origin_magic(const LayerPars& pars, int m, int img0, Corner* at = nullptr)
 {
     const int mq  = static_cast<int>(pars.q_div.div(static_cast<uint32_t>(m)));
     const int q_i = m - mq * pars.q;
     const int n_i = static_cast<int>(pars.p_div.div(static_cast<uint32_t>(mq)));
     const int p_i = mq - n_i * pars.p;
+    if constexpr(PAD)
+    {
+        *at = patch_corner(pars, p_i, q_i);
+        return ((n_i - img0) * pars.h + at->y) * pars.w * pars.c + at->xc;
+    }
     return (((n_i - img0) * pars.h + p_i * pars.sh) * pars.w + q_i * pars.sw) * pars.c;
 }
 
@@ -234,8 +309,9 @@ __device__ inline int patch_offset(const LayerPars& pars, int m, int j)
 // test it cost the 16x16 stem's dgrad 13%.
 //
 // SHORT names a filter row shorter than a granule, on the same terms: compiled into every padded
-// kernel, its walk cost the 8x8 and 14x14 stems 2-5%.
-template <Config cfg, DataType DT, Direction DIR, bool NARROW_K, bool SHORT>
+// kernel, its walk cost the 8x8 and 14x14 stems 2-5%. PAD names a padded layer, whose gather
+// zero-fills the elements outside X and whose scatter drops them.
+template <Config cfg, DataType DT, Direction DIR, bool NARROW_K, bool SHORT, int PAD>
 __device__ void patch_embed_impl(LayerPars pars,
                                  const ToType<DT>* __restrict__ in_all,
                                  const ToType<DT>* __restrict__ wei_all,
@@ -263,16 +339,18 @@ __device__ void patch_embed_impl(LayerPars pars,
     using mat_out  = arch::matrix<operand_fmt<DT>, MFMA_N, MFMA_M, bunnies::use::Acc>;
     using rt_out   = bunnies::reg_tile<mat_out, cfg.wave_n16(), cfg.wave_m16()>;
 
-    // A tf32 plane is read as the bf16 matrix it is, into one half of the split.
-    using plane_filt = arch::matrix<bunnies::fpfmt::e8m7, MFMA_N, MFMA_K, bunnies::use::A>;
-    using plane_spat = arch::matrix<bunnies::fpfmt::e8m7, MFMA_K, MFMA_M, bunnies::use::B>;
-
     constexpr int granules   = cfg.granules();
     constexpr int elem_bytes = sizeof(dtype);
 
-    // What a tile holds: the operand as staged, or tf32's two bf16 planes back to back.
-    using lds_t          = std::conditional_t<is_tf32, bf16_t, dtype>;
-    constexpr int PLANES = is_tf32 ? 2 : 1;
+    // What a tile holds: one plane's element, the planes back to back.
+    using lds_t          = typename bunnies::plane_t<0, mat_filt>::base_storage_t;
+    constexpr int PLANES = bunnies::num_planes<mat_filt>;
+    static_assert(std::is_same_v<lds_t, typename bunnies::plane_t<0, mat_spat>::base_storage_t> &&
+                      PLANES == bunnies::num_planes<mat_spat>,
+                  "A and B stage the same planes");
+    // The staging writes what the reads take: split_one tf32's bf16 pair, 16-bit the operand.
+    static_assert(PLANES == (is_tf32 ? 2 : 1), "tf32 stages two planes, 16-bit one");
+    // One LDS tile's elements, and so the distance between its planes.
     constexpr int A_TILE = cfg.m_tile() * cfg.k_chunk;
     constexpr int B_TILE = cfg.n_tile() * cfg.k_chunk;
 
@@ -359,6 +437,8 @@ __device__ void patch_embed_impl(LayerPars pars,
     // A short row's pulled-back origin is negative, so the past-the-filter mark cannot be -1.
     constexpr int NO_COL = INT32_MIN;
     int a_origin[cfg.a_rounds()];
+    // PAD: fprop's patch corner per row; wgrad's filter row and row element per slot.
+    detail::Corner a_at[cfg.a_rounds()]{};
     if constexpr(is_wgrad)
     {
         using TT              = detail::TransposeTile<cfg.m_tile()>;
@@ -373,6 +453,7 @@ __device__ void patch_embed_impl(LayerPars pars,
             if constexpr(cfg.row_pad)
                 s = std::min(s, pars.patch_row - GRANULE);
             a_origin[i] = r < pars.kh ? r * pars.w * pars.c + s : NO_COL;
+            a_at[i]     = {r, s};
         }
     }
     else
@@ -384,7 +465,7 @@ __device__ void patch_embed_impl(LayerPars pars,
             if constexpr(is_dgrad)
                 a_origin[i] = m < pars.rows ? (m - m0) * pars.k : a_oob;
             else
-                a_origin[i] = detail::row_origin(pars, m, a_oob, img0);
+                a_origin[i] = detail::row_origin<PAD != NO_PAD>(pars, m, a_oob, img0, &a_at[i]);
         }
     }
 
@@ -417,18 +498,46 @@ __device__ void patch_embed_impl(LayerPars pars,
     constexpr int SHORT_ROW = 4;
 
     // tf32's granules in flight: eight fp32 each, from the load that issues with the refill to the
-    // split that follows the compute. A dead slot for 16-bit, which compiles away.
-    constexpr int STAGED = is_tf32 ? cfg.a_rounds() + cfg.b_rounds() : 1;
+    // split into its planes that follows the compute. A dead slot for a single plane, which
+    // compiles away.
+    constexpr int STAGED = PLANES > 1 ? cfg.a_rounds() + cfg.b_rounds() : 1;
     bunnies::uint32x4 staged[STAGED][2];
+
+    // Convert an element offset to the byte offset of a buffer load.
+    //
+    // Unsigned, since the hardware treats buffer offsets as unsigned and a tensor of up to 2^32
+    // elements reaches past 2^31 bytes. A negative `elems`, or one past the buffer's end, becomes a
+    // large offset past the buffer, for which the load returns zero.
+    auto byte_off = [](int elems) { return static_cast<uint32_t>(elems) * elem_bytes; };
 
     // A granule from global element `off`: a DTL copy to the wave's slots, or tf32's two loads
     // into registers, which the buffer range check nulls per element past its end.
     //
+    // With PAD only the elements [lo, hi) lie in X. tf32 loads a granule cut by an image edge
+    // element by element; 16-bit loads it as zeros, and fix_edges refills it.
+    //
     // __device__ keeps the host compile from mangling copy_in: the Microsoft C++ ABI has no
     // encoding for buffer_t.
-    auto copy_in = [&] __device__<int I>(const arch::buffer_t& rsrc, void* wave_slots, int off) {
+    auto copy_in =
+        [&] __device__<int I>(
+            const arch::buffer_t& rsrc, void* wave_slots, int off, int lo = 0, int hi = GRANULE) {
+        const bool cut = PAD == PAD_EDGE && (lo != 0 || hi != GRANULE);
         if constexpr(is_tf32)
         {
+            if constexpr(PAD == PAD_EDGE)
+                if(cut)
+                {
+                    const int oob = I < cfg.a_rounds() ? a_oob : b_oob;
+#pragma unroll
+                    for(int e = 0; e < GRANULE; ++e)
+                    {
+                        uint32_t v;
+                        const int at = e >= lo && e < hi ? off + e : oob;
+                        arch::buffer_load<4>::load(rsrc, &v, byte_off(at), 0);
+                        staged[I][e / 4][e % 4] = v;
+                    }
+                    return;
+                }
             // The range check nulls a load that starts before the tensor whole, so a short row's
             // granule there loads element by element; the elements before the start meet a zeroed
             // B element or a dropped wgrad column. Those take the out-of-range offset rather than
@@ -442,16 +551,17 @@ __device__ void patch_embed_impl(LayerPars pars,
                     {
                         uint32_t v;
                         const int at = off + e >= 0 ? off + e : oob;
-                        arch::buffer_load<4>::load(rsrc, &v, at * elem_bytes, 0);
+                        arch::buffer_load<4>::load(rsrc, &v, byte_off(at), 0);
                         staged[I][e / 4][e % 4] = v;
                     }
                     return;
                 }
-            arch::buffer_load<16>::load(rsrc, &staged[I][0], off * elem_bytes, 0);
-            arch::buffer_load<16>::load(rsrc, &staged[I][1], (off + 4) * elem_bytes, 0);
+            arch::buffer_load<16>::load(rsrc, &staged[I][0], byte_off(off), 0);
+            arch::buffer_load<16>::load(rsrc, &staged[I][1], byte_off(off) + 4 * elem_bytes, 0);
         }
         else
-            dtl::load(rsrc, wave_slots, off * elem_bytes, 0);
+            dtl::load(
+                rsrc, wave_slots, byte_off(cut ? (I < cfg.a_rounds() ? a_oob : b_oob) : off), 0);
     };
 
     // Whether a dY granule starting at channel c can go straight to LDS: it has to end inside
@@ -494,11 +604,42 @@ __device__ void patch_embed_impl(LayerPars pars,
 
             if constexpr(is_a)
             {
-                const int a_off = m < pars.rows && a_origin[i] != NO_COL
-                                      ? detail::row_origin_magic(pars, m, img0) + a_origin[i]
-                                      : a_oob;
-                copy_in.template operator()<I>(
-                    a_rsrc, &a_buf.template operator()<BUF>()[slot0 * GRANULE], a_off);
+                int a_off = a_oob;
+                detail::Span in{0, GRANULE};
+                if constexpr(PAD == PAD_WHOLE)
+                {
+                    if(m < pars.rows && a_origin[i] != NO_COL)
+                    {
+                        detail::Corner at;
+                        const int origin = detail::row_origin_magic<true>(pars, m, img0, &at);
+                        if(detail::in_image(pars, at, a_at[i].y, a_at[i].xc))
+                            a_off = origin + a_origin[i];
+                    }
+                }
+                else if constexpr(PAD == PAD_EDGE)
+                {
+                    if(m < pars.rows && a_origin[i] != NO_COL)
+                    {
+                        detail::Corner at;
+                        const int origin = detail::row_origin_magic<true>(pars, m, img0, &at);
+                        in               = detail::in_image_span(pars, at, a_at[i].y, a_at[i].xc);
+                        if(in.lo < in.hi)
+                            a_off = origin + a_origin[i];
+                        else
+                            in = {0, GRANULE};
+                    }
+                }
+                else
+                {
+                    a_off = m < pars.rows && a_origin[i] != NO_COL
+                                ? detail::row_origin_magic(pars, m, img0) + a_origin[i]
+                                : a_oob;
+                }
+                copy_in.template operator()<I>(a_rsrc,
+                                               &a_buf.template operator()<BUF>()[slot0 * GRANULE],
+                                               a_off,
+                                               in.lo,
+                                               in.hi);
             }
             else
             {
@@ -611,11 +752,31 @@ __device__ void patch_embed_impl(LayerPars pars,
                     rest = rest < pars.patch_row - GRANULE ? rest : pars.patch_row - GRANULE;
                 if constexpr(is_a)
                 {
-                    const int a_step = live ? r * pars.w * pars.c + rest : a_oob;
+                    // A padded origin can be negative, so a padding granule takes a_oob whole.
+                    int a_off;
+                    detail::Span in{0, GRANULE};
+                    if constexpr(PAD == PAD_WHOLE)
+                        a_off = live && detail::in_image(pars, a_at[i], r, rest)
+                                    ? a_origin[i] + r * pars.w * pars.c + rest
+                                    : a_oob;
+                    else if constexpr(PAD == PAD_EDGE)
+                    {
+                        if(live && a_origin[i] != a_oob)
+                            in = detail::in_image_span(pars, a_at[i], r, rest);
+                        a_off = in.lo < in.hi && a_origin[i] != a_oob && live
+                                    ? a_origin[i] + r * pars.w * pars.c + rest
+                                    : a_oob;
+                        if(a_off == a_oob)
+                            in = {0, GRANULE};
+                    }
+                    else
+                        a_off = a_origin[i] + (live ? r * pars.w * pars.c + rest : a_oob);
                     copy_in.template operator()<I>(
                         a_rsrc,
                         &a_buf.template operator()<BUF>()[slot0 * GRANULE],
-                        a_origin[i] + a_step);
+                        a_off,
+                        in.lo,
+                        in.hi);
                 }
                 else
                 {
@@ -674,18 +835,6 @@ __device__ void patch_embed_impl(LayerPars pars,
         *reinterpret_cast<bf16x8_t*>(&tile[PLANE + at]) = pair.small;
     };
 
-    // A fragment tile out of LDS: as staged, or tf32's big plane and then its small one through
-    // the same map, each into its half of the split.
-    auto read = [&]<typename Inst, typename Plane, int PLANE>(auto& rt, lds_t* src, auto&& at) {
-        if constexpr(is_tf32)
-        {
-            bunnies::load_tile<Inst, Plane, false>(rt, src, at);
-            bunnies::load_tile<Inst, Plane, true>(rt, src + PLANE, at);
-        }
-        else
-            bunnies::load_tile<Inst>(rt, src, at);
-    };
-
     // One MFMA K step over a named buffer. Templated on the parity so the LDS objects it
     // reads are the ones the waitcnt pass can tell apart from the fetch in flight.
     auto compute_step = [&]<int BUF, int STEP, bool ZeroAcc>() {
@@ -694,25 +843,25 @@ __device__ void patch_embed_impl(LayerPars pars,
         lds_t* b_src = b_buf.template operator()<BUF>();
 
         // These functors only say where a (row, col) of the tile lives in LDS; load_tile
-        // drives the lane and round mapping off each operand's own layout.
+        // drives the lane and round mapping off each operand's own layout, and reads tf32's
+        // planes, a tile apart, through the same map, each as the bf16 matrix it is.
         rt_filt filt;
         if constexpr(is_dgrad || is_wgrad)
         {
             // row is the lane's filter element, 4-aligned so the group divide is exact; col is
             // the reduction index, which the transposed tile carries as its LDS row.
             using TB = detail::TransposeB<cfg>;
-            read.template operator()<arch::ds_read_b64_tr_b16, plane_filt, B_TILE>(
+            bunnies::load_tile<arch::ds_read_b64_tr_b16>(
                 filt, b_src, [&](int nb, int, int row, int col) {
                 return TB::elem(STEP * MFMA_K + col, (wave_n + nb * MFMA_N + row) / 4);
-            });
+            }, B_TILE);
         }
         else
         {
-            read.template operator()<arch::ds_load_b128, plane_filt, B_TILE>(
-                filt, b_src, [&](int nb, int, int row, int col) {
+            bunnies::load_tile<arch::ds_load_b128>(filt, b_src, [&](int nb, int, int row, int col) {
                 return detail::lds_offset<cfg>(wave_n + nb * MFMA_N + row,
                                                (STEP * MFMA_K + col) / GRANULE);
-            });
+            }, B_TILE);
         }
 
         rt_spat spat;
@@ -720,18 +869,17 @@ __device__ void patch_embed_impl(LayerPars pars,
         {
             // row is the reduction index; col is the lane's filter element, 4-aligned.
             using TA = detail::TransposeTile<cfg.m_tile()>;
-            read.template operator()<arch::ds_read_b64_tr_b16, plane_spat, A_TILE>(
+            bunnies::load_tile<arch::ds_read_b64_tr_b16>(
                 spat, a_src, [&](int, int mb, int row, int col) {
                 return TA::elem(STEP * MFMA_K + row, (wave_m + mb * MFMA_M + col) / 4);
-            });
+            }, A_TILE);
         }
         else
         {
-            read.template operator()<arch::ds_load_b128, plane_spat, A_TILE>(
-                spat, a_src, [&](int, int mb, int row, int col) {
+            bunnies::load_tile<arch::ds_load_b128>(spat, a_src, [&](int, int mb, int row, int col) {
                 return detail::lds_offset<cfg>(wave_m + mb * MFMA_M + col,
                                                (STEP * MFMA_K + row) / GRANULE);
-            });
+            }, A_TILE);
         }
 
         // The three-argument form feeds srcC an inline zero, so the opening step never
@@ -797,8 +945,11 @@ __device__ void patch_embed_impl(LayerPars pars,
             *reinterpret_cast<vec_t*>(dst) = value;
         };
         dtype* a = a_buf.template operator()<BUF>();
+        // With PAD, fix_edges refills A: an element before X is padding there, not a neighbour.
         if constexpr(is_wgrad)
         {
+            if constexpr(PAD)
+                return;
             constexpr int per_row = cfg.m_tile() / GRANULE;
 #pragma unroll
             for(int i = 0; i < cfg.a_rounds(); ++i)
@@ -822,7 +973,7 @@ __device__ void patch_embed_impl(LayerPars pars,
                 const int rest = pars.patch_row - GRANULE;
                 dtype* b       = b_buf.template operator()<BUF>();
 #pragma unroll
-                for(int i = 0; i < cfg.a_rounds(); ++i)
+                for(int i = 0; i < cfg.a_rounds() && !PAD; ++i)
                 {
                     // A row past the problem never reaches Y, and its sentinel is no address.
                     const int off = a_origin[i] + r * pars.w * pars.c + rest;
@@ -840,6 +991,56 @@ __device__ void patch_embed_impl(LayerPars pars,
         }
     };
 
+    // Refill from registers each 16-bit A granule an image edge cuts, which copy_in loaded as
+    // zeros. Like fix_short_rows, a thread touches only slots it filled.
+    auto fix_edges = [&]<int BUF>(int k0) {
+        auto refill = [&](dtype* dst, int off, detail::Span sp) {
+            if(sp.lo < sp.hi && (sp.lo != 0 || sp.hi != GRANULE))
+            {
+                vec_t value{};
+                for(int e = sp.lo; e < sp.hi; ++e)
+                    value[e] = in[off + e];
+                *reinterpret_cast<vec_t*>(dst) = value;
+            }
+        };
+        dtype* a = a_buf.template operator()<BUF>();
+        if constexpr(is_wgrad)
+        {
+            constexpr int per_row = cfg.m_tile() / GRANULE;
+#pragma unroll
+            for(int i = 0; i < cfg.a_rounds(); ++i)
+            {
+                const int slot = tid + i * cfg.threads();
+                const int m    = kbase + k0 + slot / per_row;
+                if(m < pars.rows && a_origin[i] != NO_COL)
+                {
+                    detail::Corner at;
+                    const int origin = detail::row_origin_magic<true>(pars, m, img0, &at);
+                    refill(&a[slot * GRANULE],
+                           origin + a_origin[i],
+                           detail::in_image_span(pars, at, a_at[i].y, a_at[i].xc));
+                }
+            }
+        }
+        else if constexpr(!is_dgrad)
+        {
+            const int k = k0 + stage_g * GRANULE;
+            const int r = k / pars.kpad_row;
+            if(r < pars.kh)
+            {
+                int rest = k - r * pars.kpad_row;
+                if constexpr(cfg.row_pad)
+                    rest = std::min(rest, pars.patch_row - GRANULE);
+#pragma unroll
+                for(int i = 0; i < cfg.a_rounds(); ++i)
+                    if(a_origin[i] != a_oob)
+                        refill(&a[(tid + i * cfg.threads()) * GRANULE],
+                               a_origin[i] + r * pars.w * pars.c + rest,
+                               detail::in_image_span(pars, a_at[i], r, rest));
+            }
+        }
+    };
+
     // One phase: retire this stage's chunk, refill the stage its predecessor freed, compute.
     // The barrier is what makes the last wave's read of that stage happen-before the refill.
     //
@@ -851,6 +1052,8 @@ __device__ void patch_embed_impl(LayerPars pars,
             wait_vmcnt_all();
         if constexpr(!is_tf32 && (TAIL & SHORT_ROW))
             fix_short_rows.template operator()<J>((base + J) * cfg.k_chunk);
+        if constexpr(!is_tf32 && PAD == PAD_EDGE)
+            fix_edges.template operator()<J>((base + J) * cfg.k_chunk);
         zero_b_pad.template operator()<J>((base + J) * cfg.k_chunk);
         __syncthreads();
 
@@ -867,7 +1070,7 @@ __device__ void patch_embed_impl(LayerPars pars,
         __builtin_amdgcn_sched_barrier(0);
         static_for<STEPS>(
             [&]<int S>() { compute_step.template operator()<J, S, ZeroAcc && S == 0>(); });
-        if constexpr(is_tf32 && Refill)
+        if constexpr(PLANES > 1 && Refill)
         {
             __builtin_amdgcn_sched_barrier(0);
             static_for<LOADS>([&]<int I>() {
@@ -887,7 +1090,7 @@ __device__ void patch_embed_impl(LayerPars pars,
         static_for<BUFS - 1>([&]<int J>() {
             static_for<cfg.a_rounds() + cfg.b_rounds()>(
                 [&]<int I>() { fetch_one.template operator()<J, I, TAIL>(J * cfg.k_chunk); });
-            if constexpr(is_tf32)
+            if constexpr(PLANES > 1)
                 static_for<cfg.a_rounds() + cfg.b_rounds()>(
                     [&]<int I>() { split_one.template operator()<J, I, TAIL>(J * cfg.k_chunk); });
         });
@@ -997,10 +1200,37 @@ __device__ void patch_embed_impl(LayerPars pars,
     // the tile column, and each costs a divide by a runtime extent. The store walks both per
     // element, so they are tabulated once here -- m_tile + n_tile entries against the
     // m_tile * n_tile the drains would otherwise divide for.
-    constexpr int TABLE = is_dgrad ? cfg.m_tile() + cfg.n_tile() : 1;
+    //
+    // PAD adds each row's patch corner and each column's filter row and row element, which the
+    // store tests against X.
+    //
+    // Column entry ci sits at ci + ci / 32: the whole-run store reads entries 32 apart in one
+    // cycle, which would put all of them on one bank.
+    constexpr int COLS  = cfg.n_tile() + cfg.n_tile() / 32;
+    auto col_at         = [](int ci) { return ci + ci / 32; };
+    constexpr int TABLE = is_dgrad ? (PAD ? 3 : 1) * (cfg.m_tile() + COLS) : 1;
     __shared__ int scatter_base[TABLE];
     int* const row_base = scatter_base;
     int* const col_base = scatter_base + (is_dgrad ? cfg.m_tile() : 0);
+    int* const row_y    = scatter_base + (PAD ? cfg.m_tile() + COLS : 0);
+    int* const row_xc   = row_y + (PAD ? cfg.m_tile() : 0);
+    int* const col_r    = row_xc + (PAD ? cfg.m_tile() : 0);
+    int* const col_s    = col_r + (PAD ? COLS : 0);
+    // Whether dX element (tile row mi, column entry ci) lies inside X.
+    auto scatter_in_image = [&](int mi, int ci) {
+        if constexpr(PAD)
+            return detail::in_image(
+                pars, {row_y[mi], row_xc[mi]}, col_r[col_at(ci)], col_s[col_at(ci)]);
+        else
+            return true;
+    };
+
+    // A lane's run stays inside one row of dX, and wholly inside or outside X, only when the
+    // filter row, the stride, the padding and the image row are whole runs.
+    const bool runs_whole =
+        pars.patch_row % RUN == 0 &&
+        (!PAD || ((pars.sw * pars.c) % RUN == 0 && (pars.pad_w * pars.c) % RUN == 0 &&
+                  (pars.w * pars.c) % RUN == 0));
 
     if constexpr(is_dgrad)
     {
@@ -1008,17 +1238,33 @@ __device__ void patch_embed_impl(LayerPars pars,
         __syncthreads();
         const int gap = (pars.w - pars.kw) * pars.c;
         for(int i = tid; i < cfg.m_tile(); i += cfg.threads())
-            row_base[i] = detail::row_origin(pars, m0 + i, 0, img0);
+        {
+            if constexpr(PAD)
+            {
+                detail::Corner at{};
+                row_base[i] = detail::row_origin<true>(pars, m0 + i, 0, img0, &at);
+                row_y[i]    = at.y;
+                row_xc[i]   = at.xc;
+            }
+            else
+                row_base[i] = detail::row_origin(pars, m0 + i, 0, img0);
+        }
         // tf32's whole runs read one column entry a lane run, so only runs are tabulated and they
         // are read densely: an entry a run apart would put a phase's 32 lanes on 32 / RUN banks.
         // 16-bit keeps an entry a column: its dense read would add scratch to M256xN256, already
         // at 256 VGPRs, and run slower.
-        const bool dense  = is_tf32 && pars.patch_row % RUN == 0;
+        const bool dense  = is_tf32 && runs_whole;
         const int entries = dense ? cfg.n_tile() / RUN : cfg.n_tile();
         for(int i = tid; i < entries; i += cfg.threads())
         {
-            const int j = n0 + (dense ? i * RUN : i);
-            col_base[i] = j / pars.patch_row * gap + j;
+            const int j         = n0 + (dense ? i * RUN : i);
+            const int r         = j / pars.patch_row;
+            col_base[col_at(i)] = r * gap + j;
+            if constexpr(PAD)
+            {
+                col_r[col_at(i)] = r;
+                col_s[col_at(i)] = j - r * pars.patch_row;
+            }
         }
         // The drain loop opens on a barrier, which is what publishes these.
     }
@@ -1039,9 +1285,7 @@ __device__ void patch_embed_impl(LayerPars pars,
 
         if constexpr(is_dgrad)
         {
-            // A lane's run is only whole when a filter row is a multiple of it, since that is
-            // what keeps the run inside one row of dX.
-            if(pars.patch_row % RUN == 0)
+            if(runs_whole)
             {
                 bunnies::buffer_store_from_lds<arch,
                                                {.rows           = ROWS,
@@ -1052,9 +1296,11 @@ __device__ void patch_embed_impl(LayerPars pars,
                     const int wv  = r / (MB_PER * MFMA_M);
                     const int rem = r % (MB_PER * MFMA_M);
                     const int mi  = wv * cfg.wave_m16() * MFMA_M + D * MB_PER * MFMA_M + rem;
+                    const int ci  = is_tf32 ? c / RUN : c;
                     const int voffset =
-                        (m0 + mi < pars.rows && n0 + c + RUN <= pars.kgemm)
-                            ? static_cast<int>((row_base[mi] + col_base[is_tf32 ? c / RUN : c]) *
+                        (m0 + mi < pars.rows && n0 + c + RUN <= pars.kgemm &&
+                         scatter_in_image(mi, ci))
+                            ? static_cast<int>((row_base[mi] + col_base[col_at(ci)]) *
                                                sizeof(dtype))
                             : -1;
                     return {voffset, 0};
@@ -1069,8 +1315,8 @@ __device__ void patch_embed_impl(LayerPars pars,
                     const int wv  = r / (MB_PER * MFMA_M);
                     const int rem = r % (MB_PER * MFMA_M);
                     const int mi  = wv * cfg.wave_m16() * MFMA_M + D * MB_PER * MFMA_M + rem;
-                    if(m0 + mi < pars.rows && n0 + c < pars.kgemm)
-                        out[row_base[mi] + col_base[c]] = out_lds[out_at(r, c)];
+                    if(m0 + mi < pars.rows && n0 + c < pars.kgemm && scatter_in_image(mi, c))
+                        out[row_base[mi] + col_base[col_at(c)]] = out_lds[out_at(r, c)];
                 }
             }
         }
@@ -1116,7 +1362,7 @@ __device__ void patch_embed_impl(LayerPars pars,
 //
 // The registry compiles this header for every target it serves, so gate on the builtins:
 // that leaves a well-formed empty kernel off gfx950 rather than a build error.
-template <Config cfg, DataType DT, Direction DIR, bool NARROW_K, bool SHORT>
+template <Config cfg, DataType DT, Direction DIR, bool NARROW_K, bool SHORT, int PAD>
 __global__
 __launch_bounds__(cfg.threads()) void patch_embed_cdna4(LayerPars pars,
                                                         const ToType<DT>* __restrict__ in,
@@ -1130,11 +1376,7 @@ __launch_bounds__(cfg.threads()) void patch_embed_cdna4(LayerPars pars,
                                                       : cfg.serves_wgrad();
     if constexpr(served)
     {
-        if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-           __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16))
-        {
-            patch_embed_impl<cfg, DT, DIR, NARROW_K, SHORT>(pars, in, w, out);
-        }
+        patch_embed_impl<cfg, DT, DIR, NARROW_K, SHORT, PAD>(pars, in, w, out);
     }
 }
 
@@ -1168,6 +1410,16 @@ inline bool launch_fits(const Config& cfg, const ConvParams& par, int cu_count)
     return walked <= INT32_MAX && blocks_x * cfg.threads() <= UINT32_MAX;
 }
 
+// Whether dgrad's patches leave gaps in dX, which the launch zeroes first.
+inline bool dgrad_zeroes_dx(const ConvParams& par)
+{
+    const bool rows =
+        (par.stride_h == par.kh || par.p == 1) && int64_t{par.p} * par.kh - par.pad_h >= par.h;
+    const bool cols =
+        (par.stride_w == par.kw || par.q == 1) && int64_t{par.q} * par.kw - par.pad_w >= par.w;
+    return !rows || !cols;
+}
+
 inline LaunchParams get_launch_params(const Config& cfg, const ConvParams& par, int cu_count)
 {
     LaunchParams launch;
@@ -1180,20 +1432,7 @@ inline LaunchParams get_launch_params(const Config& cfg, const ConvParams& par, 
     return launch;
 }
 
-// The two ladders tile_cost ranks: aligned filter rows, then padded ones.
-constexpr Config NARROW_TILE = configs[0]; // M32xN128 k128
-constexpr Config MID_TILE    = configs[1]; // M64xN64  k64
-constexpr Config WIDE_TILE   = configs[2]; // M96xN192 k128
-constexpr Config HUGE_TILE   = configs[3]; // M256xN256 k64
-constexpr Config NARROW_ALT  = configs[4]; // M32xN128 k64, for the K depths 128 misses
-
-constexpr Config TALL_TILE = configs[5]; // M128xN256 k64
-constexpr Config SQ_TILE   = configs[6]; // M128xN128 k64
-
-constexpr Config PAD_NARROW = configs[7];  // M32xN128  k128
-constexpr Config PAD_MID    = configs[8];  // M64xN128  k64
-constexpr Config PAD_WIDE   = configs[9];  // M128xN128 k32
-constexpr Config PAD_HUGE   = configs[10]; // M256xN256 k32
+constexpr Config HUGE_TILE = configs[3]; // M(256) × N(256) × K(64)
 
 // The K the loop walks: the real depth, or a padding config's rows rounded to a chunk pair.
 inline int walked_k(const Config& cfg, int kh, int patch_row)
@@ -1210,6 +1449,25 @@ inline int walked_k_dgrad(const Config& cfg, const ConvParams& par)
     return (par.k + pad - 1) / pad * pad;
 }
 
+// The workgroups of a launch and the reduction rows each walks.
+struct GemmWalk
+{
+    int splits;  // wgrad's row splits; 1 otherwise
+    int64_t wgs; // M tiles × N tiles × splits
+    int kwalk;
+};
+
+inline GemmWalk gemm_walk(const Config& cfg, const ConvParams& par, int cu_count)
+{
+    const bool wgrad = par.direction == Direction::Wgrad;
+    const int splits = wgrad ? wgrad_splits(cfg, par, cu_count) : 1;
+    return {splits,
+            static_cast<int64_t>(m_tiles(cfg, par)) * n_tiles(cfg, par) * splits,
+            wgrad                               ? wgrad_split_rows(cfg, par, cu_count)
+            : par.direction == Direction::Dgrad ? walked_k_dgrad(cfg, par)
+                                                : walked_k(cfg, par.kh, par.kw * par.c)};
+}
+
 // Whether an entry can run the problem at all: the K loop deals whole chunks, and a tail
 // would need a masked staging pass the kernel does not have.
 inline bool chunks_evenly(const Config& cfg, const ConvParams& par)
@@ -1224,140 +1482,72 @@ inline bool chunks_evenly(const Config& cfg, const ConvParams& par)
     return (kgemm / cfg.k_chunk) % 2 == 0;
 }
 
-// Wgrad's model: traffic and MFMA over one split's walk, the LDS reads, and the atomics each
-// split lands on dW.
-//
-// The LDS term is what fprop's model lacks. Wgrad reads both operands with ds_read_b64_tr_b16,
-// half the bytes per instruction ds_read_b128 moves, and every wave re-reads the tile along the
-// axis it does not own -- so the read volume, not the global traffic, is what separates the
-// tiles, and M128xN128 wins most shapes by holding it down at two workgroups per CU. Fitted on
-// five stems over n 1..1024 under the occupancy split (min of three runs each): the pick lands
-// 1.03x off the per-shape best on average, 1.25x at worst. Refit rather than reason about the
-// constants.
-//
-// tf32's are its own; see the TF32 section of patch-embed-cdna4.md.
-inline double wgrad_tile_cost(const Config& cfg, const ConvParams& par, int cu_count)
-{
-    const bool tf32              = cfg.is_tf32();
-    const double BYTES_PER_S     = tf32 ? 1e13 : 2e11;
-    const double FLOPS_PER_S     = tf32 ? 1e16 : 8e14;
-    const double LDS_BYTES_PER_S = tf32 ? 2.6e14 : 2e13;
-    const double ATOMICS_PER_S   = tf32 ? 1.3e11 : 2.5e9;
-    const double HIDE_WAVES      = tf32 ? 2.2 : 2.0;
-
-    const int splits  = wgrad_splits(cfg, par, cu_count);
-    const int64_t wgs = static_cast<int64_t>(m_tiles(cfg, par)) * n_tiles(cfg, par) * splits;
-    const int kwalk   = wgrad_split_rows(cfg, par, cu_count);
-    const int cap     = wgrad_slots(cfg);
-
-    // A round is every CU holding its full cap, so a split that fits in one costs no tail.
-    const int64_t slots  = static_cast<int64_t>(cap) * cu_count;
-    const int64_t rounds = (wgs + slots - 1) / slots;
-    const double tail    = rounds > 1 ? static_cast<double>(rounds) * slots / wgs : 1.0;
-    const int64_t per_cu = (wgs + cu_count - 1) / cu_count;
-    const double waves   = std::min<int64_t>(cap, per_cu) * (cfg.threads() / 64.0) / 4.0;
-    const double hide    = std::min(1.0, waves / HIDE_WAVES);
-
-    const double walked = static_cast<double>(wgs) * kwalk;
-    const double bytes  = walked * (cfg.m_tile() + cfg.n_tile()) * cfg.elem_bytes;
-    const double flops  = 2.0 * walked * cfg.m_tile() * cfg.n_tile();
-    const double lds =
-        walked * (cfg.waves_m * cfg.n_tile() + cfg.waves_n * cfg.m_tile()) * cfg.elem_bytes;
-    const double atomics = static_cast<double>(splits) * par.k * par.kh * par.kw * par.c;
-
-    return (bytes / BYTES_PER_S + flops / FLOPS_PER_S + lds / LDS_BYTES_PER_S) * tail / hide +
-           atomics / ATOMICS_PER_S;
-}
-
-// Modelled seconds for one tile on one shape, which is what ranks the ladder.
-//
-// Traffic is what a workgroup reads, not what the shape needs, and occupancy splits into
-// the tail and latency hiding; folding those two together measured worse. See the doc.
-inline double tile_cost(const Config& cfg, const ConvParams& par, int cu_count)
-{
-    if(par.direction == Direction::Wgrad)
-        return wgrad_tile_cost(cfg, par, cu_count);
-    const bool dgrad = par.direction == Direction::Dgrad;
-
-    // Fitted, not the hardware's peaks: they absorb the kernel's own efficiency, which is why
-    // dgrad carries its own three. Its operand read is ds_read_b64_tr_b16, moving half the bytes
-    // an aligned ds_read_b128 does, and it wants a deeper grid before more waves stop paying.
-    // Dgrad's were refit under the N-fastest XCD-grouped grid, over five stems at n 16..1024.
-    // Refit rather than reason about them.
-    //
-    // tf32 has its own (the TF32 section of patch-embed-cdna4.md). Its fprop also pays a fixed
-    // latency per phase a CU walks: below a workgroup per CU the walk is latency-bound, which the
-    // byte and MFMA terms do not see.
-    const bool tf32          = cfg.is_tf32();
-    const double BYTES_PER_S = tf32 ? (dgrad ? 1.2e13 : 1.8e13) : (dgrad ? 6e11 : 6e12);
-    const double FLOPS_PER_S = tf32 ? (dgrad ? 7e14 : 4.5e14) : (dgrad ? 5e13 : 3e14);
-    const double HIDE_WAVES =
-        dgrad && !tf32 ? 3.0 : 1.5; // waves per SIMD past which more stops helping
-    const double PHASE_S = tf32 && !dgrad ? 2.8e-7 : 0.0;
-
-    const int64_t wgs = static_cast<int64_t>(m_tiles(cfg, par)) * n_tiles(cfg, par);
-    const int kwalk   = dgrad ? walked_k_dgrad(cfg, par) : walked_k(cfg, par.kh, par.kw * par.c);
-    const int cap     = std::max(1, 160 * 1024 / cfg.lds_bytes());
-
-    const int64_t per_cu   = (wgs + cu_count - 1) / cu_count;
-    const double tail      = static_cast<double>(per_cu) * cu_count / wgs;
-    const int64_t resident = std::min<int64_t>(cap, per_cu);
-    double waves           = resident * (cfg.threads() / 64.0) / 4.0;
-    // Registers cap the waves a SIMD holds as much as LDS does, and the accumulator is what moves
-    // with the tile: a wave owns wave_m16 * wave_n16 * 4 of them before its operands and addresses,
-    // which the constant stands in for. Fitted on dgrad alone, so fprop keeps the LDS bound it was
-    // fitted under; ATT reports the two bounds separately and dgrad's widest tiles hit this one.
-    if(dgrad)
-        waves = std::min(waves, 512.0 / (cfg.acc_vgprs() + 128.0));
-    const double hide = std::min(1.0, waves / HIDE_WAVES);
-
-    // The axes trade places: dgrad writes the filter axis and reduces over the output channels.
-    const double rows = static_cast<double>(par.n) * par.p * par.q;
-    const double out  = dgrad ? static_cast<double>(par.kh) * par.kw * par.c : par.k;
-    const double bytes =
-        (static_cast<double>(wgs) * (cfg.m_tile() + cfg.n_tile()) * kwalk + rows * out) *
-        cfg.elem_bytes;
-    const double flops = 2.0 * wgs * cfg.m_tile() * cfg.n_tile() * kwalk;
-    // A CU walks its resident workgroups' phases side by side, and its rounds one after another.
-    const double phases =
-        static_cast<double>((per_cu + resident - 1) / resident) * kwalk / cfg.k_chunk;
-
-    return (bytes / BYTES_PER_S + flops / FLOPS_PER_S) * tail / hide + phases * PHASE_S;
-}
-
-// Whether any aligned tile of `like`'s element width can chunk this K.
+// Whether any aligned tile of width `elem_bytes` can chunk this K.
 //
 // The ladders are per width because their chunks are: tf32 halves the 16-bit ones, so a K
 // the 16-bit aligned ladder misses can still pair up on tf32's.
-inline bool aligned_ladder_serves(const Config& like, const ConvParams& par)
+inline bool aligned_ladder_serves(int elem_bytes, const ConvParams& par)
 {
     for(const Config& tile : configs)
-        if(tile.elem_bytes == like.elem_bytes && !tile.row_pad && addressing_fits(tile, par) &&
+        if(tile.elem_bytes == elem_bytes && !tile.row_pad && addressing_fits(tile, par) &&
            chunks_evenly(tile, par))
             return true;
     return false;
 }
 
+// Sweep hatch: HIPCONV_PE_SWEEP=<index> pins the run to configs[index].
+//
+// The variable is read on the first call and cached, so a later setenv has no effect.
+inline std::optional<int> sweep_pin()
+{
+    static const std::optional<int> pin = []() -> std::optional<int> {
+        if(const char* s = getenv("HIPCONV_PE_SWEEP"))
+            return atoi(s);
+        return std::nullopt;
+    }();
+    return pin;
+}
+
+// What is_valid_config derives from the layer alone, shared by the configs of one ranking.
+class Layer
+{
+public:
+    explicit Layer(const ConvParams& p) : par(p) {}
+
+    // Only fprop asks, and only for a config of the layer's element width.
+    bool aligned_ladder_serves()
+    {
+        if(aligned_ < 0)
+            aligned_ = patch_embed::aligned_ladder_serves(
+                static_cast<int>(sizeof_data_type(par.input_type)), par);
+        return aligned_ != 0;
+    }
+
+    const ConvParams& par;
+
+private:
+    int aligned_ = -1;
+};
+
 // Whether cfg is one of the tiles this problem may be served by.
 //
-// A whole ladder, since tile_cost ranks it; the padded one only where the aligned cannot.
-inline bool is_valid_config(const ConvParams& par, const Config& cfg)
+// Admits a whole ladder: the aligned one, or the padded one where no aligned tile can chunk K.
+inline bool is_valid_config(Layer& layer, const Config& cfg)
 {
+    const ConvParams& par = layer.par;
     // A config is compiled for one element width, which alone partitions tf32's from the
     // 16-bit ones.
     if(static_cast<int>(sizeof_data_type(par.input_type)) != cfg.elem_bytes)
         return false;
     const bool dgrad = par.direction == Direction::Dgrad;
     const bool wgrad = par.direction == Direction::Wgrad;
-    // Sweep hatch: HIPCONV_PE_SWEEP=<index> pins the run to configs[index].
-    if(const char* pin = getenv("HIPCONV_PE_SWEEP"))
+    if(const std::optional<int> idx = sweep_pin())
     {
-        const int idx = atoi(pin);
         // A pin still has to be a tile that can run the problem, or it measures garbage.
         const bool runs = dgrad   ? cfg.serves_dgrad()
                           : wgrad ? cfg.serves_wgrad() && addressing_fits(cfg, par)
                                   : chunks_evenly(cfg, par) && addressing_fits(cfg, par);
-        return idx >= 0 && idx < num_configs && cfg == configs[idx] && runs;
+        return *idx >= 0 && *idx < num_configs && cfg == configs[*idx] && runs;
     }
     // Wgrad reduces over the rows, which a split pads to a chunk pair, so only the filter axis
     // constrains it: its granules must stay inside one filter row. The two ladders split on that
@@ -1367,15 +1557,141 @@ inline bool is_valid_config(const ConvParams& par, const Config& cfg)
         return cfg.serves_wgrad() && addressing_fits(cfg, par) && !(cfg == HUGE_TILE) &&
                cfg.row_pad != ((par.kw * par.c) % GRANULE == 0);
     // Dgrad rounds its own reduction up to a chunk pair, so no tile is ruled out by the K axis
-    // and the whole table is a ladder tile_cost ranks. row_pad says nothing here -- it names
-    // fprop's staging alone -- so the two ladders collapse onto the tiles they share.
+    // and the whole table is one ladder. row_pad applies to fprop's staging only,
+    // so the two ladders collapse onto the tiles they share.
     if(dgrad)
         return cfg.serves_dgrad();
     if(!chunks_evenly(cfg, par) || !addressing_fits(cfg, par))
         return false;
     // The padding ladder is the family's floor, not a fallback: explicit-GEMM is off in a
     // default build, so a shape neither ladder takes has no kernel at all.
-    return cfg.row_pad != aligned_ladder_serves(cfg, par);
+    return cfg.row_pad != layer.aligned_ladder_serves();
+}
+
+// The share of the patch matrix inside X; the padding outside is neither read nor written.
+inline double x_share(const ConvParams& par)
+{
+    // Taps of `count` patches `stride` apart, shifted back by `pad`, that land in [0, extent).
+    // The patches do not overlap, so below any point lie whole patches and at most one part.
+    auto inside = [](int extent, int filter, int stride, int pad, int count) {
+        auto below = [&](int64_t x) {
+            const int64_t u = x + pad;
+            const int64_t whole =
+                u < filter ? 0 : std::min<int64_t>((u - filter) / stride + 1, count);
+            const int64_t part =
+                whole < count ? std::clamp<int64_t>(u - whole * stride, 0, filter) : 0;
+            return whole * filter + part;
+        };
+        return static_cast<double>(below(extent) - below(0)) /
+               (static_cast<double>(count) * filter);
+    };
+    if(par.pad_h == 0 && par.pad_w == 0)
+        return 1.0;
+    return inside(par.h, par.kh, par.stride_h, par.pad_h, par.p) *
+           inside(par.w, par.kw, par.stride_w, par.pad_w, par.q);
+}
+
+// The launch cost of launch_impl on `par`: its memsets, its conv kernel and wgrad's rounding.
+//
+// Each workgroup reads an M tile and an N tile per reduction step of its GEMM tile. Rows past M,
+// columns past N and the reduction's padding get an out-of-range buffer offset and read nothing.
+// Each N tile therefore reads the whole unpadded M × K operand, and each M tile the N × K one.
+//
+// `resources` are the conv kernel's compiled registers and LDS.
+inline LaunchCost launch_cost(const Config& cfg,
+                              const ConvParams& par,
+                              int cu_count,
+                              const KernelResources* resources)
+{
+    const bool wgrad                = par.direction == Direction::Wgrad;
+    const bool dgrad                = par.direction == Direction::Dgrad;
+    const auto [splits, wgs, kwalk] = gemm_walk(cfg, par, cu_count);
+    const double walked             = static_cast<double>(wgs) * kwalk;
+    const double flops =
+        mfmas_per_product(cfg.is_tf32()) * 2.0 * walked * cfg.m_tile() * cfg.n_tile();
+
+    // The unpadded GEMM extents.
+    const double pixels = static_cast<double>(par.n) * par.p * par.q;
+    const double patch  = static_cast<double>(par.kh) * par.kw * par.c;
+    const double gemm_m = wgrad ? patch : pixels;
+    const double gemm_n = dgrad ? patch : par.k;
+    const double gemm_k = wgrad ? pixels : dgrad ? par.k : patch;
+    const double in_x   = dgrad ? 1.0 : x_share(par);
+    const double reads  = static_cast<double>(n_tiles(cfg, par)) * gemm_m * gemm_k * in_x +
+                         static_cast<double>(m_tiles(cfg, par)) * gemm_n * gemm_k;
+
+    // The grid has one workgroup per entry of wgs.
+    PassCost conv      = conv_pass(get_launch_params(cfg, par, cu_count), resources, cu_count);
+    conv.matrix_flops  = flops;
+    conv.matrix_cycles = mfma_cycles(flops, MFMA_16X16X32);
+    conv.bytes_read    = reads * cfg.elem_bytes;
+    if(wgrad)
+    {
+        conv.atomic_bytes = static_cast<double>(splits) * dw_elems(par) * sizeof(float);
+        return fp32_sum_wgrad_cost(par, conv);
+    }
+
+    // Dgrad scatters each output pixel's patch.
+    conv.bytes_written = pixels * (dgrad ? patch * x_share(par) : par.k) * cfg.elem_bytes;
+    LaunchCost cost;
+    if(dgrad && dgrad_zeroes_dx(par))
+        cost.add({.kind          = "memset",
+                  .bytes_written = static_cast<double>(ConvSize(par).input_grad_bytes())});
+    cost.add(conv);
+    return cost;
+}
+
+// Call `go.template operator()<NARROW_K, SHORT, PAD>()` for the variant of the `DIR` kernel that
+// `par` needs.
+//
+// launch_impl and kernel_handles both choose through it, so that the handle is of the kernel that
+// launches.
+template <Config cfg, Direction DIR, class F>
+void dispatch_variant(const ConvParams& par, F&& go)
+{
+    // A k the granule does not divide narrows fprop's store and dgrad's dY staging; tf32's
+    // wgrad has no narrow form, so it is not built twice.
+    auto narrow = [&]<bool SHORT, int PAD>() {
+        if constexpr(cfg.is_tf32() && DIR == Direction::Wgrad)
+            go.template operator()<false, SHORT, PAD>();
+        else if(par.k % GRANULE != 0)
+            go.template operator()<true, SHORT, PAD>();
+        else
+            go.template operator()<false, SHORT, PAD>();
+    };
+    // Padding whose image edges fall on granule boundaries keeps the whole-granule test. A patch
+    // corner is at (q_i*stride_w - pad_w)*c, so the stride has to be whole granules as well.
+    auto padded = [&]<bool SHORT>() {
+        const bool whole = (par.kw * par.c) % GRANULE == 0 &&
+                           (par.stride_w * par.c) % GRANULE == 0 &&
+                           (par.pad_w * par.c) % GRANULE == 0 && (par.w * par.c) % GRANULE == 0;
+        if(par.pad_h == 0 && par.pad_w == 0)
+            narrow.template operator()<SHORT, NO_PAD>();
+        else if(whole)
+            narrow.template operator()<SHORT, PAD_WHOLE>();
+        else
+            narrow.template operator()<SHORT, PAD_EDGE>();
+    };
+    // Only a padded fprop or wgrad stages a short row; dgrad's reduction is k.
+    if constexpr(cfg.row_pad && DIR != Direction::Dgrad)
+        if(par.kw * par.c < GRANULE)
+            return padded.template operator()<true>();
+    padded.template operator()<false>();
+}
+
+// Calls `go.template operator()<DIR>()` for the Direction `par` needs.
+//
+// launch_impl and kernel_handles both choose through it, so the handle is of the kernel that
+// launches.
+template <class F>
+void dispatch_direction(const ConvParams& par, F&& go)
+{
+    if(par.direction == Direction::Wgrad)
+        go.template operator()<Direction::Wgrad>();
+    else if(par.direction == Direction::Dgrad)
+        go.template operator()<Direction::Dgrad>();
+    else
+        go.template operator()<Direction::Fprop>();
 }
 
 template <Config cfg>
@@ -1385,59 +1701,67 @@ void launch_impl(const LaunchParams& lp,
                  const void* in,
                  const void* wei,
                  void* out,
-                 void* /*workspace*/,
+                 void* workspace,
                  hipStream_t stream)
 {
     auto typed_launch = [&]<DataType DT>() {
         using dtype   = ToType<DT>;
-        auto dispatch = [&]<Direction DIR>() {
-            auto go = [&]<bool NARROW_K, bool SHORT>() {
-                patch_embed_cdna4<cfg, DT, DIR, NARROW_K, SHORT>
+        auto dispatch = [&]<Direction DIR>(void* dst) {
+            auto go = [&]<bool NARROW_K, bool SHORT, int PAD>() {
+                patch_embed_cdna4<cfg, DT, DIR, NARROW_K, SHORT, PAD>
                     <<<lp.grid, lp.block_size, lp.dynamic_shared_bytes, stream>>>(
                         layer_pars(cfg, par, dev.cu_count),
                         static_cast<const dtype*>(in),
                         static_cast<const dtype*>(wei),
-                        out);
+                        dst);
             };
-            // A k the granule does not divide narrows fprop's store and dgrad's dY staging; tf32's
-            // wgrad has no narrow form, so it is not built twice.
-            auto narrow = [&]<bool SHORT>() {
-                if constexpr(cfg.is_tf32() && DIR == Direction::Wgrad)
-                    go.template operator()<false, SHORT>();
-                else if(par.k % GRANULE != 0)
-                    go.template operator()<true, SHORT>();
-                else
-                    go.template operator()<false, SHORT>();
-            };
-            // Only a padded fprop or wgrad stages a short row; dgrad's reduction is k.
-            if constexpr(cfg.row_pad && DIR != Direction::Dgrad)
-                if(par.kw * par.c < GRANULE)
-                    return narrow.template operator()<true>();
-            narrow.template operator()<false>();
+            dispatch_variant<cfg, DIR>(par, go);
         };
-        if(par.direction == Direction::Wgrad)
-        {
-            // `wei` carries dY and `out` the fp32 dW, which every split adds into.
-            HIP_CHECK(hipMemsetAsync(out, 0, ConvSize(par).weight_grad_bytes(), stream));
-            dispatch.template operator()<Direction::Wgrad>();
-        }
-        else if(par.direction == Direction::Dgrad)
-        {
-            // The scatter writes only pixels a patch covers; the strips and gaps it skips are zero.
-            if(par.p * par.kh != par.h || par.q * par.kw != par.w)
-                HIP_CHECK(hipMemsetAsync(out, 0, ConvSize(par).input_grad_bytes(), stream));
-            dispatch.template operator()<Direction::Dgrad>();
-        }
-        else
-            dispatch.template operator()<Direction::Fprop>();
+        dispatch_direction(par, [&]<Direction DIR>() {
+            if constexpr(DIR == Direction::Wgrad)
+            {
+                // `wei` carries dY. Every split adds into an fp32 dW, the workspace when dW is
+                // 16-bit.
+                run_fp32_sum_wgrad(par, out, workspace, stream, [&](float* sum) {
+                    dispatch.template operator()<Direction::Wgrad>(sum);
+                });
+            }
+            else if constexpr(DIR == Direction::Dgrad)
+            {
+                // The scatter writes only pixels a patch covers; the strips and gaps it skips are
+                // zero.
+                if(dgrad_zeroes_dx(par))
+                    HIP_CHECK(hipMemsetAsync(out, 0, ConvSize(par).input_grad_bytes(), stream));
+                dispatch.template operator()<Direction::Dgrad>(out);
+            }
+            else
+                dispatch.template operator()<Direction::Fprop>(out);
+        });
     };
     // A config is built for one element width; is_valid_config never pairs it with another.
     if constexpr(cfg.is_tf32())
         typed_launch.template operator()<DataType::tf32>();
-    else if(par.input_type == DataType::bf16)
-        typed_launch.template operator()<DataType::bf16>();
     else
-        typed_launch.template operator()<DataType::fp16>();
+        dispatch_half_type(par.input_type, typed_launch);
+}
+
+// The kernel launch_impl<cfg> launches on `par`.
+template <Config cfg>
+KernelHandles kernel_handles(const Device&, const ConvParams& par)
+{
+    KernelHandles handles;
+    auto select = [&]<DataType DT>() {
+        dispatch_direction(par, [&]<Direction DIR>() {
+            dispatch_variant<cfg, DIR>(par, [&]<bool NARROW_K, bool SHORT, int PAD>() {
+                handles.main = kernel_handle(patch_embed_cdna4<cfg, DT, DIR, NARROW_K, SHORT, PAD>);
+            });
+        });
+    };
+    if constexpr(cfg.is_tf32())
+        select.template operator()<DataType::tf32>();
+    else
+        dispatch_half_type(par.input_type, select);
+    return handles;
 }
 
 class PatchEmbed_ConvKernel : public DirectConvKernel
@@ -1449,7 +1773,9 @@ public:
     {
     }
 
-    std::string_view name() const override { return "patch_embed"; }
+    static constexpr std::string_view FAMILY = "patch_embed";
+
+    std::string_view name() const override { return FAMILY; }
 
     KVDescriptor config_descriptor() const override { return ConfigMatcher(cfg_); }
 
@@ -1468,17 +1794,19 @@ public:
             return false;
         if(par.order != TensorOrder::NHWC)
             return false;
-        // Wgrad accumulates across splits, so its dW is fp32 whatever the operands are.
-        if(par.direction == Direction::Wgrad && par.weight_grad_type != DataType::fp32)
+        // Wgrad sums its splits in fp32; a 16-bit dW takes the sum rounded to the operand type.
+        if(par.direction == Direction::Wgrad && par.weight_grad_type != DataType::fp32 &&
+           !(ok_16bit && par.weight_grad_type == par.input_type))
             return false;
         if(par.groups != 1)
             return false;
         if(par.dilation_h != 1 || par.dilation_w != 1)
             return false;
-        // The patch geometry: filters that tile the image without overlap or padding.
+        // The patch geometry: filters that tile the image without overlap.
         if(par.kh > par.stride_h || par.kw > par.stride_w)
             return false;
-        if(par.pad_h != 0 || par.pad_w != 0)
+        // A padded 1x1 is no patch embedding, and is left to the families timed on it.
+        if((par.pad_h != 0 || par.pad_w != 0) && par.kh == 1 && par.kw == 1)
             return false;
         // Offsets are 32-bit, but every descriptor over the batch rebases per workgroup, so what
         // has to fit is one workgroup's range -- the widest M tile, or a wgrad chunk pair -- and W.
@@ -1492,12 +1820,38 @@ public:
 
     bool is_valid_config(const Device& dev, const ConvParams& par) const override
     {
-        return patch_embed::is_valid_config(par, cfg_) && launch_fits(cfg_, par, dev.cu_count);
+        Layer layer(par);
+        return patch_embed::is_valid_config(layer, cfg_) && launch_fits(cfg_, par, dev.cu_count);
+    }
+
+    void append_valid_configs(const Device& dev,
+                              const ConvParams& par,
+                              std::span<ConvKernel* const> candidates,
+                              std::vector<ScoredKernel>& valid) const override
+    {
+        Layer layer(par);
+        for(ConvKernel* kernel : candidates)
+        {
+            const Config& cfg = static_cast<const PatchEmbed_ConvKernel&>(*kernel).cfg_;
+            if(patch_embed::is_valid_config(layer, cfg) && launch_fits(cfg, par, dev.cu_count))
+                valid.push_back({kernel, PREDICTED_TIME_UNAVAILABLE});
+        }
     }
 
     LaunchParams get_launch_params(const Device& dev, const ConvParams& par) const override
     {
         return patch_embed::get_launch_params(cfg_, par, dev.cu_count);
+    }
+
+    size_t get_workspace_size(const Device& /*dev*/, const ConvParams& par) const override
+    {
+        return par.direction == Direction::Wgrad ? narrow_dw_workspace(par) : 0;
+    }
+
+    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
+    {
+        return patch_embed::launch_cost(
+            cfg_, par, dev.cu_count, resources_of(launched_kernels(dev, par).main));
     }
 
     // Wgrad with more than one row split adds into dW atomically.
@@ -1506,63 +1860,23 @@ public:
         return par.direction != Direction::Wgrad || wgrad_splits(cfg_, par, dev.cu_count) == 1;
     }
 
-    // Ranks the ladder in every direction, and places the family against explicit-GEMM: where it
-    // outruns that path the rank folds into (1, 2), and where it yields into (0, 0.5). 16-bit
-    // outruns it in fprop and wgrad and yields in dgrad; tf32 swaps fprop and dgrad (see the TF32
-    // section of patch-embed-cdna4.md).
-    //
-    // An unstrided 1x1 also yields to hipBLASLt's pointwise with its 128 MiB workspace (#289),
-    // except where that loses. Over 824 workload 1x1s: fprop wins c < 256 with n*h*w <= 64K (1.23x
-    // geomean) and loses elsewhere, most on small n*h*w over c >= 1024, which hipBLASLt splits
-    // along K. On ROCm 10.1 wgrad wins c <= 8 past n*h*w = 8M (1.44x over 18 layers) and loses
-    // elsewhere. ROCm 7.x hipBLASLt, which past n*h*w ~3.3M offers only workspace-less
-    // algorithms 3-600x slower, is not what this is fit to.
-    //
-    // tf32 has its own fit, over 749 workload 1x1s on ROCm 10.2. Fprop yields throughout: it wins
-    // only c <= 128 under n*h*w = 2K, by 1.10x. Dgrad wins k <= 128 with n*h*w <= 8K (1.29x over
-    // 126 layers). Wgrad wins c <= 1024 past n*h*w = 2K, and every c past 1M (3.33x over 416
-    // layers): past 8M hipBLASLt's tf32 wgrad runs 4-144x behind.
-    float get_weighted_throughput_index(const Device& dev, const ConvParams& par) const override
+    ReductionShape get_reduction_shape(const Device& dev, const ConvParams& par) const override
     {
-        constexpr double UNIT = 1e-5; // seconds, about where these shapes land
-        const double rank     = 1.0 / (1.0 + tile_cost(cfg_, par, dev.cu_count) / UNIT);
-        const bool yields =
-            cfg_.is_tf32() ? par.direction == Direction::Fprop : par.direction == Direction::Dgrad;
-        if(yields || yields_to_pointwise(par, cfg_.is_tf32()))
-            return static_cast<float>(0.5 * rank);
-        return static_cast<float>(1.0 + rank);
-    }
-
-    void
-    get_tolerance(const Device& dev, const ConvParams& par, float& atol, float& rtol) const override
-    {
+        // Non-overlapping patches give each dX element par.k products; charging one rounding per
+        // product bounds any order.
         if(par.direction == Direction::Dgrad)
-            get_mixed_precision_tolerance(par, static_cast<size_t>(par.k), atol, rtol);
-        else
-            DirectConvKernel::get_tolerance(dev, par, atol, rtol);
+            return {.instruction_k = 1, .chain = static_cast<size_t>(par.k), .partials = 0};
+        // A split's MFMAs chain into one accumulator, which adds into dW beside every other
+        // split's.
+        if(par.direction == Direction::Wgrad)
+            return {.instruction_k = MFMA_K,
+                    .chain =
+                        static_cast<size_t>(wgrad_split_rows(cfg_, par, dev.cu_count)) / MFMA_K,
+                    .partials = static_cast<size_t>(wgrad_splits(cfg_, par, dev.cu_count))};
+        return DirectConvKernel::get_reduction_shape(dev, par);
     }
 
 private:
-    static bool yields_to_pointwise(const ConvParams& par, bool tf32)
-    {
-        const bool unstrided_1x1 =
-            par.kh == 1 && par.kw == 1 && par.stride_h == 1 && par.stride_w == 1;
-        if(!unstrided_1x1)
-            return false;
-        const int64_t rows = static_cast<int64_t>(par.n) * par.p * par.q;
-        if(tf32)
-        {
-            if(par.direction == Direction::Dgrad)
-                return !(par.k <= 128 && rows <= 8192);
-            if(par.direction == Direction::Wgrad)
-                return !((par.c <= 1024 && rows > 2048) || rows > 1048576);
-            return true;
-        }
-        if(par.direction == Direction::Fprop)
-            return !(par.c < 256 && rows <= 65536);
-        return par.direction == Direction::Wgrad && !(par.c <= 8 && rows > 8388608);
-    }
-
     const Config& cfg_;
 };
 

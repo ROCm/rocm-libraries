@@ -16,7 +16,9 @@ class PatchEmbedConvKernel : public ConvKernel
 public:
     using ConvKernel::ConvKernel;
 
-    std::string_view name() const override { return "patch_embed"; }
+    static constexpr std::string_view FAMILY = "patch_embed";
+
+    std::string_view name() const override { return FAMILY; }
 
     hipconv::Algorithm algorithm() const override { return hipconv::Algorithm::ExplicitGemm; }
 
@@ -26,8 +28,9 @@ public:
         const bool ok_fp16bf16 =
             (par.input_type == DataType::fp16 || par.input_type == DataType::bf16) &&
             par.weight_type == par.input_type &&
-            (par.direction == Direction::Wgrad ? par.weight_grad_type == DataType::fp32
-                                               : par.output_type == par.input_type);
+            (par.direction == Direction::Wgrad
+                 ? par.weight_grad_type == DataType::fp32 || par.weight_grad_type == par.input_type
+                 : par.output_type == par.input_type);
         // tf32 takes tf32 operands and an fp32 result, as the pointwise family does.
         const bool ok_tf32 =
             par.input_type == DataType::tf32 && par.weight_type == DataType::tf32 &&
@@ -47,12 +50,10 @@ public:
         return explicit_gemm::patch_embed_workspace_bytes(par);
     }
 
-    // Two launches and a round trip through the permuted A matrix, where a fused
-    // kernel would need one pass; scored below the tuned 1x1 path to say so.
-    float get_weighted_throughput_index(const hipconv::Device& /*dev*/,
-                                        const hipconv::ConvParams& /*par*/) const override
+    LaunchCost get_launch_cost(const hipconv::Device& dev,
+                               const hipconv::ConvParams& par) const override
     {
-        return 0.5f;
+        return explicit_gemm::patch_embed_launch_cost(dev, par);
     }
 };
 

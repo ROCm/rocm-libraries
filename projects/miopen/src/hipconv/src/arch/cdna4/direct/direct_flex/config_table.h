@@ -24,11 +24,9 @@ constexpr Config csplit_tiles[] = {
 };
 constexpr int CSPLIT_SWEEP = 9;
 
-// A tile and the variant a layer fixes, so a layer has one config per tile.
-// launch_impl picks the chunk parity and the split, which depend on the device and workspace.
-struct Variant
+// The Variant fields a layer fixes, and the dispatch key they hash to.
+struct Key
 {
-    Config tile;
     DataType type;
     Direction direction;
     bool narrow_k;      // fprop with K % GRANULE != 0, stored element-wise
@@ -36,6 +34,15 @@ struct Variant
     int sweep;          // positions per filter tile with positions inner, 0 for positions outer
     bool one_ftile;     // positions inner, the whole filter one filter tile
     bool depth = false; // conv3d
+
+    constexpr bool operator==(const Key&) const = default;
+};
+
+// A tile and the Key a layer fixes, so a layer has one config per tile.
+// launch_impl picks the chunk parity and the split, which depend on the device and workspace.
+struct Variant : Key
+{
+    Config tile;
 
     constexpr bool operator==(const Variant&) const = default;
 };
@@ -69,20 +76,20 @@ constexpr void for_each_config(F&& add)
                             const bool dgrad = dir == Direction::Dgrad;
                             if(dgrad && narrow)
                                 continue;
-                            add(Variant{tile, type, dir, narrow, tail, 0, false, depth});
+                            add(Variant{{type, dir, narrow, tail, 0, false, depth}, tile});
                             if(depth)
-                                add(Variant{
-                                    tile, type, dir, narrow, tail, DEPTH_SWEEP, false, true});
+                                add(Variant{{type, dir, narrow, tail, DEPTH_SWEEP, false, true},
+                                            tile});
                             else
                                 for(const int n : SWEEPS)
                                     for(const bool one : {false, true})
                                         if(inner_compiled(dgrad, narrow, tail, n, one))
-                                            add(Variant{tile, type, dir, narrow, tail, n, one});
+                                            add(Variant{{type, dir, narrow, tail, n, one}, tile});
                         }
     for(const Config& tile : csplit_tiles)
         for(const DataType type : {DataType::fp16, DataType::bf16})
             for(const Direction dir : {Direction::Fprop, Direction::Dgrad})
-                add(Variant{tile, type, dir, false, false, CSPLIT_SWEEP, true});
+                add(Variant{{type, dir, false, false, CSPLIT_SWEEP, true}, tile});
 }
 
 constexpr int count_configs()

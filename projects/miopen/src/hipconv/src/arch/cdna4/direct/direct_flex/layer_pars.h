@@ -139,6 +139,16 @@ inline int filter_taps(const ConvParams& par)
     return (par.dims == 3 ? par.kd : 1) * par.kh * par.kw;
 }
 
+// X tiles over the output positions and K tiles over the filters.
+inline int x_tile_count(const Config& cfg, const ConvParams& par)
+{
+    return static_cast<int>((out_rows(par) + cfg.x_tile() - 1) / cfg.x_tile());
+}
+inline int k_tile_count(const Config& cfg, const ConvParams& par)
+{
+    return (par.k + cfg.k_tile() - 1) / cfg.k_tile();
+}
+
 // An input offset table's row: one 32-bit offset per pixel of the X tile, and its buffer.
 constexpr int TAB_ROW_BYTES = 256 * 4;
 constexpr int TAB_BYTES     = TAB_ROWS * TAB_ROW_BYTES;
@@ -265,7 +275,7 @@ layer_pars(const Config& cfg, const ConvParams& layer, int sweep_n, int pieces, 
                    par.n * depth * par.p * par.q,
                    chunks,
                    par.kh * par.kw * chunks,
-                   (par.k + cfg.k_tile() - 1) / cfg.k_tile(),
+                   k_tile_count(cfg, par),
                    0,
                    0,
                    0,
@@ -292,7 +302,7 @@ layer_pars(const Config& cfg, const ConvParams& layer, int sweep_n, int pieces, 
                    MagicDiv(static_cast<uint32_t>(par.kw))};
 
     // Positions inner: weights carry most L2 misses, so a K group of 2 shares each weight line.
-    pars.x_tiles     = (pars.rows + cfg.x_tile() - 1) / cfg.x_tile();
+    pars.x_tiles     = x_tile_count(cfg, layer);
     pars.split_tiles = pars.x_tiles * pars.tiles_k;
     pars.tiles       = pars.split_tiles * pieces;
     pars.k_group     = std::min(pars.tiles_k, sweep_n > 0 ? 2 : 4);
@@ -405,8 +415,7 @@ inline int64_t span_input(const ConvParams& par)
 
 inline int tile_count(const Config& cfg, const ConvParams& par)
 {
-    const int x_tiles = static_cast<int>((out_rows(par) + cfg.x_tile() - 1) / cfg.x_tile());
-    return x_tiles * ((par.k + cfg.k_tile() - 1) / cfg.k_tile());
+    return x_tile_count(cfg, par) * k_tile_count(cfg, par);
 }
 
 } // namespace hipconv::cdna4::direct_flex

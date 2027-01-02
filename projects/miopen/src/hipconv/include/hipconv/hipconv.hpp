@@ -9,6 +9,7 @@
 #include "conv_params.hpp"
 #include "device.hpp"
 #include <hipconv/export.hpp>
+#include "predicted_time.hpp"
 #include "tolerance.hpp"
 
 #include <hip/hip_runtime.h>
@@ -48,9 +49,10 @@ HIPCONV_API std::string_view config_version();
 // Returns the handle for a GFX arch name (e.g. "gfx950", "gfx950:sramecc+:xnack-"), or nullopt
 // if the name is unknown.
 //
-// Looks the name up in the registry, which is identical in every build. Makes no HIP calls.
-// If the binary has no device code for the GPU, launch() fails with hipErrorNoBinaryForGpu or
-// hipErrorInvalidDeviceFunction; has_device_code reports in advance whether the binary has it.
+// Looks the name up in the registry, which lists only the GPU the library was built for. Makes no
+// HIP calls. If the binary has no device code for the GPU, launch() fails with
+// hipErrorNoBinaryForGpu or hipErrorInvalidDeviceFunction; has_device_code reports in advance
+// whether the binary has it.
 HIPCONV_API std::optional<ArchHandle> resolve_arch(std::string_view name);
 
 // Same as resolve_arch.
@@ -83,7 +85,7 @@ inline constexpr std::size_t ALL_RANKED_CONFIGS = std::numeric_limits<std::size_
 inline constexpr std::int64_t MAX_TENSOR_ELEMENTS = std::int64_t{1} << 38;
 
 // All valid kernels for the given params, best first. Empty if unsupported, or if `par` fails
-// is_valid() or output_size_matches().
+// is_valid() or output_size_matches(). Lists Algorithm::Fast kernels only if par.fast_conv_enabled.
 //
 // Makes no HIP calls, so it runs without a GPU. A kernel that calls a runtime library, such as
 // hipBLASLt, can still fail its first launch() with hipErrorNotSupported; the caller then tries
@@ -98,7 +100,7 @@ inline constexpr std::int64_t MAX_TENSOR_ELEMENTS = std::int64_t{1} << 38;
 //
 // Throws std::invalid_argument if device.arch is null or device.cu_count is not in
 // [1, MAX_CU_COUNT], as does every function below that takes a Device. get_workspace_size,
-// is_deterministic, get_weighted_throughput_index, get_tolerance and
+// is_deterministic, get_predicted_time, get_tolerance and
 // get_recursive_summation_tolerance also throw it for a `par` that get_valid_configs rejects as
 // invalid.
 HIPCONV_API std::vector<ConvKernelHandle>
@@ -179,20 +181,29 @@ HIPCONV_API size_t get_workspace_size(ConvKernelHandle kernel,
 HIPCONV_API bool
 is_deterministic(ConvKernelHandle kernel, const Device& device, const ConvParams& par);
 
-// Weighted throughput index of `kernel` for `par`; larger is better.
+// The time in milliseconds hipconv's performance model for the device's architecture predicts for
+// a launch of `kernel` on `par`. get_valid_configs ranks by it: the predicted configs other than
+// the fallbacks a family ranks last, then those fallbacks, then the configs without a prediction.
+// The last two groups are each in table order.
 //
-// 1.0 means full hardware utilization. Pass a kernel from find_config/
-// get_valid_configs; the caller uses it to rank hipconv against other providers.
+// PREDICTED_TIME_UNAVAILABLE where the architecture has no model or its model was not trained on
+// the kernel's family; check has_predicted_time first. Pass a kernel from find_config or
+// get_valid_configs.
 HIPCONV_API float
-get_weighted_throughput_index(ConvKernelHandle kernel, const Device& device, const ConvParams& par);
+get_predicted_time(ConvKernelHandle kernel, const Device& device, const ConvParams& par);
 
 // Enqueue the kernel on the stream, returning the launch-time HIP status.
 //
 // hipSuccess means the launch was submitted; otherwise it is the launch error
-// (hipErrorInvalidValue if kernel is null or `device` or `par` is invalid, hipErrorNotSupported if
+// (hipErrorInvalidValue if kernel is null, `device` or `par` is invalid, or the kernel's algorithm
+// is Fast and par.fast_conv_enabled is false; hipErrorNotSupported if
 // the runtime library the kernel calls, such as hipBLASLt, has no algorithm for `par` on the
-// stream's device). The kernel runs asynchronously, so an execution fault (e.g. an
+// stream's device or refuses an fprop or dgrad launch of the algorithm it chose, hipErrorUnknown
+// if it refuses a wgrad launch). The kernel runs asynchronously, so an execution fault (e.g. an
 // out-of-bounds access) surfaces at a later synchronization.
+//
+// If an earlier HIP call on the calling thread left an error pending, returns that error without
+// launching, and clears it.
 //
 // The stream's device must be current, as for hipBLASLt and rocBLAS, and must be the one
 // `device` describes.
@@ -205,24 +216,27 @@ HIPCONV_API hipconvError_t launch(ConvKernelHandle kernel,
                                   void* workspace    = nullptr,
                                   hipStream_t stream = nullptr);
 
-// The error bound `kernel` admits on `par`: |kernel - exact| <= atol + rtol * conv(|A|,|B|).
-// rtol is TOLERANCE_UNAVAILABLE when no model applies; check has_tolerance(rtol) first.
+// An error bound `kernel` meets on `par`, as the three coefficients of Tolerance (see
+// hipconv/tolerance.hpp). The bound is taken at the depth of the kernel's reduction, with one
+// rounding per product of each matrix instruction, so it holds in any order inside an instruction.
+// rtol is TOLERANCE_UNAVAILABLE when no model applies; check has_tolerance(tol.rtol) first.
+HIPCONV_API void
+get_tolerance(ConvKernelHandle kernel, const Device& device, const ConvParams& par, Tolerance& tol);
+
+// The same bound as |kernel - exact| <= atol + rtol * conv(|A|,|B|), with rtol = tol.rtol +
+// tol.rtol_result: the rounding term scaled by conv(|A|,|B|) rather than |exact|, which
+// |exact| <= conv(|A|,|B|) allows. Looser than the three-coefficient form on cancelling data.
 HIPCONV_API void get_tolerance(ConvKernelHandle kernel,
                                const Device& device,
                                const ConvParams& par,
                                float& atol,
                                float& rtol);
 
-// The tolerance for a kernel that accumulates by recursive summation over the whole contraction.
+// The message of the calling thread's last call to hipconv::launch(), ConvLaunch::prepare() or
+// ConvLaunch::launch(), or "" if that call returned hipSuccess.
 //
-// Also the error a float CPU reference admits, since recursive summation is what one does. A
-// kernel reporting a tolerance below this has a blocked accumulation that such a reference is too
-// coarse to check, so the caller owes it a more accurate one; see
-// docs/algorithms/details/direct/direct-wgrad-tolerance.md.
-//
-// rtol is TOLERANCE_UNAVAILABLE past the depth where the model applies. Throws
-// std::invalid_argument for a `par` that get_valid_configs rejects as invalid.
-HIPCONV_API void get_recursive_summation_tolerance(const ConvParams& par, float& atol, float& rtol);
+// The text stays valid until the thread's next call to one of those functions.
+HIPCONV_API const char* last_error_message() noexcept;
 
 // A bound (kernel, params) pair ready to launch.
 //
@@ -238,7 +252,9 @@ public:
     //
     // Returns nullopt if the kernel does not support `par` (same predicate as
     // is_applicable). Makes no HIP calls: if the kernel's runtime library (hipBLASLt for the
-    // explicit-GEMM kernels) has no algorithm for `par`, launch() returns hipErrorNotSupported.
+    // explicit-GEMM kernels) has no algorithm for `par`, prepare() and launch() return
+    // hipErrorNotSupported. A refused fprop or dgrad launch also returns hipErrorNotSupported,
+    // and a refused wgrad launch hipErrorUnknown.
     // Throws std::invalid_argument if `kernel` is null or `device` is invalid.
     static std::optional<ConvLaunch>
     make(ConvKernelHandle kernel, const Device& device, ConvParams par);
@@ -253,12 +269,23 @@ public:
     // Cached at construction; no ConvParams argument needed.
     size_t workspace_size() const noexcept;
     // rtol is TOLERANCE_UNAVAILABLE when no model applies; see the free get_tolerance above.
+    void get_tolerance(Tolerance& tol) const;
     void get_tolerance(float& atol, float& rtol) const;
 
     // The bound device, parameters and kernel handle, for inspection or printing.
     const Device& device() const noexcept;
     const ConvParams& params() const noexcept;
     ConvKernelHandle kernel() const noexcept;
+
+    // Resolve the explicit-GEMM kernels' hipBLASLt algorithm on the stream's device.
+    //
+    // Returns hipErrorNotSupported if hipBLASLt has no algorithm for the parameters; launch() on
+    // that device then also returns hipErrorNotSupported. Later launches on the device reuse the
+    // algorithm. For such a kernel, also returns an error an earlier HIP call on the calling thread
+    // left pending, and clears it, as launch() does. Returns hipSuccess for every other kernel. The
+    // stream's device must be current, as for launch(). hipBLASLt can still refuse the launch after
+    // prepare() succeeds.
+    hipconvError_t prepare(hipStream_t stream = nullptr) const;
 
     // Launch the kernel on the bound parameters.
     //

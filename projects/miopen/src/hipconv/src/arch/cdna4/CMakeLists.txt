@@ -1,6 +1,9 @@
 include(GpuArch)
 
 hipconv_add_arch_lib(cdna4 TARGETS gfx950)
+hipconv_kernel_resources(cdna4)
+# gfx950 ranks its configs by the performance model (perf_model/mlp.h).
+set(HIPCONV_AUTOSHARD_MODEL gfx950)
 # The depthwise families carry the 1-D filter sizes on top of the squares, so they split finer.
 math(EXPR HIPCONV_CDNA4_DW_SHARDS "${HIPCONV_NUM_SHARDS} * 3")
 # The 1D Toeplitz family also carries conv3d depth-tap capacities 3, 5 and 7.
@@ -20,6 +23,46 @@ hipconv_autoshard(ARCH         cdna4
                   KERNEL       direct/direct_l1/kernel.h
                   MATCHER_HPP  direct/direct_l1/config_desc.h
                   MATCHER_CPP  direct/direct_l1/config_desc.cpp
+                  NUM_SHARDS   ${HIPCONV_NUM_SHARDS})
+hipconv_autoshard(ARCH         cdna4
+                  NAMESPACE    stem
+                  KERNEL_CLASS Stem_ConvKernel
+                  CONFIG_TABLE direct/stem/config_table.h
+                  KERNEL       direct/stem/kernel.h
+                  MATCHER_HPP  direct/stem/config_desc.h
+                  MATCHER_CPP  direct/stem/config_desc.cpp
+                  NUM_SHARDS   ${HIPCONV_NUM_SHARDS})
+hipconv_autoshard(ARCH         cdna4
+                  NAMESPACE    stem_wgrad
+                  KERNEL_CLASS StemWgrad_ConvKernel
+                  CONFIG_TABLE direct/stem_wgrad/config_table.h
+                  KERNEL       direct/stem_wgrad/kernel.h
+                  MATCHER_HPP  direct/stem_wgrad/config_desc.h
+                  MATCHER_CPP  direct/stem_wgrad/config_desc.cpp
+                  NUM_SHARDS   ${HIPCONV_NUM_SHARDS})
+hipconv_autoshard(ARCH         cdna4
+                  NAMESPACE    lowk_wgrad
+                  KERNEL_CLASS LowkWgrad_ConvKernel
+                  CONFIG_TABLE direct/lowk_wgrad/config_table.h
+                  KERNEL       direct/lowk_wgrad/kernel.h
+                  MATCHER_HPP  direct/lowk_wgrad/config_desc.h
+                  MATCHER_CPP  direct/lowk_wgrad/config_desc.cpp
+                  NUM_SHARDS   ${HIPCONV_NUM_SHARDS})
+hipconv_autoshard(ARCH         cdna4
+                  NAMESPACE    lowk_fprop
+                  KERNEL_CLASS LowkFprop_ConvKernel
+                  CONFIG_TABLE direct/lowk_fprop/config_table.h
+                  KERNEL       direct/lowk_fprop/kernel.h
+                  MATCHER_HPP  direct/lowk_fprop/config_desc.h
+                  MATCHER_CPP  direct/lowk_fprop/config_desc.cpp
+                  NUM_SHARDS   ${HIPCONV_NUM_SHARDS})
+hipconv_autoshard(ARCH         cdna4
+                  NAMESPACE    stem_dgrad
+                  KERNEL_CLASS StemDgrad_ConvKernel
+                  CONFIG_TABLE direct/stem_dgrad/config_table.h
+                  KERNEL       direct/stem_dgrad/kernel.h
+                  MATCHER_HPP  direct/stem_dgrad/config_desc.h
+                  MATCHER_CPP  direct/stem_dgrad/config_desc.cpp
                   NUM_SHARDS   ${HIPCONV_NUM_SHARDS})
 hipconv_autoshard(ARCH         cdna4
                   NAMESPACE    patch_embed
@@ -46,6 +89,14 @@ hipconv_autoshard(ARCH            cdna4
                   EXTRA_HIP_FLAGS "-mllvm=--greedy-reverse-local-assignment"
                                   "-mllvm=-amdgpu-kernarg-preload-count=16")
 hipconv_autoshard(ARCH         cdna4
+                  NAMESPACE    direct_flex_wgrad
+                  KERNEL_CLASS DirectFlexWgrad_ConvKernel
+                  CONFIG_TABLE direct/direct_flex_wgrad/config_table.h
+                  KERNEL       direct/direct_flex_wgrad/kernel.h
+                  MATCHER_HPP  direct/direct_flex_wgrad/config_desc.h
+                  MATCHER_CPP  direct/direct_flex_wgrad/config_desc.cpp
+                  NUM_SHARDS   ${HIPCONV_NUM_SHARDS})
+hipconv_autoshard(ARCH         cdna4
                   NAMESPACE    direct_wgrad
                   KERNEL_CLASS DirectWgrad_ConvKernel
                   CONFIG_TABLE direct/direct_wgrad/config_table.h
@@ -69,8 +120,8 @@ hipconv_autoshard(ARCH         cdna4
                   MATCHER_CPP  depthwise/depthwise_wgrad_hankel/config_desc.cpp
                   KERNEL       depthwise/depthwise_wgrad_hankel/kernel.h
                   NUM_SHARDS   ${HIPCONV_CDNA4_DW_SHARDS})
-if(HIPCONV_ENABLE_CDNA4_DW_2D_TOEPLITZ)
-    target_compile_definitions(hipconv_arch_cdna4 PRIVATE HIPCONV_ENABLE_CDNA4_DW_2D_TOEPLITZ)
+if(HIPCONV_ENABLE_CDNA4_DW_2D_TOEPLITZ AND TARGET hipconv_arch_cdna4_src)
+    target_compile_definitions(hipconv_arch_cdna4_src INTERFACE HIPCONV_ENABLE_CDNA4_DW_2D_TOEPLITZ)
     hipconv_autoshard(ARCH         cdna4
                       NAMESPACE    depthwise_2d_toeplitz
                       KERNEL_CLASS Depthwise_2D_Toeplitz_ConvKernel
@@ -81,6 +132,22 @@ if(HIPCONV_ENABLE_CDNA4_DW_2D_TOEPLITZ)
                       NUM_SHARDS   ${HIPCONV_NUM_SHARDS})
 endif()
 
+hipconv_autoshard(ARCH         cdna4
+                  NAMESPACE    grouped_pointwise
+                  KERNEL_CLASS Grouped_Pointwise_ConvKernel
+                  CONFIG_TABLE grouped/grouped_pointwise/config_table.hpp
+                  KERNEL       grouped/grouped_pointwise/kernel.hpp
+                  MATCHER_HPP  grouped/grouped_pointwise/config_desc.hpp
+                  MATCHER_CPP  grouped/grouped_pointwise/config_desc.cpp
+                  NUM_SHARDS   1)
+hipconv_autoshard(ARCH         cdna4
+                  NAMESPACE    grouped_pointwise_wgrad
+                  KERNEL_CLASS Grouped_Pointwise_Wgrad_ConvKernel
+                  CONFIG_TABLE grouped/grouped_pointwise_wgrad/config_table.hpp
+                  KERNEL       grouped/grouped_pointwise_wgrad/kernel.hpp
+                  MATCHER_HPP  grouped/grouped_pointwise_wgrad/config_desc.hpp
+                  MATCHER_CPP  grouped/grouped_pointwise_wgrad/config_desc.cpp
+                  NUM_SHARDS   1)
 hipconv_autoshard(ARCH         cdna4
                   NAMESPACE    grouped_4c
                   KERNEL_CLASS Grouped_4C_ConvKernel
