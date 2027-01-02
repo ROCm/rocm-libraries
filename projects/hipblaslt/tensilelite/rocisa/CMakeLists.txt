@@ -271,11 +271,13 @@ if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
     # In a released build, installed stinkytofu is a standard ROCm library on the
     # loader's search path (like libyaml behind PyYAML); _rocisa's DT_NEEDED
     # resolves it from there, so no wheel-local copy or RPATH is needed.
-    configure_file(
-        "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/__init__.py"
-        "${CMAKE_CURRENT_BINARY_DIR}/rocisa/__init__.py"
-        COPYONLY
-    )
+    foreach(_rocisa_py __init__.py _binding_check.py)
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/${_rocisa_py}"
+            "${CMAKE_CURRENT_BINARY_DIR}/rocisa/${_rocisa_py}"
+            COPYONLY
+        )
+    endforeach()
     # STINKYTOFU_ROOT_DIR feeds @STINKYTOFU_ROOT_DIR@ in _build_info.py (the
     # staleness check scans stinkytofu sources too, since the conversion glue is
     # compiled into _rocisa). It is set via PARENT_SCOPE only in the
@@ -322,7 +324,9 @@ if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
             endif()
         endif()
         # Installed stinkytofu ships in its own ROCm package; it is not bundled here.
-        install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/__init__.py" DESTINATION rocisa)
+        install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/__init__.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/_binding_check.py"
+            DESTINATION rocisa)
     endif()
 
     if(NOT ROCISA_STANDALONE)
@@ -332,6 +336,7 @@ if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
             "${_rocisa_install_dir}")
         install(TARGETS _rocisa DESTINATION "${_rocisa_install_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/__init__.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/_binding_check.py"
             DESTINATION "${_rocisa_install_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
     endif()
 
