@@ -40,6 +40,11 @@ configs`` sweep (default: ``default_config_<arch>.json``, else
 ``default_config.json``) through the common GEMM worker, once per workgroup
 budget of ``--budget-pct`` (a launch setting: the budgets of a kernel share
 its build, see ``gemm_utils.StreamKBudgetConfig``).
+
+A sweep JSON's ``pipeline_tuning_config`` ({pipeline: {}}) lists the gfx1250
+dense TDM pipelines whose wide traits (``wide_a``, ``wide_b``, ``wide_e``, for
+operands past 2^31) are fitted to each problem; it needs ``--shape-specialize``
+(see ``gemm_shape_fit.py`` and ``configs/gfx1250_bf16_tdm_wide.json``).
 """
 
 import argparse
@@ -73,6 +78,7 @@ from gemm_utils import (  # noqa: E402
     with_streamk_budgets,
 )
 from ctypes_utils import get_build_dir, listed_warp_tiles  # noqa: E402
+from gemm_shape_fit import specialize_configs, sweep_tuning_sections  # noqa: E402
 from gemm_vector_fallback import VectorFallback, add_vector_fallback_arg  # noqa: E402
 from smi_utils import detect_gpu_ids  # noqa: E402
 
@@ -604,11 +610,25 @@ def load_pair_list(path):
     return listed
 
 
-def candidate_pairs(vfb, problems, configs):
+def fitted_pairs(pairs, configs, fit):
+    """``pairs`` (per problem, indices into ``configs``) without the configs fitted to
+    other problems only. ``fit`` is None without --shape-specialize, else (names of the
+    fitted configs, per problem the names of those fitted to it)."""
+    if fit is None:
+        return pairs
+    fitted, per_problem = fit
+    return [
+        [i for i in idx if configs[i].name not in fitted or configs[i].name in mine]
+        for idx, mine in zip(pairs, per_problem)
+    ]
+
+
+def candidate_pairs(vfb, problems, configs, fit=None):
     """Per problem, the indices into ``configs`` the driver would measure if every
     config built: the same pairing rule as the measurement, without its summary."""
     with contextlib.redirect_stdout(io.StringIO()):
-        return vfb.pairs(problems, [(c, None) for c in configs])
+        pairs = vfb.pairs(problems, [(c, None) for c in configs])
+    return fitted_pairs(pairs, configs, fit)
 
 
 def listed_pairs(problems, wanted, paired, built_kernels):
@@ -985,6 +1005,14 @@ def main():
         "Does not change which config files are selected",
     )
     parser.add_argument(
+        "--shape-specialize",
+        action="store_true",
+        help="Fit the configs of the pipelines a config's pipeline_tuning_config "
+        "lists (the gfx1250 dense TDM pipelines) to each problem: each runs the "
+        "problems it can with exactly the wide traits (wide_a, wide_b, wide_e) the "
+        "problem needs, and problems needing the same traits share a kernel",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Check each kernel's output against an fp32 numpy reference "
@@ -1136,6 +1164,17 @@ def main():
 
     arch = _resolve_arch(args.arch)
     config_paths = resolve_configs(args, arch)
+    tuning_sections = {}
+    for cfg_path in config_paths:
+        try:
+            tuning_sections[cfg_path] = sweep_tuning_sections(cfg_path)
+        except ValueError as e:
+            parser.error(str(e))
+        if tuning_sections[cfg_path] and not args.shape_specialize:
+            parser.error(
+                f"{cfg_path}: pipeline_tuning_config is fitted per problem; "
+                "pass --shape-specialize"
+            )
     devices = resolve_devices(args.devices)
 
     # ========================================================================
@@ -1218,19 +1257,22 @@ def main():
     )
 
     all_configs = []
+    shaped = set()  # the kernel names --shape-specialize fits
     for cfg_path in config_paths:
-        all_configs.extend(
-            expand_sweep(
-                cfg_path,
-                arch,
-                dtype=args.dtype,
-                layout=sweep_layout,
-                variant=codegen_variant,
-                mabd_cli_overrides=(mabd_kwargs or None),
-                **vfb.expand_kwargs,
-                **mabd_kwargs,
-            )
+        configs = expand_sweep(
+            cfg_path,
+            arch,
+            dtype=args.dtype,
+            layout=sweep_layout,
+            variant=codegen_variant,
+            mabd_cli_overrides=(mabd_kwargs or None),
+            **vfb.expand_kwargs,
+            **mabd_kwargs,
         )
+        shaped.update(
+            c.name for c in configs if c.pipeline in tuning_sections[cfg_path]
+        )
+        all_configs.extend(configs)
     vfb.report_rejects()
 
     expanded_pipelines = list(dict.fromkeys(cfg.pipeline for cfg in all_configs))
@@ -1242,6 +1284,24 @@ def main():
         # Launch variants, not new kernels: each budget runs its kernel's build.
         all_configs = with_streamk_budgets(all_configs, budgets)
         print(f"  Stream-K workgroup budgets (% of the default): {budgets}")
+
+    fit, fit_dropped = None, 0
+    to_fit = [c for c in all_configs if c.kernel_config.name in shaped]
+    if to_fit:
+        fitted, per_problem, dropped = specialize_configs(to_fit, problems)
+        all_configs = [c for c in all_configs if c.kernel_config.name not in shaped]
+        all_configs += fitted
+        fit = (
+            {c.name for c in fitted},
+            [{fitted[i].name for i in idx} for idx in per_problem],
+        )
+        fit_dropped = sum(dropped)
+        n_pairs = len(to_fit) * len(problems)
+        print(
+            f"  Shape-specialized: {len(to_fit)} configs x {len(problems)} problems = "
+            f"{n_pairs} pairs, {n_pairs - fit_dropped} run by {len(fitted)} fitted "
+            f"configs, {fit_dropped} dropped"
+        )
 
     print(f"  Expanded configs: {len(all_configs)}")
     if not all_configs:
@@ -1265,7 +1325,9 @@ def main():
         # The pairs a real run would measure if every kernel built: expansion and
         # pairing use the full config and problems files, as a real run does.
         kernels, listed = {}, {}
-        for prob, idx in zip(problems, candidate_pairs(vfb, problems, all_configs)):
+        for prob, idx in zip(
+            problems, candidate_pairs(vfb, problems, all_configs, fit)
+        ):
             names = listed.setdefault(problem_key(prob), [])
             for i in idx:
                 cfg = all_configs[i]
@@ -1326,7 +1388,9 @@ def main():
         for i, cfg in enumerate(all_configs):
             order.setdefault(cfg.name, i)
         paired = defaultdict(set)
-        for prob, idx in zip(problems, candidate_pairs(vfb, problems, all_configs)):
+        for prob, idx in zip(
+            problems, candidate_pairs(vfb, problems, all_configs, fit)
+        ):
             paired[problem_key(prob)].update(all_configs[i].name for i in idx)
         wanted = {
             key: sorted(paired[key], key=order.get) if names == "*" else names
@@ -1340,7 +1404,7 @@ def main():
         star = {key for key, names in requested.items() if names == "*"}
         if star:
             fixed = [cfg for cfg in all_configs if any(cfg.vector_sizes)]
-            for prob, idx in zip(problems, candidate_pairs(vfb, problems, fixed)):
+            for prob, idx in zip(problems, candidate_pairs(vfb, problems, fixed, fit)):
                 if problem_key(prob) in star:
                     needed.update(fixed[i].name for i in idx)
         all_configs = [cfg for cfg in all_configs if cfg.name in needed]
@@ -1363,7 +1427,7 @@ def main():
         if wanted is None:
             eligible = [
                 [all_configs[i].name for i in idx]
-                for idx in candidate_pairs(vfb, problems, all_configs)
+                for idx in candidate_pairs(vfb, problems, all_configs, fit)
             ]
         else:
             problems = [p for p in problems if problem_key(p) in wanted]
@@ -1470,10 +1534,15 @@ def main():
     unmeasured = []
     if wanted is None:
         pairs = vfb.pairs(problems, built_kernels)
+        if fit is not None:
+            pairs = fitted_pairs(pairs, [c for c, _ in built_kernels], fit)
+            print(f"  Shape-specialized measurements: {sum(map(len, pairs))}")
     else:
         pairs, unmeasured = listed_pairs(problems, wanted, paired, built_kernels)
         if star:
-            built_pairs = candidate_pairs(vfb, problems, [c for c, _ in built_kernels])
+            built_pairs = candidate_pairs(
+                vfb, problems, [c for c, _ in built_kernels], fit
+            )
             for p, prob in enumerate(problems):
                 if problem_key(prob) in star:
                     pairs[p] = built_pairs[p]
@@ -1529,6 +1598,8 @@ def main():
         worker_extra,
         **hooks,
     )
+    # A pair fitting dropped is the SKIPPED (unsupported problem) a kernel reports at run time.
+    stats["skipped"] += fit_dropped
 
     repeat_path = repeat_result = None
     if args.repeat_top:

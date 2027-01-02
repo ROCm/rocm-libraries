@@ -1447,6 +1447,63 @@ def tdm_staged_layout_reject_reason(epilogue: str, layout: str) -> str:
     return ""
 
 
+# Dense TDM traits for operands past 2^31 elements or bytes: wide_a / wide_b
+# rebase each A / B tile at a 64-bit offset (TdmGemmTraits<Traits, WideA, WideB>),
+# wide_e rebases each E store (the TDM epilogue's RebaseE_). Kernels without them
+# keep their names and code.
+GEMM_WIDE_KEYS = ("wide_a", "wide_b", "wide_e")
+GEMM_WIDE_DTYPES = ("bf16",)
+
+
+def gemm_wide_suffix(wide_a: bool, wide_b: bool, wide_e: bool) -> str:
+    """Kernel-name suffix of the wide traits: "" when none is on, "_wide" when all
+    are, else "_wide" and the wide operands ("_widea", "_wideae"). Matches
+    KernelKey::encode_identifier() and mirrors wide_suffix in
+    tile_engine/ops/gemm/mx_gemm/mx_tdm_common.py, which cannot import this
+    module (see normalize_gfx_arch); the dispatcher tests pin the two."""
+    flags = (wide_a, wide_b, wide_e)
+    letters = "".join(k[-1] for k, on in zip(GEMM_WIDE_KEYS, flags) if on)
+    if not letters:
+        return ""
+    return "_wide" if len(letters) == len(flags) else f"_wide{letters}"
+
+
+def gemm_wide_reject_reason(
+    wide_a: bool,
+    wide_b: bool,
+    wide_e: bool,
+    *,
+    pipeline: str,
+    epilogue: str,
+    datatype: str,
+    layout: str,
+    variant: str,
+) -> str:
+    """Why a dense GEMM with these wide traits is rejected ("" when accepted).
+
+    Mirrors the kernel's static_asserts and UniversalGemmKernel: Wide covers the
+    BF16 TDM pipelines in the plain GEMM kernel only, with row-major A (wide_a),
+    column-major B (wide_b) and a TDM epilogue storing row-major E (wide_e).
+    """
+    if not (wide_a or wide_b or wide_e):
+        return ""
+    if pipeline not in TDM_PIPELINES:
+        return f"wide traits need a TDM pipeline {TDM_PIPELINES}, got {pipeline}"
+    if datatype not in GEMM_WIDE_DTYPES:
+        return f"wide traits support {GEMM_WIDE_DTYPES} only, got {datatype}"
+    if variant != "standard":
+        return f"wide traits support the plain GEMM kernel only, got variant {variant}"
+    if wide_a and layout[0] != "r":
+        return "wide_a requires a row-major A"
+    if wide_b and layout[1] != "c":
+        return "wide_b requires a column-major B"
+    if wide_e and epilogue not in TDM_EPILOGUES:
+        return f"wide_e requires a TDM epilogue {TDM_EPILOGUES}, got {epilogue}"
+    if wide_e and layout[2] != "r":
+        return "wide_e requires a row-major E"
+    return ""
+
+
 def gemm_pipeline_skips_launch_checks(pipeline: str) -> bool:
     """Mirror of a pipeline's ``skipCheckValidLaunchParams`` (the TDM pipelines).
 
