@@ -92,7 +92,7 @@ namespace rocsparse
             J* row_block_red_batch = load_pointer(row_block_red, batch, nblocks);
 
             const auto process_block = [&](auto bid) {
-                if(alpha == 0 && beta == 1)
+                if(alpha == 0)
                 {
                     row_block_red_batch[bid] = -1;
                     return;
@@ -191,7 +191,7 @@ namespace rocsparse
             J* row_block_red_batch = load_pointer(row_block_red, batch, nblocks);
 
             const auto process_block = [&](auto bid) {
-                if(alpha == 0 && beta == 1)
+                if(alpha == 0)
                 {
                     row_block_red_batch[bid] = -1;
                     return;
@@ -276,6 +276,10 @@ namespace rocsparse
                                            bool                 is_host_mode)
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
+        if(alpha == 0)
+        {
+            return;
+        }
 
         // One block per nnz block, the same count the nn path calls nblocks. The
         // bound derives from the nnz kernel argument and the compile-time BLOCKSIZE
@@ -359,6 +363,10 @@ namespace rocsparse
                                                 bool                 is_host_mode)
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
+        if(alpha == 0)
+        {
+            return;
+        }
 
         // nnz blocks (grid x) and batches (grid y) as in the main kernel.
         const int64_t nblocks = (static_cast<int64_t>(nnz) - 1) / BLOCKSIZE + 1;

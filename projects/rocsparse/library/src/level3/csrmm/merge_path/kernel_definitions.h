@@ -74,7 +74,7 @@ namespace rocsparse
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(beta);
-        if(alpha != 0 || beta != 1)
+        if(alpha != 0)
         {
             // Grid-stride loop over the batch dimension (grid y). Per-batch pointers
             // are computed with load_pointer so the device kernels stay batch-agnostic.
@@ -180,7 +180,7 @@ namespace rocsparse
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(beta);
-        if(alpha != 0 || beta != 1)
+        if(alpha != 0)
         {
             // Grid-stride loop over the batch dimension (grid y). See main kernel.
             const uint64_t coord_total_work  = static_cast<uint64_t>(m) + nnz;
@@ -279,7 +279,7 @@ namespace rocsparse
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(beta);
-        if(alpha != 0 || beta != 1)
+        if(alpha != 0)
         {
             // Grid-stride loop over the batch dimension (grid y). See main kernel.
             const uint64_t coord_total_work  = static_cast<uint64_t>(m) + nnz;

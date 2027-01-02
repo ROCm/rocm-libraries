@@ -277,9 +277,8 @@ namespace rocsparse
                                       rocsparse_index_base idx_base)
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
-        ROCSPARSE_DEVICE_HOST_SCALAR_GET(beta);
 
-        if(alpha == 0 && beta == 1)
+        if(alpha == 0)
         {
             return;
         }
@@ -350,8 +349,7 @@ namespace rocsparse
                                       rocsparse_index_base idx_base)
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
-        ROCSPARSE_DEVICE_HOST_SCALAR_GET(beta);
-        if(alpha == 0 && beta == 1)
+        if(alpha == 0)
         {
             return;
         }

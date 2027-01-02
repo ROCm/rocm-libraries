@@ -37,6 +37,31 @@
 
 namespace rocsparse
 {
+    // beta * y[row] + sum(gamma_i * z_i[row]), without reading y when beta is zero
+    template <typename I, typename Y, typename Z, typename T>
+    ROCSPARSE_DEVICE_ILF T scaled_y_plus_extras(I               row,
+                                                T               beta,
+                                                const Y*        y,
+                                                rocsparse_int   num_extra,
+                                                const T*        gamma_device_array,
+                                                const Z* const* z_arrays)
+    {
+        T sum = static_cast<T>(0);
+        if(beta != static_cast<T>(0))
+        {
+            sum = rocsparse::fma<T>(beta, y[row], sum);
+        }
+        for(rocsparse_int i = 0; i < num_extra; ++i)
+        {
+            T gamma = gamma_device_array[i];
+            if(gamma != static_cast<T>(0))
+            {
+                sum = rocsparse::fma<T>(gamma, rocsparse::nontemporal_load(z_arrays[i] + row), sum);
+            }
+        }
+        return sum;
+    }
+
     template <uint32_t BLOCKSIZE,
               uint32_t WF_SIZE,
               typename I,
@@ -70,6 +95,20 @@ namespace rocsparse
 
         const J gid = hipBlockIdx_x * BLOCKSIZE + hipThreadIdx_x;
         const J nwf = hipGridDim_x * (BLOCKSIZE / WF_SIZE);
+
+        // With alpha zero, write y = beta * y + sum(gamma_i * z_i) without reading A or x
+        if(alpha == static_cast<T>(0))
+        {
+            for(J row = gid / WF_SIZE; row < m; row += nwf)
+            {
+                if(lid == WF_SIZE - 1)
+                {
+                    y[row] = rocsparse::scaled_y_plus_extras(
+                        row, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+            }
+            return;
+        }
 
         // Loop over rows
         for(J row = gid / WF_SIZE; row < m; row += nwf)
@@ -293,6 +332,26 @@ namespace rocsparse
 
         // Get the workgroup within this long row ID
         const J wg = wg_ids[gid];
+
+        // With alpha zero, write y = beta * y + sum(gamma_i * z_i) without reading A or x.
+        // No workgroup waits here, so the long-row flags are left untouched and stay equal.
+        if(alpha == static_cast<T>(0))
+        {
+            if(num_rows > ROWS_FOR_VECTOR || (num_rows >= 1 && !wg))
+            {
+                for(I r = row + lid; r < stop_row; r += WG_SIZE)
+                {
+                    y[r] = rocsparse::scaled_y_plus_extras(
+                        r, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+            }
+            else if(lid == 0 && wg == 0)
+            {
+                y[row] = rocsparse::scaled_y_plus_extras(
+                    row, beta, y, num_extra, gamma_device_array, z_arrays);
+            }
+            return;
+        }
 
         // Any workgroup only calculates, at most, BLOCK_MULTIPLIER*BLOCKSIZE items in a row.
         // If there are more items in this row, we assign more workgroups.
@@ -785,6 +844,17 @@ namespace rocsparse
         const auto process_block = [&](auto wg_row_start, auto wg_row_end) {
             const uint32_t wg_num_rows = static_cast<uint32_t>(wg_row_end - wg_row_start);
 
+            if(alpha == static_cast<T>(0))
+            {
+                if(lid < wg_num_rows)
+                {
+                    const J row_id = rows_bins[bin_start + wg_row_start + lid];
+                    y[row_id]      = rocsparse::scaled_y_plus_extras(
+                        row_id, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
+
             // Load a block of row data using all threads in the WG.
             for(uint32_t base_idx = 0; base_idx < (BLOCKSIZE << bin_id); base_idx += BLOCKSIZE)
             {
@@ -917,6 +987,17 @@ namespace rocsparse
         // Computes the rows [wg_row_start, wg_row_end) of the bin.
         const auto process_block = [&](auto wg_row_start, auto wg_row_end) {
             const uint32_t wg_num_rows = static_cast<uint32_t>(wg_row_end - wg_row_start);
+
+            if(alpha == static_cast<T>(0))
+            {
+                for(uint32_t row_offset = lid; row_offset < wg_num_rows; row_offset += BLOCKSIZE)
+                {
+                    const J row_id = rows_bins[bin_start + wg_row_start + row_offset];
+                    y[row_id]      = rocsparse::scaled_y_plus_extras(
+                        row_id, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
 
             // Load a block of row data using all threads in the WG.
             for(uint32_t base_idx = 0; base_idx < CSRMV_LRB_SHORT_ROWS_2_LDS_ELEMS;
@@ -1054,6 +1135,16 @@ namespace rocsparse
             const J bin_start = n_rows_bins[bin_id];
             const J row       = rows_bins[bin_start + gid];
 
+            if(alpha == static_cast<T>(0))
+            {
+                if(lid == WF_SIZE - 1)
+                {
+                    y[row] = rocsparse::scaled_y_plus_extras(
+                        row, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
+
             T       temp_sum = static_cast<T>(0);
             const I vecStart = csr_row_ptr[row] - idx_base;
             const I vecEnd   = csr_row_ptr[row + 1] - idx_base;
@@ -1159,6 +1250,17 @@ namespace rocsparse
         // One block reduces the gid-th row of the bin.
         const auto process_row = [&](auto gid) {
             const J row = rows_bins[bin_start + gid];
+
+            // alpha is uniform, so the whole block leaves before the barriers
+            if(alpha == static_cast<T>(0))
+            {
+                if(lid == 0)
+                {
+                    y[row] = rocsparse::scaled_y_plus_extras(
+                        row, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
 
             // In its original form, any CSR-Vector workgroup only calculates, at most, BLOCKSIZE items in its row;
             // if there are more items in this row, CSR-LongRows is used instead.
@@ -1271,6 +1373,18 @@ namespace rocsparse
             const J row_idx = gid / num_wgs_per_row;
             const J wg      = gid % num_wgs_per_row;
             const J row     = rows_bins[bin_start + row_idx];
+
+            // With alpha zero, write y = beta * y + sum(gamma_i * z_i) without reading A or x.
+            // No workgroup waits here, and the host clears wg_flags before every launch.
+            if(alpha == static_cast<T>(0))
+            {
+                if(wg == 0 && lid == 0)
+                {
+                    y[row] = rocsparse::scaled_y_plus_extras(
+                        row, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
 
             // wg_flags contains the flag bits used so that the multiple WGs calculating a long row can
             // know when the first workgroup for that row has finished initializing the output
