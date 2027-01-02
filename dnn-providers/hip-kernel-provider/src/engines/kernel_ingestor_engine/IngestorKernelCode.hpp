@@ -712,6 +712,273 @@ inline void
     }
 }
 
+/// Result of verifying that a path stays strictly inside a descriptor tree root
+/// without traversing any POSIX symlink or Windows junction below that root.
+struct VerifiedTreePath
+{
+    std::filesystem::path resolved;
+    std::string error;
+    bool ok() const
+    {
+        return error.empty();
+    }
+};
+
+/// Resolves @p rawOrigin / @p rawRelative (or @p rawOrigin alone when @p rawRelative is empty)
+/// strictly inside @p rawTreeRoot without traversing any POSIX symlink or Windows junction
+/// below that root. Never folds `..` across non-existent or non-directory components.
+inline VerifiedTreePath verifyPathWithinTree(const std::filesystem::path& rawTreeRoot,
+                                             const std::filesystem::path& rawOrigin,
+                                             const std::filesystem::path& rawRelative,
+                                             bool allowNotFound)
+{
+    if(rawTreeRoot.empty() || rawOrigin.empty())
+    {
+        return {{}, "descriptor tree root or origin directory is empty"};
+    }
+
+    std::error_code ec;
+    std::filesystem::path boundary = std::filesystem::canonical(rawTreeRoot, ec);
+    if(ec)
+    {
+        ec.clear();
+        boundary = std::filesystem::weakly_canonical(rawTreeRoot, ec);
+    }
+    const auto stripTrailingSlash = [](std::filesystem::path p) {
+        while(p.filename().empty() && p != p.root_path())
+        {
+            p = p.parent_path();
+        }
+        return p;
+    };
+
+    boundary = stripTrailingSlash(std::move(boundary));
+    if(ec || boundary.empty() || boundary == boundary.root_path())
+    {
+        return {{}, "cannot resolve descriptor tree root '" + rawTreeRoot.string() + "'"};
+    }
+
+    const std::filesystem::path absRoot
+        = stripTrailingSlash(std::filesystem::absolute(rawTreeRoot, ec).lexically_normal());
+    if(ec || absRoot.empty())
+    {
+        return {{}, "cannot resolve absolute descriptor tree root '" + rawTreeRoot.string() + "'"};
+    }
+
+    const auto stripMatchingPrefix
+        = [](const std::filesystem::path& full,
+             const std::filesystem::path& prefix) -> std::optional<std::filesystem::path> {
+        auto fullIt = full.begin();
+        auto prefIt = prefix.begin();
+        while(prefIt != prefix.end())
+        {
+            if(prefIt->empty() && std::next(prefIt) == prefix.end())
+            {
+                ++prefIt;
+                continue;
+            }
+            if(fullIt == full.end() || *fullIt != *prefIt)
+            {
+                return std::nullopt;
+            }
+            ++fullIt;
+            ++prefIt;
+        }
+        std::filesystem::path tail;
+        for(; fullIt != full.end(); ++fullIt)
+        {
+            tail /= *fullIt;
+        }
+        return tail.empty() ? std::filesystem::path(".") : tail;
+    };
+
+    const auto hasParentTraversal = [](const std::filesystem::path& p) {
+        for(const auto& part : p)
+        {
+            if(part == "..")
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const auto relativeUnderRoot
+        = [&](const std::filesystem::path& candidate) -> std::optional<std::filesystem::path> {
+        if(const auto tail = stripMatchingPrefix(candidate, rawTreeRoot); tail.has_value())
+        {
+            return hasParentTraversal(*tail) ? std::nullopt : tail;
+        }
+        if(hasParentTraversal(candidate))
+        {
+            return std::nullopt;
+        }
+        std::error_code absEc;
+        const std::filesystem::path absCand
+            = stripTrailingSlash(std::filesystem::absolute(candidate, absEc).lexically_normal());
+        if(absEc || absCand.empty())
+        {
+            return std::nullopt;
+        }
+        auto rel = absCand.lexically_relative(absRoot);
+        if(!rel.empty() && *rel.begin() != "..")
+        {
+            return rel;
+        }
+        rel = absCand.lexically_relative(boundary);
+        if(!rel.empty() && *rel.begin() != "..")
+        {
+            return rel;
+        }
+        return std::nullopt;
+    };
+
+    std::filesystem::path walkRel;
+    if(!rawRelative.empty() && (rawRelative.has_root_name() || rawRelative.has_root_directory())
+       && !rawRelative.is_absolute())
+    {
+        return {{},
+                "path '" + rawRelative.string() + "' is outside the descriptor tree '"
+                    + boundary.string() + "'"};
+    }
+    if(!rawRelative.empty() && rawRelative.is_absolute())
+    {
+        const auto rel = relativeUnderRoot(rawRelative);
+        if(!rel.has_value())
+        {
+            return {{},
+                    "path '" + rawRelative.string() + "' is outside the descriptor tree '"
+                        + boundary.string() + "'"};
+        }
+        walkRel = *rel;
+    }
+    else
+    {
+        const auto originRel = relativeUnderRoot(rawOrigin);
+        if(!originRel.has_value())
+        {
+            return {{},
+                    "origin '" + rawOrigin.string() + "' is outside the descriptor tree '"
+                        + boundary.string() + "'"};
+        }
+        walkRel = rawRelative.empty() ? *originRel : (*originRel / rawRelative);
+    }
+
+    // Walk every component step-by-step from canonical `boundary`. Symlinks/junctions above
+    // `boundary` (e.g. /opt/rocm -> /opt/rocm-X.Y.Z) are already resolved in `boundary`;
+    // every component strictly below `boundary` must be a real directory or regular file,
+    // and `..` may only climb out of an already-verified existing directory below `boundary`.
+    std::filesystem::path current = boundary;
+    size_t depth = 0;
+    for(const auto& comp : walkRel)
+    {
+        if(comp.empty() || comp == ".")
+        {
+            continue;
+        }
+        if(comp.has_root_name() || comp.has_root_directory())
+        {
+            return {{},
+                    "path '" + walkRel.string() + "' is outside the descriptor tree '"
+                        + boundary.string() + "'"};
+        }
+        if(comp == "..")
+        {
+            if(depth == 0)
+            {
+                return {{},
+                        "path '" + walkRel.string() + "' is outside the descriptor tree '"
+                            + boundary.string() + "'"};
+            }
+            std::error_code dirEc;
+            const auto dirType = std::filesystem::symlink_status(current, dirEc).type();
+            if(dirEc || dirType != std::filesystem::file_type::directory)
+            {
+                return {{},
+                        "path '" + walkRel.string() + "' traverses '..' through non-directory '"
+                            + current.string() + "' inside the descriptor tree '"
+                            + boundary.string() + "'"};
+            }
+            current = current.parent_path();
+            --depth;
+            continue;
+        }
+        current /= comp;
+        ++depth;
+        std::error_code statusEc;
+        const auto kind = std::filesystem::symlink_status(current, statusEc).type();
+        if(kind == std::filesystem::file_type::regular
+           || kind == std::filesystem::file_type::directory)
+        {
+            continue;
+        }
+        if(kind == std::filesystem::file_type::not_found)
+        {
+            if(allowNotFound)
+            {
+                continue;
+            }
+            return {{}, "path '" + current.string() + "' does not exist"};
+        }
+        if(statusEc)
+        {
+            return {{}, "cannot inspect '" + current.string() + "': " + statusEc.message()};
+        }
+        std::string message = "path '";
+        message += walkRel.string();
+        message += "' reaches its target through the link '";
+        message += current.string();
+        message += "' inside the descriptor tree '";
+        message += boundary.string();
+        message += '\'';
+        return {{}, std::move(message)};
+    }
+
+    if(depth == 0)
+    {
+        return {{},
+                "path '" + walkRel.string() + "' resolves to the descriptor tree root '"
+                    + boundary.string() + "' rather than a file inside it"};
+    }
+    if(!allowNotFound)
+    {
+        std::error_code leafEc;
+        const auto leafKind = std::filesystem::symlink_status(current, leafEc).type();
+        if(leafEc || leafKind != std::filesystem::file_type::regular)
+        {
+            return {{}, "path '" + current.string() + "' is not a regular file"};
+        }
+    }
+    return {std::move(current), {}};
+}
+
+/// Resolves @p library relative to @p originDirectory and verifies that it stays strictly
+/// inside @p treeRoot (or @p originDirectory when @p treeRoot is empty) without traversing
+/// any POSIX symlink or Windows junction below that boundary.
+inline std::filesystem::path
+    resolveVerifiedKpackArchive(const std::filesystem::path& originDirectory,
+                                const std::filesystem::path& treeRoot,
+                                const std::string& library,
+                                const std::string& label)
+{
+    if(library.empty())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+                                                       "kpack kernel source for " + label
+                                                           + ": library path is empty");
+    }
+    const std::filesystem::path effectiveRoot = treeRoot.empty() ? originDirectory : treeRoot;
+    const auto result
+        = verifyPathWithinTree(effectiveRoot, originDirectory, library, /*allowNotFound=*/true);
+    if(!result.ok())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+            "kpack kernel source for " + label + ": library '" + library + "': " + result.error);
+    }
+    return result.resolved;
+}
+
 namespace detail
 {
 
@@ -789,95 +1056,10 @@ inline IngestorKernelCode buildForSourceKind(
     }
     case KernelSourceKind::KPACK:
     {
-        // `library` is authored relative to the descriptor that declared it;
-        // originDirectory is the loader-supplied anchor that makes it nameable.
-        // weakly_canonical because the target need not exist -- when it does not, the
-        // archive-open failure below is the diagnostic, not a filesystem exception.
-        std::error_code ignored;
-        const std::filesystem::path origin
-            = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-        const std::filesystem::path resolved
-            = std::filesystem::weakly_canonical(origin / source.library, ignored);
-
         const std::string label = hipdnn_plugin_sdk::ingestor::describeDescriptor(
             "kernel", kernel.name, kernel.kernelId);
-
-        // A descriptor names an archive shipped inside the tree it was loaded from, never
-        // one elsewhere on the filesystem. weakly_canonical normalises `..` and absolute
-        // paths rather than rejecting them, so without this a descriptor could name any
-        // readable file and have it loaded as executable code. Compare canonical forms:
-        // the lexical check alone would miss a symlink out of the tree.
-        //
-        // The boundary is the TREE, not the descriptor's own directory. One archive ships
-        // per arch shard, at the shard root, so a descriptor authored in a child folder --
-        // which is every production layout, since packing preserves the authored subpath --
-        // has to climb out of its own directory to reach it.
-        //
-        // treeRoot rather than a derived arch-shard root: it is what the loader actually
-        // walked, so it needs no filesystem probing and assumes nothing about how deep a
-        // shard sits under it. A kernel built in memory carries neither path and is not
-        // reachable here -- KPACK requires a file -- but an empty treeRoot narrows the
-        // boundary to the descriptor's own directory rather than opening a hole, so fall
-        // back to origin.
-        const std::filesystem::path boundary
-            = kernel.treeRoot.empty() ? origin
-                                      : std::filesystem::weakly_canonical(kernel.treeRoot, ignored);
-        const std::string relative = resolved.lexically_relative(boundary).generic_string();
-        if(resolved != boundary && (relative.empty() || relative.rfind("..", 0) == 0))
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
-                "kpack kernel source for " + label + ": library '" + source.library
-                    + "' resolves to '" + resolved.string()
-                    + "', which is outside the descriptor tree '" + boundary.string() + "'");
-        }
-
-        // Reject a `library` that reaches its archive through a link -- a POSIX symlink or
-        // a Windows junction -- inside the tree.
-        //
-        // Walked over the UN-canonicalised join: weakly_canonical has already resolved the
-        // symlinks in whatever prefix exists, so testing `resolved` would find none. Scoped
-        // strictly below `boundary` because a tree under a symlinked prefix is ordinary.
-        //
-        // Each component must BE an ordinary file or directory rather than merely not be one
-        // named kind. MSVC reports a junction as file_type::junction, so is_symlink answers
-        // false for one -- and mklink /J needs no privilege, unlike a symlink.
-        //
-        // This refuses a path that IS a link at validation time and does not close the
-        // time-of-check/time-of-use race: kpack_open is path-only, with no fd or handle
-        // overload anywhere in the kpack C API.
-        std::filesystem::path prefix;
-        for(const auto& component : origin / source.library)
-        {
-            prefix /= component;
-            if(component == "." || component == "..")
-            {
-                continue;
-            }
-            const std::string below = prefix.lexically_relative(boundary).generic_string();
-            if(below.empty() || below == "." || below.rfind("..", 0) == 0)
-            {
-                continue;
-            }
-            // symlink_status, not status: the latter follows the link and reports the
-            // target's kind, which is exactly the answer that must not be trusted here.
-            const std::filesystem::file_type kind
-                = std::filesystem::symlink_status(prefix, ignored).type();
-
-            // not_found is allowed through so the archive's own absence is reported by the
-            // loader, which names it, rather than as a link that is not there either.
-            if(kind != std::filesystem::file_type::regular
-               && kind != std::filesystem::file_type::directory
-               && kind != std::filesystem::file_type::not_found)
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
-                    "kpack kernel source for " + label + ": library '" + source.library
-                        + "' reaches its archive through the link '" + prefix.string()
-                        + "' inside the descriptor tree '" + boundary.string() + "'");
-            }
-        }
-
+        const std::filesystem::path resolved = resolveVerifiedKpackArchive(
+            kernel.originDirectory, kernel.treeRoot, source.library, label);
         // Ahead of the load: the descriptor and the pack already disagree, and opening an
         // archive to confirm it would only delay the same diagnostic.
         requireSignatureMatch(source.signature, expectedSignature, source.symbol, label);

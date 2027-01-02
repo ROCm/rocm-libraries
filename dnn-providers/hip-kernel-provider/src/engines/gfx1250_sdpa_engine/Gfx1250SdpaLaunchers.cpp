@@ -6,6 +6,7 @@
 #include "ShortMhaBackwardLaunch.hpp"
 #include "SingleVisibleBackwardLaunch.hpp"
 #include "SplitKvLaunch.hpp"
+#include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdPitchCopy.hpp"
 
@@ -31,13 +32,27 @@ namespace
 
 struct PackedModuleSpec
 {
-    std::filesystem::path archive;
+    std::string library;
     std::string tocKey;
     std::string sha256;
     std::string label;
 };
 
-std::optional<PackedModuleSpec> parseBwdPitchCopyKdp(const std::filesystem::path& kdpPath)
+std::optional<std::filesystem::path>
+    verifyContainedRegularFileWithoutLinks(const std::filesystem::path& path,
+                                           const std::filesystem::path& treeRoot)
+{
+    const auto result = hip_kernel_provider::kernel_ingestor_engine::verifyPathWithinTree(
+        treeRoot, path, {}, /*allowNotFound=*/false);
+    if(!result.ok())
+    {
+        return std::nullopt;
+    }
+    return result.resolved;
+}
+
+std::optional<PackedModuleSpec> parseBwdPitchCopyKdp(const std::filesystem::path& kdpPath,
+                                                     const std::filesystem::path& treeRoot)
 {
     std::ifstream in(kdpPath);
     if(!in)
@@ -52,36 +67,45 @@ std::optional<PackedModuleSpec> parseBwdPitchCopyKdp(const std::filesystem::path
     }
     for(const auto& entry : document.at("kernelDescriptors"))
     {
-        if(!entry.is_object() || !entry.contains("kernel_source") || !entry.contains("metadata"))
+        try
+        {
+            if(!entry.is_object() || !entry.contains("kernel_source")
+               || !entry.contains("metadata"))
+            {
+                continue;
+            }
+            const auto& metadata = entry.at("metadata");
+            const auto& source = entry.at("kernel_source");
+            if(!metadata.is_object() || !source.is_object()
+               || metadata.value("module", std::string{}) != "FlydslSdpaBwdPitchCopy"
+               || source.value("kind", std::string{}) != "kpack")
+            {
+                continue;
+            }
+            const auto library = source.value("library", std::string{});
+            const auto tocKey = source.value("toc_key", std::string{});
+            const auto sha256 = source.value("sha256", std::string{});
+            if(library.empty() || tocKey.empty() || sha256.empty())
+            {
+                continue;
+            }
+            if(!hip_kernel_provider::kernel_ingestor_engine::verifyPathWithinTree(
+                    treeRoot, kdpPath.parent_path(), library, /*allowNotFound=*/false)
+                    .ok())
+            {
+                continue;
+            }
+            PackedModuleSpec spec;
+            spec.library = library;
+            spec.tocKey = tocKey;
+            spec.sha256 = sha256;
+            spec.label = entry.value("name", std::string("FlydslSdpaBwdPitchCopy"));
+            return spec;
+        }
+        catch(const std::exception&)
         {
             continue;
         }
-        const auto& metadata = entry.at("metadata");
-        const auto& source = entry.at("kernel_source");
-        if(!metadata.is_object() || !source.is_object()
-           || metadata.value("module", std::string{}) != "FlydslSdpaBwdPitchCopy"
-           || source.value("kind", std::string{}) != "kpack")
-        {
-            continue;
-        }
-        const auto library = source.value("library", std::string{});
-        const auto tocKey = source.value("toc_key", std::string{});
-        const auto sha256 = source.value("sha256", std::string{});
-        if(library.empty() || tocKey.empty() || sha256.empty())
-        {
-            continue;
-        }
-        PackedModuleSpec spec;
-        spec.archive = (kdpPath.parent_path() / library).lexically_normal();
-        std::error_code archiveEc;
-        if(!std::filesystem::is_regular_file(spec.archive, archiveEc))
-        {
-            continue;
-        }
-        spec.tocKey = tocKey;
-        spec.sha256 = sha256;
-        spec.label = entry.value("name", std::string("FlydslSdpaBwdPitchCopy"));
-        return spec;
     }
     return std::nullopt;
 }
@@ -168,36 +192,56 @@ std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition> bwdPitchCopyKernelD
     }
     static constexpr const char* REL_PATH
         = "HipGfx1250Sdpa/bwd_pitch_copy/gfx1250_bwd_pitch_copy.kdp.json";
-    std::vector<std::filesystem::path> candidates;
+    struct Candidate
+    {
+        std::filesystem::path kdpPath;
+        std::filesystem::path treeRoot;
+    };
+    std::vector<Candidate> candidates;
     if(!attention.treeRoot.empty())
     {
-        candidates.push_back(attention.treeRoot / REL_PATH);
+        candidates.push_back({attention.treeRoot / REL_PATH, attention.treeRoot});
+        candidates.push_back({attention.treeRoot / "gfx1250" / REL_PATH, attention.treeRoot});
     }
     if(!attention.originDirectory.empty())
     {
-        candidates.push_back(attention.originDirectory / "bwd_pitch_copy"
-                             / "gfx1250_bwd_pitch_copy.kdp.json");
-        candidates.push_back(attention.originDirectory.parent_path() / REL_PATH);
+        const auto attentionRoot
+            = attention.treeRoot.empty() ? attention.originDirectory : attention.treeRoot;
+        candidates.push_back(
+            {attention.originDirectory / "bwd_pitch_copy" / "gfx1250_bwd_pitch_copy.kdp.json",
+             attentionRoot});
+        if(!attention.treeRoot.empty())
+        {
+            candidates.push_back(
+                {attention.originDirectory.parent_path() / REL_PATH, attentionRoot});
+        }
     }
-    for(const auto& root :
-        hip_kernel_provider::kernel_ingestor_engine::descriptorSearchDirectories())
+    if(attention.treeRoot.empty())
     {
-        candidates.push_back(root / "gfx1250" / REL_PATH);
-        candidates.push_back(root / REL_PATH);
+        for(const auto& root :
+            hip_kernel_provider::kernel_ingestor_engine::descriptorSearchDirectories())
+        {
+            candidates.push_back({root / "gfx1250" / REL_PATH, root});
+            candidates.push_back({root / REL_PATH, root});
+        }
     }
     std::optional<PackedModuleSpec> spec;
-    std::error_code ec;
+    std::filesystem::path matchedKdpPath;
+    std::filesystem::path matchedTreeRoot;
     for(const auto& candidate : candidates)
     {
-        if(std::filesystem::is_regular_file(candidate, ec))
+        const auto verifiedKdp
+            = verifyContainedRegularFileWithoutLinks(candidate.kdpPath, candidate.treeRoot);
+        if(verifiedKdp.has_value())
         {
-            spec = parseBwdPitchCopyKdp(candidate);
+            spec = parseBwdPitchCopyKdp(*verifiedKdp, candidate.treeRoot);
             if(spec.has_value())
             {
+                matchedKdpPath = *verifiedKdp;
+                matchedTreeRoot = candidate.treeRoot;
                 break;
             }
         }
-        ec.clear();
     }
     if(!spec.has_value())
     {
@@ -205,10 +249,10 @@ std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition> bwdPitchCopyKernelD
     }
     hipdnn_plugin_sdk::ingestor::KernelDefinition def;
     def.name = spec->label.empty() ? std::string(symbol) : spec->label;
-    def.originDirectory = spec->archive.parent_path();
-    def.treeRoot = spec->archive.parent_path();
+    def.originDirectory = matchedKdpPath.parent_path();
+    def.treeRoot = matchedTreeRoot;
     def.source.kind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
-    def.source.library = spec->archive.filename().string();
+    def.source.library = spec->library;
     def.source.tocKey = spec->tocKey;
     def.source.symbol = symbol;
     def.source.sha256 = spec->sha256;
