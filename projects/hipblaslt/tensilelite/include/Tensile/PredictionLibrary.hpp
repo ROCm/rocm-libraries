@@ -268,10 +268,9 @@ namespace TensileLite
                 Task task(hardware, problem, *solution);
                 const bool hwMatch = (*(solution->hardwarePredicate))(hardware);
                 // With uniform summation order off, the filter stays
-                // hardwarePredicate && problemPredicate, plus device-scalar capability.
-                // The extra conjuncts in
-                // softwarePredicate() (taskPredicate, StreamK dynamic queue) are
-                // real filters, so they stay behind the check.
+                // hardwarePredicate && problemPredicate && taskPredicate (workspace, launch
+                // limits), plus device-scalar capability. The StreamK dynamic queue check in
+                // softwarePredicate() is a real filter, so it stays behind the check.
                 const bool swMatch = problem.getParams().uniformSummationOrder() != 0
                                          ? softwarePredicate(SolutionLibrarySearchType::DEFAULT,
                                                              task,
@@ -279,6 +278,7 @@ namespace TensileLite
                                                              *solution,
                                                              problem)
                                          : (*(solution->problemPredicate))(problem)
+                                               && (*(solution->taskPredicate))(task)
                                                && solution->deviceScalarAlphaSupported(problem);
                 const bool predicateMatch = hwMatch && swMatch;
 

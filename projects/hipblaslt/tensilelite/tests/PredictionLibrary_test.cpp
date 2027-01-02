@@ -41,6 +41,7 @@
 #include <Tensile/AMDGPUPredicates.hpp>
 #include <Tensile/ContractionLibrary.hpp>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/ContractionTaskPredicates.hpp>
 #include <Tensile/MLPClassification.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 
@@ -189,6 +190,72 @@ TEST(PredictionLibraryTest, DeviceScalarAlphaFiltersUnadvertisedSolutions)
     EXPECT_EQ(selected.front(), scalar);
     scalar->problemType.useScaleAlphaVec = 0;
     EXPECT_TRUE(lib.findTopSolutions(problem, hardware, 2).empty());
+}
+
+namespace
+{
+    // An auto split-K (GlobalSplitU -1) solution or its GlobalSplitU 1 twin.
+    std::shared_ptr<ContractionSolution> makeSplitKSolution(int index, int16_t globalSplitU)
+    {
+        auto solution                               = makeMappedSolution(index);
+        solution->sizeMapping.macroTile             = TensileLite::dim3(64, 64, 1);
+        solution->sizeMapping.depthU                = 64;
+        solution->sizeMapping.workGroupSize         = TensileLite::dim3(128, 1, 1);
+        solution->sizeMapping.globalSplitU          = globalSplitU;
+        solution->sizeMapping.globalAccumulation    = 2; // MultipleBuffer
+        solution->sizeMapping.workspaceSizePerElemC = 4;
+        solution->taskPredicate = std::make_shared<Predicates::Contraction::WorkspaceCheck>();
+        return solution;
+    }
+
+    // Few tiles and a deep K, so auto split-K resolves GlobalSplitU > 1.
+    ContractionProblemGemm makeDeepKProblem()
+    {
+        auto problem = ContractionProblemGemm::GEMM(
+            false, false, 64, 64, 65536, 64, 65536, 64, 1.0, false, 1);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setParams().setUniformSummationOrder(0);
+        return problem;
+    }
+}
+
+TEST(PredictionLibraryTest, WorkspaceCheckSkipsAutoSplitKWithoutWorkspace)
+{
+    // Exercise ranking without querying a physical GPU.
+    hip::HipAMDGPU hardware;
+    hardware.processor        = AMDGPU::Processor::gfx950;
+    hardware.computeUnitCount = 256;
+    hardware.deviceName       = "workspace-selection-test";
+    hardware.analyticalHardware
+        = std::make_shared<origami::hardware_t>(origami::hardware_t::architecture_t::gfx950,
+                                                256,
+                                                163840,
+                                                262144,
+                                                8,
+                                                1.0,
+                                                1.0,
+                                                1.0,
+                                                4000000,
+                                                1.2,
+                                                1,
+                                                std::make_tuple(0.0, 0.008, 0.0));
+
+    auto                                autoSplitK = makeSplitKSolution(0, -1);
+    auto                                noSplitK   = makeSplitKSolution(1, 1);
+    SolutionMap<ContractionSolution>    solutions{{0, autoSplitK}, {1, noSplitK}};
+    ContractionProblemPredictionLibrary lib;
+    loadPredictionLibrary({0, 1}, solutions, lib);
+    auto problem = makeDeepKProblem();
+    problem.setWorkspaceSize(autoSplitK->requiredWorkspaceSize(problem, hardware));
+    ASSERT_GT(problem.workspaceSize(), 0u);
+    ASSERT_EQ(noSplitK->requiredWorkspaceSize(problem, hardware), 0u);
+    EXPECT_EQ(lib.findTopSolutions(problem, hardware, 2).size(), 2u);
+
+    problem.setWorkspaceSize(0);
+    auto selected = lib.findTopSolutions(problem, hardware, 2);
+    ASSERT_EQ(selected.size(), 1u);
+    EXPECT_EQ(selected.front(), noSplitK);
 }
 
 TEST(PredictionLibraryTest, MlpDeviceScalarAlphaFiltersUnadvertisedSolutions)
