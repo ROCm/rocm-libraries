@@ -97,11 +97,23 @@ class LocalReadVALU(LocalRead):
             numVectorsPerTile = (kernel["ThreadTile%u"%tile01]//kernel["VectorWidthA"])
             numReadsPerVector = ceil((kernel["VectorWidthA"] * tP["bpe"]) / (blockWidth*4)) # bytes/register
 
+        # Packed sub-register fragments (blockWidth == 0.5, non-dot2 VALU
+        # path): the MAC consumes each pair of tile elements as the low
+        # and high halves of ONE register (op_sel half selection, e.g.
+        # FMA_F16_HPA_MAD_MIX). Consecutive reads therefore pair into one
+        # register: the plain load fills the low half, the D16_HI load
+        # fills the high half. (Previously every read used the plain
+        # zero-extending load and the destination index advanced by the
+        # fractional blockWidth, truncating back to the same register:
+        # the second read clobbered the first and the high half stayed
+        # zero, so three of the four 2x2-tile products multiplied by 0.)
+        packPairs = (not kernel["UseDotInstruction"]) and blockWidth == 0.5
+        elemIdx = 0
         for vIdx in range(0, numVectorsPerTile):
             for rIdx in range(0, int(numReadsPerVector)):
                 localReadCode = imod.add(Module("LocalRead%s Valu%u"%(tc,valuIdx)))
                 paramList     = []
-                destVgpr      = vgpr("Valu%s_X%u_I%u+%u"%(tc, bufferIdx, iui, valuIdx), blockWidth)
+                destVgpr      = vgpr("Valu%s_X%u_I%u+%u"%(tc, bufferIdx, iui, elemIdx//2), blockWidth) if packPairs else vgpr("Valu%s_X%u_I%u+%u"%(tc, bufferIdx, iui, valuIdx), blockWidth)
 
                 # paramList.append(destVgpr)
                 # paramList.append(vgpr("LocalReadAddr%s"%tc))
@@ -130,9 +142,10 @@ class LocalReadVALU(LocalRead):
                 if numOffsets == 2:
                     ds = DSModifiers(na=2, offset0=paramList[0], offset1=paramList[1])
                     srcAddr=vgpr("LocalReadAddr%s"%tc)
-                LocalReadX = instruction.getInst()
+                LocalReadX = instruction.getInst(highBits=(elemIdx % 2)) if packPairs else instruction.getInst()
                 self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode)
                 valuIdx += blockWidth
+                elemIdx += 1
 
                 # TODO - handle vector-load
                 with writer.allocTmpSgpr(1, tag="LocalReadVALU_tmpSgprInfo") as tmpSgprInfo:
