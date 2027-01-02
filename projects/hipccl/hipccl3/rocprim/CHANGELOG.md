@@ -14,6 +14,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 * Added support for nullary transform `rocprim::device_generate`.
 * Added `gfx90c` config support.
 * Added unit tests in `test_config_dispatch` for which tuned configs the device code of each kind of target compiles (recognized, unrecognized and generic architectures), and that the host always selects a config that the device code contains.
+* `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and their `_desc` variants accept `begin_bit` and `end_bit` for floating-point keys (`float`, `double`, `half`, `bfloat16`), as CUB does. The range selects bits of the order-preserving encoding of the key, and -0.0 and +0.0 are equal. Previously these calls returned `hipErrorInvalidValue`.
 
 ### Changed
 
@@ -34,6 +35,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 * Fixed device code for architectures that rocPRIM does not recognize (for example gfx902) compiling the tuned configs of every architecture, which made builds slow and could exceed the 64 KiB shared memory limit with configs tuned for gfx950. Only the fallback config is now compiled for them. Generic targets (for example `gfx10-3-generic`) still compile every config.
 * Fixed `gfx12-5-generic` builds being treated as RDNA4 instead of CDNA5, and `gfx11-7-generic`, `gfx12-5-generic` and `gfx13-generic` not being recognized as generic targets.
 * Fixed `rocprim::block_load_direct_blocked_cast` and `rocprim::block_store_direct_blocked_cast` violating strict aliasing when copying items through the vector type. With some compilers, this could make `rocprim::transform` and algorithms built on it, such as `hipcub::DeviceFor::ForEach`, merge sort and radix sort, write zeros instead of results for some items.
+* `rocprim::segmented_radix_sort_keys` and `rocprim::segmented_radix_sort_pairs` ignored `begin_bit` and `end_bit` for floating-point keys in short segments, which are sorted with a warp sort, and ordered those segments by the whole key.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
