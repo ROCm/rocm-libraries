@@ -1,0 +1,26 @@
+---
+include: rocblas_common.yaml
+
+# rocblas_internal_trsv_inverse_template is the solver behind rocblas_trsv_ex and its
+# batched forms. A negative incx reverses the caller's B in place, solves, and restores it.
+# N 35 and 200 take the remainder path (N % 128 != 0); 128 and 256 take the exact-block path.
+
+Definitions:
+  - &trsv_inverse_sizes
+    - { N:  35, lda:  35 }
+    - { N: 128, lda: 128 }
+    - { N: 200, lda: 210 }
+    - { N: 256, lda: 256 }
+
+Tests:
+- name: trsv_inverse_solve
+  category: quick
+  function: trsv_inverse_solve
+  precision: *single_double_precisions_complex_real
+  uplo: [ L, U ]
+  transA: [ N, T, C ]
+  diag: [ N, U ]
+  matrix_size: *trsv_inverse_sizes
+  incx: [ -3, -1, 2 ]
+
+...
