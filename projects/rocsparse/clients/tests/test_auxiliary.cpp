@@ -139,6 +139,60 @@ TEST(auxiliary_pre_checkin, HandleCreateComputeReady)
     ASSERT_EQ(rocsparse_destroy_handle(handle), rocsparse_status_success);
 }
 
+// An earlier HIP call that failed, and whose error the application did not
+// clear with hipGetLastError(), must not make handle creation fail, and stays
+// pending. With debug kernel launch, which rocsparse-test enables, handle
+// creation still reports that error, so the test disables it.
+TEST(auxiliary_pre_checkin, HandleCreateAfterUnrelatedHipError)
+{
+    struct state_guard
+    {
+        const int   debug_kernel_launch = rocsparse_state_debug_kernel_launch();
+        hipStream_t stream              = nullptr;
+
+        state_guard()
+        {
+            rocsparse_disable_debug_kernel_launch();
+        }
+        ~state_guard()
+        {
+            if(debug_kernel_launch != 0)
+            {
+                rocsparse_enable_debug_kernel_launch();
+            }
+            if(stream != nullptr)
+            {
+                (void)hipStreamDestroy(stream);
+            }
+            (void)hipGetLastError();
+        }
+    } guard;
+
+    const auto plant_error = []() {
+        int value = 0;
+        return hipDeviceGetAttribute(&value, static_cast<hipDeviceAttribute_t>(10003), 0);
+    };
+
+    const hipError_t error = plant_error();
+    ASSERT_NE(error, hipSuccess);
+    ASSERT_EQ(hipPeekAtLastError(), error);
+
+    rocsparse_handle handle;
+    ASSERT_EQ(rocsparse_create_handle(&handle), rocsparse_status_success);
+    ASSERT_NE(handle, nullptr);
+    EXPECT_EQ(hipPeekAtLastError(), error);
+    ASSERT_EQ(rocsparse_destroy_handle(handle), rocsparse_status_success);
+
+    ASSERT_EQ(hipStreamCreate(&guard.stream), hipSuccess);
+    ASSERT_EQ(plant_error(), error);
+    ASSERT_EQ(hipPeekAtLastError(), error);
+
+    ASSERT_EQ(rocsparse_handle_create(&handle, guard.stream, nullptr), rocsparse_status_success);
+    ASSERT_NE(handle, nullptr);
+    EXPECT_EQ(hipPeekAtLastError(), error);
+    ASSERT_EQ(rocsparse_handle_destroy(handle, nullptr), rocsparse_status_success);
+}
+
 TEST(auxiliary_pre_checkin, HandleCreateNullptr)
 {
     ASSERT_EQ(rocsparse_create_handle(nullptr), rocsparse_status_invalid_pointer);

@@ -99,9 +99,7 @@ _rocsparse_handle::_rocsparse_handle(hipStream_t user_stream)
 
         // Execute empty kernel for initialization
 
-        THROW_WITH_MESSAGE_IF_HIP_ERROR(hipGetLastError(), "prior to hipLaunchKernelGGL");
-        hipLaunchKernelGGL(init_kernel, dim3(1), dim3(1), 0, this->stream);
-        THROW_WITH_MESSAGE_IF_HIP_ERROR(hipGetLastError(), "'empty kernel scheduling failed'");
+        THROW_IF_HIPLAUNCHKERNELGGL_ERROR(init_kernel, dim3(1), dim3(1), 0, this->stream);
 
         // Execute memset for initialization
         THROW_IF_HIP_ERROR(hipMemsetAsync(sone, 0, sizeof(float) * 2, this->stream));
@@ -231,9 +229,7 @@ _rocsparse_handle::_rocsparse_handle()
 
         // Execute empty kernel for initialization
 
-        THROW_WITH_MESSAGE_IF_HIP_ERROR(hipGetLastError(), "prior to hipLaunchKernelGGL");
-        hipLaunchKernelGGL(init_kernel, dim3(1), dim3(1), 0, stream);
-        THROW_WITH_MESSAGE_IF_HIP_ERROR(hipGetLastError(), "'empty kernel scheduling failed'");
+        THROW_IF_HIPLAUNCHKERNELGGL_ERROR(init_kernel, dim3(1), dim3(1), 0, stream);
 
         // Execute memset for initialization
         THROW_IF_HIP_ERROR(rocsparse_hipMemsetAsync(sone, 0, sizeof(float) * 2, stream));
