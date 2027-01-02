@@ -282,6 +282,8 @@ void HeuristicPluginResourceManager::setDevicePropertiesOnAllHandles(
 
 std::vector<HeuristicPolicyInfo> HeuristicPluginResourceManager::getHeuristicPolicyInfos() const
 {
+    const std::lock_guard<std::mutex> lock(_policyInfosMutex);
+
     if(_cachedPolicyInfos)
     {
         return *_cachedPolicyInfos;

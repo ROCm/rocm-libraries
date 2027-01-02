@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -176,6 +177,11 @@ protected:
 private:
     std::unordered_map<hipdnnHeuristicHandle_t, const HeuristicPlugin*> _handleToPlugin;
     std::unordered_map<int64_t, hipdnnHeuristicHandle_t> _policyIdToHandle;
+
+    /// Guards the check and one-time fill of _cachedPolicyInfos in getHeuristicPolicyInfos(),
+    /// so concurrent calls cannot corrupt it. Not the class-static getMutex(), which is held
+    /// across getOrCreatePluginManager().
+    mutable std::mutex _policyInfosMutex;
     mutable std::optional<std::vector<HeuristicPolicyInfo>> _cachedPolicyInfos;
 };
 
