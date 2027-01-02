@@ -19,6 +19,14 @@ gtest_discover_tests(
     PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=6"
 )
 
+add_executable(hostnumerics-arithmetic-tests arithmetic_test.cpp)
+target_link_libraries(hostnumerics-arithmetic-tests PRIVATE roc::hostnumerics GTest::gtest_main)
+gtest_discover_tests(
+    hostnumerics-arithmetic-tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "hostnumerics."
+)
+
 add_executable(hostnumerics-axis-reduction-tests axis_reduction_test.cpp)
 target_link_libraries(hostnumerics-axis-reduction-tests PRIVATE roc::hostnumerics GTest::gtest_main)
 gtest_discover_tests(

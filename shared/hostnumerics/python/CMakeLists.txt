@@ -20,6 +20,7 @@ if(NOT nanobind_FOUND)
 endif()
 
 nanobind_add_module(hostnumerics-python NB_STATIC
+    src/arithmetic_bindings.cpp
     src/bindings.cpp
     src/block_dequantization_bindings.cpp
     src/core_bindings.cpp
