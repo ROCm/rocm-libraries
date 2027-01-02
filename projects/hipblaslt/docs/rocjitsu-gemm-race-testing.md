@@ -150,6 +150,10 @@ they check neither for races nor for one dispatch of the intended kernel. Each
 entry's `race_log_checked` field records whether the sweep checked the race log,
 and the summary line notes when it did not.
 
+Otherwise the race plugin keeps the options that a `--config` file gives it.
+`--race-options` adds or overrides options with a JSON object, for example
+`--race-options '{"lds_waw": true}'`.
+
 Use `--max-multiply-adds` to record cases above a work limit as `EXCLUDED`.
 The optional `--known-failures` file is a JSON array with
 `gfx_target_version`, `pci_id` (decimal), `cus`, `kernel`, `reason`,
