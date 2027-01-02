@@ -6,6 +6,7 @@
 #include "handle/Handle.hpp"
 #include "logging/Logging.hpp"
 
+#include <memory>
 namespace hipdnn_backend
 {
 
@@ -13,7 +14,10 @@ void HandleFactory::createHandle(hipdnnHandle_t* handle)
 {
     THROW_IF_NULL(handle, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER, "handle is null.");
 
-    *handle = new hipdnnHandle();
+    hipdnnHandle::ActiveHandleReservation reservation;
+    auto created = std::make_unique<hipdnnHandle>();
+    created->adoptActiveReservation(std::move(reservation));
+    *handle = created.release();
 
     HIPDNN_BACKEND_LOG_INFO("Created handle: {:p}", static_cast<void*>(*handle));
 }

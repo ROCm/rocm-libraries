@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "PlatformUtils.hpp"
+
 #include <filesystem>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <string>

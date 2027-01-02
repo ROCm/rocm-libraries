@@ -4,6 +4,26 @@
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/HkpSourceDigest.cmake")
 
+# _hkp_asm_sdpa_kernel_files(<out-files> <engine-dir> <track> <extension>...)
+# Forward and backward kernel files with each <extension> for every arch directory present
+# (same scope as codegen.py), not just configured arches. Globbed over the whole tree so a
+# new arch or kernel directory is caught when <track> is CONFIGURE_DEPENDS.
+function(_hkp_asm_sdpa_kernel_files _out_files _engine_dir _track)
+    set(_globs "")
+    foreach(_extension IN LISTS ARGN)
+        list(APPEND _globs "${_engine_dir}/asm/asm_kernels/*.${_extension}")
+    endforeach()
+    file(GLOB_RECURSE _kernel_files ${_track} ${_globs})
+    set(_kernels "")
+    foreach(_file IN LISTS _kernel_files)
+        file(RELATIVE_PATH _name "${_engine_dir}" "${_file}")
+        if(_name MATCHES "^asm/asm_kernels/[^/]+/fmha_v3_(fwd|bwd)/")
+            list(APPEND _kernels "${_file}")
+        endif()
+    endforeach()
+    set(${_out_files} "${_kernels}" PARENT_SCOPE)
+endfunction()
+
 # ============================================================================
 # hkp_asm_sdpa_revision(<out-revision> <engine-dir> [CONFIGURE_DEPENDS] [MANIFEST <file>])
 # ============================================================================
@@ -44,19 +64,8 @@ function(hkp_asm_sdpa_revision _out_revision _engine_dir)
         set(_track CONFIGURE_DEPENDS)
     endif()
 
-    # Forward and backward kernels and CSVs for every arch directory present (same scope as
-    # codegen.py), not just configured arches. Globbed over the whole tree so a new arch or
-    # kernel directory is caught by the CONFIGURE_DEPENDS glob.
-    file(GLOB_RECURSE _kernel_files ${_track}
-        "${_engine_dir}/asm/asm_kernels/*.csv"
-        "${_engine_dir}/asm/asm_kernels/*.co")
-    set(_kernels "")
-    foreach(_file IN LISTS _kernel_files)
-        file(RELATIVE_PATH _name "${_engine_dir}" "${_file}")
-        if(_name MATCHES "^asm/asm_kernels/[^/]+/fmha_v3_(fwd|bwd)/")
-            list(APPEND _kernels "${_file}")
-        endif()
-    endforeach()
+    # Forward and backward kernels and the CSVs codegen.py turns into config tables.
+    _hkp_asm_sdpa_kernel_files(_kernels "${_engine_dir}" "${_track}" csv co)
 
     # Sources that change which kernel runs or what it is given, in either direction.
     set(_sources
@@ -129,5 +138,30 @@ function(hkp_asm_sdpa_revision _out_revision _engine_dir)
     if(_arg_CONFIGURE_DEPENDS)
         # The calling directory's property: a function runs in its caller's directory.
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_inputs})
+    endif()
+endfunction()
+
+# ============================================================================
+# hkp_asm_sdpa_codegen_revision(<out-revision> <engine-dir> [CONFIGURE_DEPENDS])
+# ============================================================================
+# The ASM SDPA codegen revision hipDNN keys this engine's measured timings on (RFC 0026
+# §7.1): 16 hex digits over the forward and backward code objects, the only code the engine
+# runs. They are prebuilt AITER assembly that pack.py copies into the .kpack archives
+# unchanged, so no compiler in this build touches them, and the digest moves exactly when a
+# kernel is added, removed, renamed or replaced. The CSVs and sources decide which kernel
+# runs and how it is launched; they are the selector revision's alone.
+#
+# CONFIGURE_DEPENDS as for hkp_asm_sdpa_revision.
+function(hkp_asm_sdpa_codegen_revision _out_revision _engine_dir)
+    cmake_parse_arguments(PARSE_ARGV 2 _arg "CONFIGURE_DEPENDS" "" "")
+    set(_track "")
+    if(_arg_CONFIGURE_DEPENDS)
+        set(_track CONFIGURE_DEPENDS)
+    endif()
+    _hkp_asm_sdpa_kernel_files(_code_objects "${_engine_dir}" "${_track}" co)
+    hkp_source_digest(_revision "${_engine_dir}" ${_code_objects})
+    set(${_out_revision} "${_revision}" PARENT_SCOPE)
+    if(_arg_CONFIGURE_DEPENDS)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_code_objects})
     endif()
 endfunction()

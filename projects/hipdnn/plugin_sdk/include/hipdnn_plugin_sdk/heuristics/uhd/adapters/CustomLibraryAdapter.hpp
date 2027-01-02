@@ -5,11 +5,11 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
-#include <hipdnn_plugin_sdk/heuristics/uhd/Sha256.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/adapters/IUhdAdapter.hpp>
 
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 
 #include <cstddef>
@@ -65,7 +65,7 @@ inline bool artifactHashMatches(const std::filesystem::path& path, const std::st
         return false;
     }
 
-    const auto actual = sha256(bytes.data(), bytes.size());
+    const auto actual = hipdnn_data_sdk::utilities::sha256Hex(bytes.data(), bytes.size());
     if(actual != expectedHash)
     {
         HIPDNN_SDK_LOG_ERROR("CustomLibraryAdapter: model hash mismatch for "

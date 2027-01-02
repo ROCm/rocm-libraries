@@ -92,6 +92,7 @@ test_categories:
       - "hipdnn_public_backend_tests"
       - "hipdnn_backend_logging_shutdown_tests"
       - "hipdnn_public_frontend_tests"
+      - "hipdnn_public_frontend_dynamic_load_tests"
       # Build tree only: these smoke tests run CMake driver scripts rather than
       # installed gtest binaries, so they are absent from the installed
       # CTestTestfile.cmake. See tools/CMakeLists.txt.

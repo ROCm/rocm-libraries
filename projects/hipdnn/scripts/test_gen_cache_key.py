@@ -542,5 +542,51 @@ class TestDeterminism(unittest.TestCase):
         self.assertEqual(first, second)
 
 
+class TestCanonicalBytesAndPresenceEncoding(unittest.TestCase):
+    """Pin Hasher sink capture, String/[String] null tagging, and optional enum widening."""
+
+    def test_hasher_captures_canonical_bytes_into_optional_sink(self):
+        root = table(f"{NS}.Root", [field("alpha", "Int", 0)])
+        header = Emitter(schema([root]), f"{NS}.Root").emit()
+        self.assertIn("explicit Hasher(std::vector<uint8_t>* sink)", header)
+        self.assertIn("_sink->push_back(value);", header)
+
+    def test_scalar_and_vector_strings_tag_null_presence_before_length(self):
+        root = table(
+            f"{NS}.Root",
+            [
+                field("label", "String", 0),
+                field("tags", "Vector", 1, element="String"),
+            ],
+        )
+        body = function_bodies(Emitter(schema([root]), f"{NS}.Root").emit())[
+            ("hash", "Root")
+        ]
+        self.assertIn("hasher.tag(text != nullptr ? 1 : 0);", body)
+        self.assertIn("hasher.raw(static_cast<uint32_t>(text->size()));", body)
+        self.assertIn("hasher.tag(item != nullptr ? 1 : 0);", body)
+        self.assertIn("hasher.raw(static_cast<uint32_t>(item->size()));", body)
+        self.assertLess(
+            body.index("hasher.tag(item != nullptr ? 1 : 0);"),
+            body.index("hasher.raw(static_cast<uint32_t>(item->size()));"),
+        )
+
+    def test_optional_enum_scalar_widens_to_int64_like_required_enum(self):
+        mode_enum = {"name": f"{NS}.Mode", "underlying_type": {"base_type": "Byte"}}
+        root = table(
+            f"{NS}.Root",
+            [
+                field("opt_mode", "Byte", 0, index=0, optional=True),
+                field("req_mode", "Byte", 1, index=0, optional=False),
+            ],
+        )
+        body = function_bodies(
+            Emitter(schema([root], enums=[mode_enum]), f"{NS}.Root").emit()
+        )[("hash", "Root")]
+        self.assertIn("hasher.tag(optional ? 1 : 0);", body)
+        self.assertIn("hasher.raw(static_cast<int64_t>(*optional));", body)
+        self.assertIn("hasher.raw(static_cast<int64_t>(value->req_mode()));", body)
+
+
 if __name__ == "__main__":
     unittest.main()

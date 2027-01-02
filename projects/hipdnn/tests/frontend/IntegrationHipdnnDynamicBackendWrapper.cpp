@@ -118,6 +118,14 @@ TEST(TestHipdnnDynamicBackendWrapper, MissingStatusReturningSymbolsReturnVersion
               HIPDNN_STATUS_VERSION_MISMATCH);
     EXPECT_EQ(backend.getLoadedEnginePluginPathsExt(nullptr, nullptr, nullptr, nullptr),
               HIPDNN_STATUS_VERSION_MISMATCH);
+    EXPECT_EQ(backend.setCachePluginPathsExt(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE),
+              HIPDNN_STATUS_VERSION_MISMATCH);
+    EXPECT_EQ(backend.getLoadedCachePluginPathsExt(nullptr, nullptr, nullptr),
+              HIPDNN_STATUS_VERSION_MISMATCH);
+    EXPECT_EQ(backend.getCacheBackendCountExt(nullptr), HIPDNN_STATUS_VERSION_MISMATCH);
+    EXPECT_EQ(backend.getCacheBackendInfoExt(0, nullptr), HIPDNN_STATUS_VERSION_MISMATCH);
+    EXPECT_EQ(backend.setCacheConfigExt(nullptr), HIPDNN_STATUS_VERSION_MISMATCH);
+    EXPECT_EQ(backend.getCacheConfigExt(nullptr), HIPDNN_STATUS_VERSION_MISMATCH);
     EXPECT_EQ(backend.getHeuristicPolicyCount(nullptr, nullptr), HIPDNN_STATUS_VERSION_MISMATCH);
     EXPECT_EQ(backend.getHeuristicPolicyInfo(nullptr,
                                              0,

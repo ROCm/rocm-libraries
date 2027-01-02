@@ -97,6 +97,11 @@ HIPDNN_MAP_TO_ID(ResourceFailPlugin, -32);
 HIPDNN_MAP_TO_ID(CudnnCompatibilityV8Plugin, -33);
 HIPDNN_MAP_TO_ID(CudnnCompatibilityV8PluginContextFails, -34);
 
+// Cache-callback fakes: one plugin name, built twice, with distinct engine ids so only the
+// plugin name collides. See TestCacheCallbacksPlugin.cpp.
+HIPDNN_MAP_TO_ID(CacheCallbacksPlugin, -35);
+HIPDNN_MAP_TO_ID(CacheCallbacksDuplicatePlugin, -36);
+
 namespace hipdnn_tests::plugin_constants
 {
 // Engine names reported by the named test plugins. All are deliberately absent from

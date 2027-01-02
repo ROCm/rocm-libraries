@@ -126,6 +126,21 @@ add_test_plugin(${HIPDNN_TEST_PASS_BY_VALUE_PLUGIN_TARGET} TestPassByValuePlugin
 # device_buffers at execute, for host-scalar delivery verification.
 add_test_plugin(${HIPDNN_TEST_PASS_BY_VALUE_RECORDER_PLUGIN_TARGET} TestPassByValueRecorderPlugin.cpp)
 
+# Cache-callback fakes export hipdnnPluginSetCacheCallbacks and round-trip one entry through the
+# table. The duplicate is the same source under the same plugin name (own engine id), so the
+# backend must give the table to only one of them. They live in their own directory: tests that
+# load all of custom/ must not write their probe entry into the configured cache.
+foreach(_cache_plugin ${HIPDNN_TEST_CACHE_CALLBACKS_PLUGIN_TARGET}
+                      ${HIPDNN_TEST_CACHE_CALLBACKS_DUPLICATE_PLUGIN_TARGET})
+    set(${_cache_plugin}_OUTPUT_DIR "${HIPDNN_TEST_PLUGIN_DIR}/cache_callbacks")
+    set(${_cache_plugin}_INSTALL_DIR "${HIPDNN_TEST_PLUGIN_INSTALL_DIR}/cache_callbacks")
+endforeach()
+add_test_plugin(${HIPDNN_TEST_CACHE_CALLBACKS_PLUGIN_TARGET} TestCacheCallbacksPlugin.cpp)
+add_test_plugin(${HIPDNN_TEST_CACHE_CALLBACKS_DUPLICATE_PLUGIN_TARGET} TestCacheCallbacksPlugin.cpp)
+target_compile_definitions(
+    ${HIPDNN_TEST_CACHE_CALLBACKS_DUPLICATE_PLUGIN_TARGET} PRIVATE TEST_CACHE_CALLBACKS_DUPLICATE
+)
+
 # test_autotune_plugin supports the autotune workflow with global.benchmarking and test knobs
 add_test_plugin(${TEST_AUTOTUNE_PLUGIN_NAME} TestAutotunePlugin.cpp)
 

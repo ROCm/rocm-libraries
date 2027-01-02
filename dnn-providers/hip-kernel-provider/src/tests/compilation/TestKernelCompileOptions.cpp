@@ -2,6 +2,8 @@
 // SPDX-License-Identifier:  MIT
 
 #include "compilation/KernelCompileOptions.hpp"
+#include <algorithm>
+#include <cstddef>
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
@@ -212,6 +214,108 @@ TEST_F(TestKernelCompileOptions, UnlistedArchitecturesHaveNoArchFlags)
         EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_GFX115X=0")) << arch;
         EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_GFX120X=0")) << arch;
     }
+}
+
+namespace
+{
+
+const std::vector<std::string> BASE_OPTIONS_GFX942
+    = {"-std=c++17", "-nostdinc", "-nostdinc++", "--offload-arch=gfx942"};
+
+/// The name of each `-DNAME=VALUE` option after the base options, in emitted order.
+std::vector<std::string> defineNames(const std::vector<std::string>& options)
+{
+    std::vector<std::string> names;
+    for(size_t i = BASE_OPTIONS_GFX942.size(); i < options.size(); ++i)
+    {
+        const auto& option = options[i];
+        EXPECT_EQ(option.rfind("-D", 0), 0u) << option << " follows the base options";
+        names.push_back(option.substr(2, option.find('=') - 2));
+    }
+    return names;
+}
+
+std::vector<std::string> baseOptionsOf(const std::vector<std::string>& options)
+{
+    const auto count = std::min(options.size(), BASE_OPTIONS_GFX942.size());
+    return {options.begin(), options.begin() + static_cast<std::ptrdiff_t>(count)};
+}
+
+} // namespace
+
+TEST_F(TestKernelCompileOptions, EmitsHermeticBaseOptionsFirstInFixedOrder)
+{
+    setUpTestCase();
+
+    const std::vector<std::string> fromTensor
+        = KernelCompileOptions(_inputTensorAttrs, _deviceProps);
+    const std::vector<std::string> fromArch = KernelCompileOptions(std::string("gfx942"));
+
+    EXPECT_EQ(baseOptionsOf(fromTensor), BASE_OPTIONS_GFX942);
+    EXPECT_EQ(baseOptionsOf(fromArch), BASE_OPTIONS_GFX942);
+}
+
+TEST_F(TestKernelCompileOptions, EmitsDefinesSortedByName)
+{
+    setUpTestCase();
+
+    KernelCompileOptions options(_inputTensorAttrs, _deviceProps);
+    options.add("ZZ_LAST", 1);
+    options.add("HIP_PLUGIN_A0", 1);
+    options.add("AA_FIRST", std::string("x"));
+    options.add("HIP_PLUGIN_A", true);
+
+    const std::vector<std::string> emitted = options;
+    const auto names = defineNames(emitted);
+
+    ASSERT_FALSE(names.empty());
+    EXPECT_TRUE(std::is_sorted(names.begin(), names.end()));
+    EXPECT_EQ(names.front(), "AA_FIRST");
+    EXPECT_EQ(names.back(), "ZZ_LAST");
+
+    // Sorted by name, not by the whole option: "-DHIP_PLUGIN_A0=1" sorts before
+    // "-DHIP_PLUGIN_A=1" as a string, since '0' < '='.
+    const auto a = std::find(names.begin(), names.end(), "HIP_PLUGIN_A");
+    const auto a0 = std::find(names.begin(), names.end(), "HIP_PLUGIN_A0");
+    ASSERT_NE(a, names.end());
+    ASSERT_NE(a0, names.end());
+    EXPECT_TRUE(a < a0);
+}
+
+TEST(TestKernelCompileOptionsOrdering, SameDefinesInAnyInsertionOrderGiveIdenticalOptions)
+{
+    KernelCompileOptions forward(std::string("gfx942"));
+    forward.add("HIP_PLUGIN_ALPHA", 1);
+    forward.add("HIP_PLUGIN_BETA", std::string("float"));
+    forward.add("HIP_PLUGIN_GAMMA", true);
+    forward.add("HIP_PLUGIN_DELTA", 64);
+
+    KernelCompileOptions reversed(std::string("gfx942"));
+    reversed.add("HIP_PLUGIN_DELTA", 32);
+    reversed.add("HIP_PLUGIN_EPSILON", 7);
+    reversed.add("HIP_PLUGIN_GAMMA", false);
+    reversed.add("HIP_PLUGIN_BETA", std::string("float"));
+    reversed.add("HIP_PLUGIN_ALPHA", 1);
+    reversed.update("HIP_PLUGIN_DELTA", 64);
+    reversed.update("HIP_PLUGIN_GAMMA", true);
+    reversed.remove("HIP_PLUGIN_EPSILON");
+
+    const std::vector<std::string> forwardOptions = forward;
+    const std::vector<std::string> reversedOptions = reversed;
+    EXPECT_EQ(forwardOptions, reversedOptions);
+}
+
+TEST(TestKernelCompileOptionsOrdering, ReAddingADefineReplacesItsValue)
+{
+    KernelCompileOptions options(std::string("gfx942"));
+    options.add("HIP_PLUGIN_REPEATED", 1);
+    options.add("HIP_PLUGIN_REPEATED", 2);
+
+    const std::vector<std::string> emitted = options;
+    const auto names = defineNames(emitted);
+
+    EXPECT_EQ(std::count(names.begin(), names.end(), "HIP_PLUGIN_REPEATED"), 1);
+    EXPECT_NE(std::find(emitted.begin(), emitted.end(), "-DHIP_PLUGIN_REPEATED=2"), emitted.end());
 }
 
 };

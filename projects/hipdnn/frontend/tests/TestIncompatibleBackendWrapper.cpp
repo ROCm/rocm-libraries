@@ -310,3 +310,20 @@ TEST(TestIncompatibleBackendWrapper, BackendGetGlobalLogLevelExt)
     EXPECT_EQ(backendWrapper.backendGetGlobalLogLevelExt(nullptr),
               hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED);
 }
+
+TEST(TestIncompatibleBackendWrapper, CacheControlExt)
+{
+    IncompatibleBackendWrapper backendWrapper;
+    EXPECT_EQ(backendWrapper.setCachePluginPathsExt(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE),
+              hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED);
+    EXPECT_EQ(backendWrapper.getLoadedCachePluginPathsExt(nullptr, nullptr, nullptr),
+              hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED);
+    EXPECT_EQ(backendWrapper.getCacheBackendCountExt(nullptr),
+              hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED);
+    EXPECT_EQ(backendWrapper.getCacheBackendInfoExt(0, nullptr),
+              hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED);
+    EXPECT_EQ(backendWrapper.setCacheConfigExt(nullptr),
+              hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED);
+    EXPECT_EQ(backendWrapper.getCacheConfigExt(nullptr),
+              hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED);
+}

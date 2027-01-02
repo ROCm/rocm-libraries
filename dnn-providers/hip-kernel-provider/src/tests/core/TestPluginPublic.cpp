@@ -7,6 +7,7 @@
 #include <hipdnn_data_sdk/logging/LogLevel.hpp>
 #include <hipdnn_plugin_sdk/EnginePluginApi.h>
 #include <hipdnn_plugin_sdk/PluginApi.h>
+#include <hipdnn_plugin_sdk/PluginCache.hpp>
 
 TEST(TestPluginPublic, HipdnnPluginSetLogLevelSuccess)
 {
@@ -44,14 +45,21 @@ TEST(TestPluginPublic, HipdnnPluginGetApiVersionSuccess)
     const auto status = hipdnnPluginGetApiVersion(&version);
 
     ASSERT_EQ(status, hipdnnPluginStatus_t::HIPDNN_PLUGIN_STATUS_SUCCESS);
-    // The SDK's newest engine plugin API; the provider's schema guard keeps every engine that
-    // has not opted in at the 1.2.0 it declared before
+    // The SDK's newest engine plugin API, 1.8.0 for the cache callbacks; the provider's schema
+    // guard keeps every engine that has not opted in at the 1.2.0 it declared before
     // (TestContainer.PinsEveryEnginesDeclaredGraphSchema).
-    EXPECT_STREQ(version, "1.7.0");
+    EXPECT_STREQ(version, "1.8.0");
 }
 
 TEST(TestPluginPublic, HipdnnPluginGetApiVersionNullPtr)
 {
     const auto status = hipdnnPluginGetApiVersion(nullptr);
     EXPECT_EQ(status, hipdnnPluginStatus_t::HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+}
+
+// The provider exports the 1.8.0 cache callback entry point; a rejected table installs nothing.
+TEST(TestPluginPublic, HipdnnPluginSetCacheCallbacksRejectsNull)
+{
+    EXPECT_EQ(hipdnnPluginSetCacheCallbacks(nullptr), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_FALSE(hipdnn_plugin_sdk::plugin_cache::available());
 }

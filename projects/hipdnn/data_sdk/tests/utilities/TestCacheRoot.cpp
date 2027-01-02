@@ -174,6 +174,60 @@ TEST_F(TestCacheRoot, TildeUserCacheDirWarnsThatTheFormIsNotExpanded)
         << recorder.getRecordedLogsAsString();
 }
 
+TEST_F(TestCacheRoot, UnexpandableCacheDirPreservesFromEnvAndExpandHelperHandlesTilde)
+{
+    const auto fakeHome = makeUniqueTempDir();
+#if defined(__linux__)
+    const ScopedEnvironmentVariableSetter home("HOME", fakeHome.string());
+#else
+    const ScopedEnvironmentVariableSetter home("USERPROFILE", fakeHome.string());
+#endif
+    EXPECT_EQ(expandCacheRootPath("~/sub"), fakeHome / "sub");
+    EXPECT_TRUE(expandCacheRootPath("~hipdnn_no_such_user/sub").empty());
+    EXPECT_TRUE(expandCacheRootPath("").empty());
+
+    const ScopedEnvironmentVariableSetter cacheDir("HIPDNN_CACHE_DIR",
+                                                   "~hipdnn_no_such_user/cache");
+    const auto resolved = resolveCacheRoot();
+    EXPECT_TRUE(resolved.path.empty());
+    EXPECT_TRUE(resolved.fromEnv);
+}
+
+TEST_F(TestCacheRoot, ResolveCacheRootDoesNotCreateDirectoryAndSecureExecutionDisablesHomeExpansion)
+{
+    const auto fakeHome = makeUniqueTempDir();
+    const auto customDir = makeUniqueTempDir();
+    _cleanupPath = fakeHome;
+    std::filesystem::remove_all(fakeHome);
+    std::filesystem::remove_all(customDir);
+
+#if defined(__linux__)
+    const ScopedEnvironmentVariableSetter home("HOME", fakeHome.string());
+#else
+    const ScopedEnvironmentVariableSetter home("USERPROFILE", fakeHome.string());
+#endif
+    {
+        const ScopedEnvironmentVariableSetter clearDir("HIPDNN_CACHE_DIR", "");
+        const auto defaultResolved = resolveCacheRoot();
+        EXPECT_FALSE(defaultResolved.path.empty());
+        EXPECT_FALSE(defaultResolved.fromEnv);
+        EXPECT_FALSE(std::filesystem::exists(defaultResolved.path));
+    }
+
+    const ScopedEnvironmentVariableSetter setDir("HIPDNN_CACHE_DIR", customDir.string());
+    const auto envResolved = resolveCacheRoot();
+    EXPECT_EQ(envResolved.path, customDir);
+    EXPECT_TRUE(envResolved.fromEnv);
+    EXPECT_FALSE(std::filesystem::exists(customDir));
+
+    // Under secure execution (AT_SECURE), neither HIPDNN_CACHE_DIR nor HOME/~ may pick a root.
+    const auto secureResolved = detail::resolveCacheRootImpl(true);
+    EXPECT_TRUE(secureResolved.path.empty());
+    EXPECT_FALSE(secureResolved.fromEnv);
+    EXPECT_TRUE(detail::expandCacheRootPathImpl("~/sub", true).empty());
+    EXPECT_EQ(detail::expandCacheRootPathImpl(customDir.string(), true), customDir);
+    EXPECT_FALSE(std::filesystem::exists(fakeHome));
+}
 TEST_F(TestCacheRoot, CustomWritableDirIsUsedAndCreated)
 {
     const auto customDir = makeUniqueTempDir();

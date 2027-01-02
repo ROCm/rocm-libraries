@@ -119,6 +119,33 @@ uint32_t CodegenFixtureContainer::copyEngineIds(int64_t* engineIds,
     return TOTAL_ENGINES;
 }
 
+#ifdef CODEGEN_FIXTURE_REPORTS_REVISIONS
+hipdnnPluginStatus_t CodegenFixtureContainer::getEngineRevisions(int64_t engineId,
+                                                                 const char** selectorRevision,
+                                                                 const char** codegenRevision)
+{
+    switch(engineId)
+    {
+    case K_FIXTURE_ENGINE_ID:
+        *selectorRevision = K_FIXTURE_SELECTOR_REVISION;
+        *codegenRevision = K_FIXTURE_CODEGEN_REVISION;
+        return HIPDNN_PLUGIN_STATUS_SUCCESS;
+    case K_FIXTURE_NULL_REVISIONS_ID:
+        *selectorRevision = nullptr;
+        *codegenRevision = K_FIXTURE_CODEGEN_REVISION;
+        return HIPDNN_PLUGIN_STATUS_SUCCESS;
+    case K_FIXTURE_EMPTY_REVISIONS_ID:
+        *selectorRevision = K_FIXTURE_SELECTOR_REVISION;
+        *codegenRevision = "";
+        return HIPDNN_PLUGIN_STATUS_SUCCESS;
+    case K_FIXTURE_FAILING_REVISIONS_ID:
+        return HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR;
+    default:
+        return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
+    }
+}
+#endif
+
 CodegenFixtureEngineManager& CodegenFixtureContainer::getEngineManager()
 {
     return _engineManager;

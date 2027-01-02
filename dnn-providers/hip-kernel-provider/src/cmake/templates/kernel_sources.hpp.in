@@ -5,6 +5,7 @@
 #pragma once
 
 #include <string_view>
+#include <vector>
 
 @KERNEL_DECLARATIONS@
 
@@ -12,5 +13,8 @@
 {
 
     std::string_view getKernelSrc(const char* name);
+
+    void getKernelSrcList(std::vector<std::string_view> & sourceTexts,
+                          std::vector<const char*> & sourceNames);
 
 } // namespace hip_plugin

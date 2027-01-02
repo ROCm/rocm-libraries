@@ -18,6 +18,16 @@ find_package(Threads REQUIRED)
 
 add_executable(
     hipdnn_backend_tests
+    cache/MemoryCacheStore.cpp
+    cache/TestBackoffCacheStore.cpp
+    cache/TestCacheConfig.cpp
+    cache/TestCachePlacement.cpp
+    cache/TestCodeIdentity.cpp
+    cache/TestCacheStorePlugin.cpp
+    cache/TestCacheStoreContract.cpp
+    cache/TestFileCacheStore.cpp
+    cache/TestPluginCacheBridge.cpp
+    cache/TestUnifiedCache.cpp
     descriptors/TestBackendDescriptor.cpp
     descriptors/TestBlockScaleDequantizeOperationDescriptor.cpp
     descriptors/TestBlockScaleDequantizeOperationFromNode.cpp
@@ -106,6 +116,7 @@ add_executable(
     main.cpp
     TestBackendExecuteDeviceCheck.cpp
     TestEnginePluginResourceManager.cpp
+    TestEngineRevisions.cpp
     TestPluginResourceManagerExitHook.cpp
     TestExecutionPlanSerializationApi.cpp
     TestGraphAndPlanSerializationApi.cpp
@@ -143,6 +154,7 @@ add_executable(
     TestVersion.cpp
     utilities/TestEngineOrdering.cpp
 )
+target_include_directories(hipdnn_backend_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(
     hipdnn_backend_tests
@@ -152,6 +164,8 @@ target_link_libraries(
     hipdnn_backend_private
     hipdnn_test_sdk
     ${CMAKE_DL_LIBS}
+    # Access-list calls in TestFileCacheStore's Windows read-only case.
+    $<$<PLATFORM_ID:Windows>:advapi32>
 )
 
 # Standalone helper process for TestAutotuneRankingStore's cross-process cache cases.
@@ -186,12 +200,35 @@ target_compile_definitions(
     HIPDNN_AUTOTUNE_CROSS_PROCESS_HELPER_NAME="$<TARGET_FILE_NAME:hipdnn_autotune_cross_process_helper_test>"
 )
 
+# Standalone writer process for TestFileCacheStore.ConcurrentWritersLeaveWholeValues, spawned
+# (never forked from the multithreaded test binary) and resolved beside the test binary at run
+# time, as for the autotune helper above.
+add_executable(hipdnn_cache_store_helper_test cache/CacheStoreHelper.cpp)
+target_link_libraries(hipdnn_cache_store_helper_test Threads::Threads hipdnn_backend_private)
+target_compile_definitions(hipdnn_cache_store_helper_test PRIVATE HIPDNN_BACKEND_COMPILATION)
+target_compile_options(
+    hipdnn_cache_store_helper_test PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS}
+                                           ${HIPDNN_NO_RTTI_OPTIONS}
+)
+clang_tidy_check(hipdnn_cache_store_helper_test)
+set_target_properties(
+    hipdnn_cache_store_helper_test
+    PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+)
+add_dependencies(hipdnn_backend_tests hipdnn_cache_store_helper_test)
+install(TARGETS hipdnn_cache_store_helper_test RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+target_compile_definitions(
+    hipdnn_backend_tests PRIVATE
+    HIPDNN_CACHE_STORE_HELPER_NAME="$<TARGET_FILE_NAME:hipdnn_cache_store_helper_test>"
+)
+
 target_compile_definitions(
     hipdnn_backend_tests
     PRIVATE HIPDNN_BACKEND_COMPILATION TEST_PLUGIN1_NAME="${TEST_PLUGIN1_NAME}"
             TEST_PLUGIN2_NAME="${TEST_PLUGIN2_NAME}"
             TEST_NO_API_VERSION_PLUGIN_NAME="${TEST_NO_API_VERSION_PLUGIN_NAME}"
             TEST_ENGINE_PLUGIN1_NAME="${TEST_ENGINE_PLUGIN1_NAME}"
+            TEST_ENGINE_REVISIONS_FIXTURE_NAME="${TEST_ENGINE_REVISIONS_FIXTURE_NAME}"
             TEST_GOOD_HEURISTIC_PLUGIN_NAME="${TEST_GOOD_HEURISTIC_PLUGIN_NAME}"
             TEST_INCOMPLETE_HEURISTIC_API_PLUGIN_NAME="${TEST_INCOMPLETE_HEURISTIC_API_PLUGIN_NAME}"
             TEST_NO_OPTIONAL_HEURISTIC_PLUGIN_NAME="${TEST_NO_OPTIONAL_HEURISTIC_PLUGIN_NAME}"
@@ -280,38 +317,87 @@ install(TARGETS ${TEST_NO_API_VERSION_PLUGIN_NAME} LIBRARY DESTINATION ${HIPDNN_
 
 # A real, loadable engine plugin used by TestEnginePluginResourceManager.cpp, and
 # the only consumer of EnginePluginImpl.inl inside the main build; see
-# plugins/codegen_fixture/CodegenFixturePlugin.hpp for what it pins.
+# plugins/codegen_fixture/CodegenFixturePlugin.hpp for what it pins. Built twice:
+# the revisions variant's container also defines getEngineRevisions
+# (TestEngineRevisions.cpp).
 #
-# It gets its own codegen_fixture/ subdirectory because ${HIPDNN_TEST_PLUGIN_DIR}
-# holds a plugin that deliberately fails to load. Output directory, install
-# destination and rpath origin all take the suffix together, otherwise the
-# isolation holds in the build tree but not in the installed tree.
-set(CODEGEN_FIXTURE_OUTPUT_DIR "${HIPDNN_TEST_PLUGIN_DIR}/codegen_fixture")
-set(CODEGEN_FIXTURE_INSTALL_DIR "${HIPDNN_TEST_PLUGIN_INSTALL_DIR}/codegen_fixture")
+# Each gets its own subdirectory because ${HIPDNN_TEST_PLUGIN_DIR} holds a plugin
+# that deliberately fails to load, and a test loads each directory expecting one
+# plugin. Output directory, install destination and rpath origin all take the
+# suffix together, otherwise the isolation holds in the build tree but not in the
+# installed tree.
+set(${TEST_ENGINE_PLUGIN1_NAME}_FIXTURE_SUBDIR "codegen_fixture")
+set(${TEST_ENGINE_REVISIONS_FIXTURE_NAME}_FIXTURE_SUBDIR "codegen_fixture_revisions")
 
-add_library(${TEST_ENGINE_PLUGIN1_NAME} SHARED plugins/codegen_fixture/CodegenFixturePlugin.cpp
-                                               plugins/codegen_fixture/CodegenFixturePluginPublic.cpp
-)
-target_link_libraries(${TEST_ENGINE_PLUGIN1_NAME} PRIVATE hipdnn_data_sdk hipdnn_flatbuffers_sdk
-                                                          hipdnn_plugin_sdk hip::host
-)
-set_target_properties(${TEST_ENGINE_PLUGIN1_NAME} PROPERTIES CXX_VISIBILITY_PRESET hidden)
-target_compile_options(${TEST_ENGINE_PLUGIN1_NAME} PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
-target_compile_definitions(${TEST_ENGINE_PLUGIN1_NAME} PRIVATE HIPDNN_COMPONENT_NAME="codegenFixture")
-clang_tidy_check(${TEST_ENGINE_PLUGIN1_NAME})
-add_dependencies(hipdnn_backend_tests ${TEST_ENGINE_PLUGIN1_NAME})
+foreach(_fixture ${TEST_ENGINE_PLUGIN1_NAME} ${TEST_ENGINE_REVISIONS_FIXTURE_NAME})
+    set(_fixture_output_dir "${HIPDNN_TEST_PLUGIN_DIR}/${${_fixture}_FIXTURE_SUBDIR}")
+    set(_fixture_install_dir "${HIPDNN_TEST_PLUGIN_INSTALL_DIR}/${${_fixture}_FIXTURE_SUBDIR}")
 
-set_target_properties(
-    ${TEST_ENGINE_PLUGIN1_NAME}
-    PROPERTIES
-        LIBRARY_OUTPUT_DIRECTORY "${CODEGEN_FIXTURE_OUTPUT_DIR}"
-        RUNTIME_OUTPUT_DIRECTORY "${CODEGEN_FIXTURE_OUTPUT_DIR}"
-        ARCHIVE_OUTPUT_DIRECTORY "${CODEGEN_FIXTURE_OUTPUT_DIR}"
-        THEROCK_INSTALL_RPATH_ORIGIN "${CODEGEN_FIXTURE_INSTALL_DIR}"
+    add_library(${_fixture} SHARED plugins/codegen_fixture/CodegenFixturePlugin.cpp
+                                   plugins/codegen_fixture/CodegenFixturePluginPublic.cpp
+    )
+    target_link_libraries(${_fixture} PRIVATE hipdnn_data_sdk hipdnn_flatbuffers_sdk
+                                              hipdnn_plugin_sdk hip::host
+    )
+    set_target_properties(${_fixture} PROPERTIES CXX_VISIBILITY_PRESET hidden)
+    target_compile_options(${_fixture} PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+    target_compile_definitions(${_fixture} PRIVATE HIPDNN_COMPONENT_NAME="codegenFixture")
+    clang_tidy_check(${_fixture})
+    add_dependencies(hipdnn_backend_tests ${_fixture})
+
+    set_target_properties(
+        ${_fixture}
+        PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${_fixture_output_dir}"
+            RUNTIME_OUTPUT_DIRECTORY "${_fixture_output_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY "${_fixture_output_dir}"
+            THEROCK_INSTALL_RPATH_ORIGIN "${_fixture_install_dir}"
+    )
+
+    install(TARGETS ${_fixture} LIBRARY DESTINATION ${_fixture_install_dir}
+            RUNTIME DESTINATION ${_fixture_install_dir}
+    )
+endforeach()
+target_compile_definitions(
+    ${TEST_ENGINE_REVISIONS_FIXTURE_NAME} PRIVATE CODEGEN_FIXTURE_REPORTS_REVISIONS
 )
 
-install(TARGETS ${TEST_ENGINE_PLUGIN1_NAME} LIBRARY DESTINATION ${CODEGEN_FIXTURE_INSTALL_DIR}
-        RUNTIME DESTINATION ${CODEGEN_FIXTURE_INSTALL_DIR}
+# Cache-store plugin fixtures (RFC 0026 §8.3)
+foreach(_cs_fixture ${TEST_CACHE_STORE_PLUGIN_NAME} ${TEST_CACHE_STORE_DUPLICATE_PLUGIN_NAME})
+    set(_cs_output_dir "${HIPDNN_TEST_PLUGIN_DIR}/cache_store_fixture")
+    set(_cs_install_dir "${HIPDNN_TEST_PLUGIN_INSTALL_DIR}/cache_store_fixture")
+
+    add_library(
+        ${_cs_fixture} SHARED plugins/cache_store_fixture/CacheStoreFixturePlugin.cpp
+                              cache/MemoryCacheStore.cpp
+    )
+    target_include_directories(${_cs_fixture} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+                                                      ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    )
+    target_link_libraries(${_cs_fixture} PRIVATE hipdnn_data_sdk hipdnn_plugin_sdk)
+    set_target_properties(${_cs_fixture} PROPERTIES CXX_VISIBILITY_PRESET hidden)
+    target_compile_options(
+        ${_cs_fixture} PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS} ${HIPDNN_NO_RTTI_OPTIONS}
+    )
+    target_compile_definitions(${_cs_fixture} PRIVATE HIPDNN_COMPONENT_NAME="cacheStoreFixture")
+    clang_tidy_check(${_cs_fixture})
+    add_dependencies(hipdnn_backend_tests ${_cs_fixture})
+
+    set_target_properties(
+        ${_cs_fixture}
+        PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${_cs_output_dir}"
+            RUNTIME_OUTPUT_DIRECTORY "${_cs_output_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY "${_cs_output_dir}"
+            THEROCK_INSTALL_RPATH_ORIGIN "${_cs_install_dir}"
+    )
+
+    install(TARGETS ${_cs_fixture} LIBRARY DESTINATION ${_cs_install_dir}
+            RUNTIME DESTINATION ${_cs_install_dir}
+    )
+endforeach()
+target_compile_definitions(
+    ${TEST_CACHE_STORE_DUPLICATE_PLUGIN_NAME} PRIVATE CACHE_STORE_FIXTURE_DUPLICATE
 )
 
 # Add dependencies on test plugins built in tests/test_plugins/

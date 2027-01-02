@@ -12,6 +12,7 @@ add_executable(
     IntegrationBackendDescriptor.cpp
     IntegrationBackendExecuteApi.cpp
     IntegrationConvDgradHugeStride.cpp
+    IntegrationCacheControlExt.cpp
     IntegrationConvOperationDescriptorApi.cpp
     IntegrationGraphDescriptorApi.cpp
     IntegrationEngineApi.cpp
@@ -23,6 +24,7 @@ add_executable(
     IntegrationHandleApi.cpp
     IntegrationKnobsApi.cpp
     IntegrationLoggingPipeline.cpp
+    IntegrationPluginCacheCallbacks.cpp
     IntegrationPluginLoading.cpp
     IntegrationPluginLogLevel.cpp
     IntegrationPluginReloadHandleDestroyedAtExit.cpp
@@ -73,6 +75,8 @@ target_compile_definitions(
             TEST_MALFORMED_VERSION_PLUGIN_NAME="${HIPDNN_TEST_MALFORMED_VERSION_PLUGIN_TARGET}"
             TEST_VERSION_ZERO_PLUGIN_NAME="${HIPDNN_TEST_VERSION_ZERO_PLUGIN_TARGET}"
             TEST_PASS_BY_VALUE_PLUGIN_NAME="${HIPDNN_TEST_PASS_BY_VALUE_PLUGIN_TARGET}"
+            TEST_CACHE_CALLBACKS_PLUGIN_NAME="${HIPDNN_TEST_CACHE_CALLBACKS_PLUGIN_TARGET}"
+            TEST_CACHE_CALLBACKS_DUPLICATE_PLUGIN_NAME="${HIPDNN_TEST_CACHE_CALLBACKS_DUPLICATE_PLUGIN_TARGET}"
             TEST_GOOD_HEURISTIC_PLUGIN_NAME="${TEST_GOOD_HEURISTIC_PLUGIN_NAME}"
 )
 
@@ -98,6 +102,10 @@ add_dependencies(
     ${HIPDNN_TEST_MALFORMED_VERSION_PLUGIN_TARGET}
     ${HIPDNN_TEST_VERSION_ZERO_PLUGIN_TARGET}
     ${HIPDNN_TEST_PASS_BY_VALUE_PLUGIN_TARGET}
+    ${HIPDNN_TEST_CACHE_CALLBACKS_PLUGIN_TARGET}
+    ${HIPDNN_TEST_CACHE_CALLBACKS_DUPLICATE_PLUGIN_TARGET}
+    ${TEST_CACHE_STORE_PLUGIN_NAME}
+    ${TEST_CACHE_STORE_DUPLICATE_PLUGIN_NAME}
     test_good_heuristic_plugin
 )
 

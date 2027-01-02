@@ -37,6 +37,7 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/GenericPlan.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
+#include <hipdnn_plugin_sdk/ingestor/MakeEngine.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
@@ -53,8 +54,8 @@
 
 /**
  * @file TestKernelIngestorEngine.cpp
- * @brief Tests registerNativeIngestorSymbols(), makePointwiseAddEngine() and the computed
- *        execution plan serialization note;
+ * @brief Tests registerNativeIngestorSymbols(), makePointwiseAddEngine(), the computed
+ *        execution plan serialization note and engineRevisions();
  *        GenericEngine itself is covered by the SDK's suite. The ingestor engine tests go
  *        through Container and EngineManager, since makePointwiseAddEngine() takes no
  *        injectable seams.
@@ -670,6 +671,191 @@ TEST(TestKernelIngestorEngine, WithComputedBehaviorNotesAddsTheNoteOnce)
     mixed.engine.behaviorNotes = {RUNTIME_COMPILATION_NOTE};
     EXPECT_EQ(withComputedBehaviorNotes(mixed).engine.behaviorNotes,
               std::vector<int32_t>{RUNTIME_COMPILATION_NOTE});
+}
+
+// `set` with every launch of every kernel, its slots' included, recorded by a code-object digest
+// as the packager records a kpack entry.
+DescriptorSet withRecordedCodeObjects(DescriptorSet set)
+{
+    using hipdnn_plugin_sdk::ingestor::KernelDescriptorPack;
+    const auto record = [](std::vector<KernelDescriptorPack>& packs) {
+        for(auto& pack : packs)
+        {
+            for(auto& kernel : pack.kernels)
+            {
+                kernel.source.sha256 = std::string(64, 'a');
+                for(auto& launch : kernel.sources)
+                {
+                    launch.second.sha256 = std::string(64, 'b');
+                }
+            }
+        }
+    };
+    record(set.packs);
+    for(auto& slot : set.slots)
+    {
+        record(slot.packs);
+    }
+    return set;
+}
+
+void expectDescriptorRevisions(const DescriptorSet& set)
+{
+    const auto revisions = engineRevisions(set);
+    ASSERT_TRUE(revisions.has_value());
+    EXPECT_EQ(revisions->selector, hipdnn_plugin_sdk::ingestor::engineSelectorRevision(set));
+    EXPECT_EQ(revisions->codegen, hipdnn_plugin_sdk::ingestor::engineCodegenRevision(set));
+}
+
+TEST(TestKernelIngestorEngine, EngineRevisionsAreTheDescriptorRevisionsWhenEveryLaunchIsRecorded)
+{
+    const DescriptorSet unslotted
+        = setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch);
+    {
+        SCOPED_TRACE("unslotted");
+        expectDescriptorRevisions(withRecordedCodeObjects(unslotted));
+    }
+    {
+        SCOPED_TRACE("slotted");
+        expectDescriptorRevisions(withRecordedCodeObjects(slottedFrom(unslotted)));
+    }
+    {
+        SCOPED_TRACE("multi-launch");
+        expectDescriptorRevisions(withRecordedCodeObjects(multiLaunchSet(CONV_FWD.dispatch)));
+    }
+}
+
+TEST(TestKernelIngestorEngine, NoEngineRevisionsWhenSomeLaunchIsNotARecordedCodeObject)
+{
+    // Compiled at plan-build time: neither digest sees its source or the runtime compiler.
+    const DescriptorSet mixed = withRecordedCodeObjects(setWithKernels(
+        {{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK, KernelSourceKind::EMBEDDED_SOURCE}},
+        CONV_FWD.dispatch));
+    EXPECT_FALSE(engineRevisions(mixed).has_value());
+
+    // A kpack entry without its digest: engineCodegenRevision would hash an empty string.
+    DescriptorSet undigested = withRecordedCodeObjects(
+        setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+    undigested.packs.back().kernels.front().source.sha256.clear();
+    EXPECT_FALSE(engineRevisions(undigested).has_value());
+
+    // One slot's kernel.
+    DescriptorSet embedded
+        = setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch);
+    embedded.packs.back().kernels.front().source.kind = KernelSourceKind::EMBEDDED_SOURCE;
+    EXPECT_FALSE(engineRevisions(withRecordedCodeObjects(slottedFrom(embedded))).has_value());
+
+    // One launch of a multi-launch kernel; its unused `source` stays a recorded kpack entry, so
+    // a check that read `source` instead of the launches would accept the set.
+    DescriptorSet multi = multiLaunchSet(CONV_FWD.dispatch);
+    multi.packs.front().kernels.front().sources["merge"].kind = KernelSourceKind::EMBEDDED_SOURCE;
+    EXPECT_FALSE(engineRevisions(withRecordedCodeObjects(multi)).has_value());
+}
+
+TEST(TestKernelIngestorEngine, NoEngineRevisionsWhenTheSelectorCannotBeDigested)
+{
+    DescriptorSet set
+        = withRecordedCodeObjects(setWithKernels({{KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+    // An adapter with no selector code, which engineSelectorRevision throws on.
+    set.heuristic.emplace().adapter = static_cast<hipdnn_plugin_sdk::ingestor::UhdAdapter>(99);
+    EXPECT_FALSE(engineRevisions(set).has_value());
+}
+
+TEST(TestKernelIngestorEngine, EngineRevisionsTrackMissingArtifactsAndDeclineUnidentifiedOnes)
+{
+    DescriptorSet unhashed
+        = withRecordedCodeObjects(setWithKernels({{KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+    auto& ranker = unhashed.heuristic.emplace();
+    ranker.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::TREE_DATA;
+    ranker.modelArtifactPath = "/nonexistent/hipdnn_test_missing_model.bin";
+    EXPECT_FALSE(engineRevisions(unhashed).has_value());
+
+    DescriptorSet awaiting = unhashed;
+    awaiting.heuristic->modelHash = std::string(64, 'a');
+    const auto awaitingRev = engineRevisions(awaiting);
+    ASSERT_TRUE(awaitingRev.has_value());
+    EXPECT_NE(awaitingRev->selector, hipdnn_plugin_sdk::ingestor::engineSelectorRevision(awaiting));
+}
+
+TEST(TestKernelIngestorEngine,
+     EngineRevisionsAppendFeatureSemanticsForTopOrSlotRankersAndCanonicalizeAwaitingIds)
+{
+    const std::string expectedFsrSuffix
+        = ";fsr=" + std::to_string(hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION);
+
+    // Top-level fallback ranker with featuresSignature.
+    {
+        DescriptorSet topFallback = withRecordedCodeObjects(
+            setWithKernels({{KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+        auto& ranker = topFallback.heuristic.emplace();
+        ranker.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::LINEAR_DATA;
+        ranker.featuresSignature = {nlohmann::json("sig_v2")};
+        const auto rev = engineRevisions(topFallback);
+        ASSERT_TRUE(rev.has_value());
+        EXPECT_EQ(rev->selector,
+                  hipdnn_plugin_sdk::ingestor::engineSelectorRevision(topFallback)
+                      + expectedFsrSuffix);
+    }
+
+    // Top-level metric-keyed ranker with featuresSignature.
+    {
+        DescriptorSet topMetric = withRecordedCodeObjects(
+            setWithKernels({{KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+        hipdnn_plugin_sdk::ingestor::HeuristicDescriptor ranker;
+        ranker.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::LINEAR_DATA;
+        ranker.featuresSignature = {nlohmann::json("sig_v2")};
+        topMetric.heuristicsByMetric["tflops"]["gfx942"] = ranker;
+        const auto rev = engineRevisions(topMetric);
+        ASSERT_TRUE(rev.has_value());
+        EXPECT_EQ(rev->selector,
+                  hipdnn_plugin_sdk::ingestor::engineSelectorRevision(topMetric)
+                      + expectedFsrSuffix);
+    }
+
+    // Slot-level ranker with featuresSignature.
+    {
+        DescriptorSet slotted = withRecordedCodeObjects(slottedFrom(setWithKernels(
+            {{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch)));
+        ASSERT_FALSE(slotted.slots.empty());
+        hipdnn_plugin_sdk::ingestor::HeuristicDescriptor slotRanker;
+        slotRanker.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::LINEAR_DATA;
+        slotRanker.featuresSignature = {nlohmann::json("slot_sig_v2")};
+        slotted.slots.front().heuristicsByMetric["tflops"]["gfx942"] = slotRanker;
+        const auto rev = engineRevisions(slotted);
+        ASSERT_TRUE(rev.has_value());
+        EXPECT_EQ(rev->selector,
+                  hipdnn_plugin_sdk::ingestor::engineSelectorRevision(slotted) + expectedFsrSuffix);
+    }
+
+    // Duplicate and reordered missing-artifact rankers produce identical ";awaiting=" suffixes.
+    const auto makeMissingRanker = [](uint8_t tag) {
+        hipdnn_plugin_sdk::ingestor::HeuristicDescriptor r;
+        r.id.fill(tag);
+        r.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::TREE_DATA;
+        r.modelArtifactPath = "/nonexistent/hipdnn_test_missing_model.bin";
+        r.modelHash = std::string(64, static_cast<char>('a' + (tag % 6)));
+        return r;
+    };
+    DescriptorSet orderA = withRecordedCodeObjects(slottedFrom(
+        setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch)));
+    orderA.heuristicsByMetric["tflops"]["gfx942"] = makeMissingRanker(2);
+    orderA.heuristicsByMetric["latency"]["gfx942"] = makeMissingRanker(1);
+    orderA.slots.front().heuristic = makeMissingRanker(2);
+
+    DescriptorSet orderB = withRecordedCodeObjects(slottedFrom(
+        setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch)));
+    orderB.heuristicsByMetric["tflops"]["gfx90a"] = makeMissingRanker(1);
+    orderB.slots.front().heuristic = makeMissingRanker(2);
+
+    const auto revA = engineRevisions(orderA);
+    const auto revB = engineRevisions(orderB);
+    ASSERT_TRUE(revA.has_value());
+    ASSERT_TRUE(revB.has_value());
+    const auto awaitingPosA = revA->selector.find(";awaiting=");
+    const auto awaitingPosB = revB->selector.find(";awaiting=");
+    ASSERT_NE(awaitingPosA, std::string::npos);
+    ASSERT_NE(awaitingPosB, std::string::npos);
+    EXPECT_EQ(revA->selector.substr(awaitingPosA), revB->selector.substr(awaitingPosB));
 }
 
 TEST(TestKernelIngestorEngine, ReportsTheSerializationNoteOnlyOnSaveableEngines)
