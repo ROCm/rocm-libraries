@@ -5,6 +5,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ## (Unreleased) rocALUTION 4.2.0
 
 ### Resolved issues
+* Fixed `LocalMatrix::ICFactorize()` on the HIP backend reporting success when a diagonal entry is missing or a pivot becomes zero. It now reports the breakdown and terminates the program as on the host, instead of passing an invalid factor to the solve.
 * Fixed `LocalMatrix::ZeroBlockPermutation()` treating an explicitly stored zero on the diagonal as nonzero. It now moves that row to the last block just as it does for a missing diagonal, including when used by `DiagJacobiSaddlePointPrecond`.
 * Fixed `LocalMatrix::Permute()` on HIP selecting a column permutation kernel with too little storage when the longest CSR row moved to the last position. This could corrupt the matrix or cause a GPU memory fault.
 * The `LU` direct solver now reports a fatal error during `Build()` on a zero pivot instead of returning an invalid solution. LU still runs without pivoting.
