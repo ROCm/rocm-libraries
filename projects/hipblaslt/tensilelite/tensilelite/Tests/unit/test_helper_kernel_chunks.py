@@ -1,12 +1,16 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Chunked helper-kernel compile.
+"""How buildSourceCodeObjectFiles compiles the helper kernels: chunked, or with assembly helpers.
 
 writeHelpers splits the helper kernels into chunks by a hash of their names, each with a header
 holding only what its kernels need; compileHelperChunks compiles the chunks with the driver's own
 compile jobs in parallel and links them with its link and bundle jobs; buildSourceCodeObjectFiles
-compiles Kernels.cpp in one piece if anything in that fails."""
+compiles Kernels.cpp in one piece if anything in that fails.
+
+An architecture with helper kernels generated in assembly (helper_asm/<gfx>/, e.g. the
+PostGSU kernels of KernelWriterConversionAsm) compiles Kernels.cpp in one piece instead,
+assembling those kernels for itself and linking them into its own code object."""
 
 import os
 import re
@@ -550,3 +554,125 @@ def test_real_writers_conversion_kernels_compile_in_chunks_without_the_activatio
     assert "chunked compile failed" not in capsys.readouterr().out
     assert sum("PostGSU16" in name for name in onePiece) == 6  # GroupedGemm on and off
     assert chunked == onePiece
+
+
+# Helper kernels generated in assembly (helper_asm/<gfx>/<kernel>.s): each architecture with
+# them assembles them and links them into its own code object, compiling Kernels.cpp in one
+# piece; the other architectures compile together as before.
+
+
+@pytest.fixture
+def recordedCompiler(monkeypatch):
+    """A Compiler whose commands are recorded instead of run. Returns (compiler, commands)."""
+    from tensilelite.Common import SemanticVersion
+    from tensilelite.Toolchain import Component
+
+    monkeypatch.setattr(Component, "_getVersion", lambda *a, **k: SemanticVersion(1, 2, 3))
+    monkeypatch.delenv("Tensile_CXX_COMPILER_LAUNCHER", raising=False)
+    commands = []
+    monkeypatch.setattr(Component, "_invoke", lambda args, desc="": commands.append(list(args)) or b"")
+    return Compiler("/x/amdclang++", "sha1"), commands
+
+
+def test_device_link_inputs_and_assembly_retargeted_to_steppings(recordedCompiler, tmp_path):
+    """Device objects go to the offload linker. A source shared by the architectures of one ISA
+    names one of them: a stepping assembles a copy that names it, as the assembler requires."""
+    compiler, commands = recordedCompiler
+    compiler("inc", ["gfx1250"], "Kernels.cpp", "Kernels.o", deviceLinkInputs=["a.o", "b.o"])
+    compiler("inc", ["gfx1250"], "Kernels.cpp", "Kernels.o")
+    withInputs, without = commands
+    assert without[-4:] == ["Kernels.cpp", "-c", "-o", "Kernels.o"]
+    assert withInputs == (without[:-4] + ["-Xoffload-linker", "a.o", "-Xoffload-linker", "b.o"]
+                          + without[-4:])
+
+    src = tmp_path / "k.s"
+    src.write_text('.amdgcn_target "amdgcn-amd-amdhsa--gfx1250"\n')
+    (tmp_path / "strict").mkdir()
+    compiler.assemble("gfx1250", str(src), str(tmp_path / "k.o"))
+    compiler.assemble("gfx1250-strict", str(src), str(tmp_path / "strict" / "k.o"))
+    copy = tmp_path / "strict" / "k.s"
+    assert commands[2:] == [
+        ["/x/amdclang++", "-x", "assembler", "-target", "amdgcn-amd-amdhsa", "-mcpu=gfx1250",
+         "-c", str(src), "-o", str(tmp_path / "k.o")],
+        ["/x/amdclang++", "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
+         "-mcpu=gfx1250-strict", "-c", str(copy), "-o", str(tmp_path / "strict" / "k.o")],
+    ]
+    assert copy.read_text() == '.amdgcn_target "amdgcn-amd-amdhsa--gfx1250-strict"\n'
+    assert src.read_text() == '.amdgcn_target "amdgcn-amd-amdhsa--gfx1250"\n'
+
+
+class _AsmStubCompiler:
+    """Records compiles and assemblies; an object holds the archs it was compiled for."""
+
+    launcher = []
+    default_args = []
+    path = None
+
+    def __init__(self, objDir):
+        self.objDir = objDir
+        self.compiles = []
+        self.assembled = []
+
+    def __call__(self, includeDir, archs, kernelPath, objPath, pch_path=None, deviceLinkInputs=()):
+        self.compiles.append((tuple(archs), Path(objPath).name,
+                              tuple(Path(p).name for p in deviceLinkInputs)))
+        Path(objPath).write_text("\n".join(archs))
+
+    def assemble(self, target, srcPath, destPath):
+        self.assembled.append((target, Path(srcPath).name, Path(destPath).relative_to(self.objDir)))
+        Path(destPath).write_text(Path(srcPath).read_text())
+
+
+class _AsmStubBundler:
+    def targets(self, objPath):
+        archs = Path(objPath).read_text().splitlines()
+        return ["host-x86_64-unknown-linux", *(f"hipv4-amdgcn-amd-amdhsa--{a}" for a in archs)]
+
+    def __call__(self, target, objPath, coPathRaw):
+        Path(coPathRaw).write_text(Path(objPath).name)
+
+
+@pytest.mark.parametrize(
+    "archs, assembled, compiles, codeObjects",
+    [
+        # Only the arch of the assembly helpers' gfx links them; the others keep one compile.
+        (["gfx942", "gfx1250"],
+         [("gfx1250", "a.s", "gfx1250/a.o"), ("gfx1250", "b.s", "gfx1250/b.o")],
+         [(("gfx1250",), "Kernels-gfx1250.o", ("a.o", "b.o")), (("gfx942",), "Kernels.o", ())],
+         ["Kernels-gfx1250.o", "Kernels.o"]),
+        # Steppings and target IDs share their gfx's helpers, each with its own code object.
+        (["gfx1250-strict", "gfx1250:xnack-"],
+         [("gfx1250-strict", "a.s", "gfx1250-strict/a.o"),
+          ("gfx1250-strict", "b.s", "gfx1250-strict/b.o"),
+          ("gfx1250:xnack-", "a.s", "gfx1250_xnack-/a.o"),
+          ("gfx1250:xnack-", "b.s", "gfx1250_xnack-/b.o")],
+         [(("gfx1250-strict",), "Kernels-gfx1250-strict.o", ("a.o", "b.o")),
+          (("gfx1250:xnack-",), "Kernels-gfx1250_xnack-.o", ("a.o", "b.o"))],
+         ["Kernels-gfx1250-strict.o", "Kernels-gfx1250_xnack-.o"]),
+    ],
+)
+def test_assembly_helpers_are_linked_into_their_arch_only(
+    tmp_path, monkeypatch, archs, assembled, compiles, codeObjects
+):
+    from tensilelite.Toolchain.HelperKernelCache import HELPER_ASM_DIR
+
+    monkeypatch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")
+    monkeypatch.setenv("TENSILE_DISABLE_HELPER_PCH", "1")
+
+    def noChunks(*args, **kwargs):
+        raise AssertionError("helpers with assembly kernels are compiled in one piece")
+
+    monkeypatch.setattr(Source, "compileHelperChunks", noChunks)
+    (tmp_path / "Kernels.cpp").write_text("// src")
+    archDir = tmp_path / HELPER_ASM_DIR / "gfx1250"
+    archDir.mkdir(parents=True)
+    for name in ["b.s", "a.s"]:
+        (archDir / name).write_text(f"// {name}")
+    compiler = _AsmStubCompiler(tmp_path / "obj")
+    coPaths = Source.buildSourceCodeObjectFiles(
+        compiler, _AsmStubBundler(), tmp_path / "dest", tmp_path / "obj", tmp_path,
+        tmp_path / "Kernels.cpp", archs, ["Kernels_chunk0.cpp", "Kernels_chunk1.cpp"],
+    )
+    assert compiler.assembled == [(t, s, Path(HELPER_ASM_DIR, o)) for t, s, o in assembled]
+    assert sorted(compiler.compiles) == compiles
+    assert sorted(Path(p).read_text() for p in coPaths) == codeObjects

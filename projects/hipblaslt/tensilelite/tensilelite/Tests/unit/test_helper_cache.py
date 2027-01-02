@@ -192,6 +192,28 @@ class TestComputeCacheKey:
         k2 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], compiler)
         assert k1 != k2
 
+    def test_assembly_helpers_change_key(self, tmp_path):
+        """helper_asm/<gfx>/<kernel>.s next to Kernels.cpp are linked into the helper code
+        object: adding, editing or renaming one changes the key."""
+        from tensilelite.Toolchain.HelperKernelCache import (
+            HELPER_ASM_DIR, _computeCacheKey, helperAsmSources)
+        kernel_path = _write_test_files(tmp_path)
+        compiler = MockCompiler()
+        assert helperAsmSources(tmp_path) == {}
+        keys = [_computeCacheKey(kernel_path, tmp_path, ["gfx1250"], compiler)]
+        arch_dir = tmp_path / HELPER_ASM_DIR / "gfx1250"
+        arch_dir.mkdir(parents=True)
+        (tmp_path / HELPER_ASM_DIR / "gfx950").mkdir()  # no .s: not listed
+        for name in ["b.s", "a.s", "notes.txt"]:
+            (arch_dir / name).write_text(f"// {name}")
+        assert helperAsmSources(tmp_path) == {"gfx1250": [arch_dir / "a.s", arch_dir / "b.s"]}
+        keys.append(_computeCacheKey(kernel_path, tmp_path, ["gfx1250"], compiler))
+        (arch_dir / "a.s").write_text("// changed")
+        keys.append(_computeCacheKey(kernel_path, tmp_path, ["gfx1250"], compiler))
+        (arch_dir / "a.s").rename(arch_dir / "c.s")
+        keys.append(_computeCacheKey(kernel_path, tmp_path, ["gfx1250"], compiler))
+        assert len(set(keys)) == len(keys)
+
 
 class TestCheckCache:
     def test_returns_none_when_dir_missing(self, tmp_path):
