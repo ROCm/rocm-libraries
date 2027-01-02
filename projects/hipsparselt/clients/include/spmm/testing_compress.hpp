@@ -219,13 +219,6 @@ void compress(const Ti*      in,
                     int64_t offset = b * stride_b + i * stride1 + (j + k) * stride2;
                     Ti      value  = in[offset];
 
-                    if(m_idx > 4)
-                    {
-                        hipsparselt_cerr << "Err - The given matrix is not a 2:4 sparse matrix"
-                                         << std::endl;
-                        CHECK_SUCCESS(false);
-                    }
-
                     if((k == 3 && m_idx == 0) || (k == 7 && m_idx == 2))
                     {
                         offset = b * stride_b + i * stride1 + (j + k - 1) * stride2;
@@ -235,6 +228,13 @@ void compress(const Ti*      in,
                     if((k == 3 && m_idx == 1) || (k == 7 && m_idx == 3)
                        || static_cast<c_type>(value) != static_cast<c_type>(0.0f))
                     {
+                        if(m_idx >= 4)
+                        {
+                            hipsparselt_cerr << "Err - The given matrix is not a 2:4 sparse matrix"
+                                             << std::endl;
+                            CHECK_SUCCESS(false);
+                            return;
+                        }
                         offset = b * stride_b + i * stride1 + (j + k) * stride2;
                         value  = in[offset];
                         valid_data(m_idx++, k, value);
