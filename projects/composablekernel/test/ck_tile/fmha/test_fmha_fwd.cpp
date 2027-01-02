@@ -1175,9 +1175,9 @@ TEST_P(QrTdmNewHeadDim, DataTypeConfig)
 //
 // Beyond the numerics these cases pin what the dispatcher hands out: bm0 64 at every seqlen_q
 // past the 16-row tile's (the crossover QrTdmNewHeadDim checks does not apply -- there is no
-// second tile to cross to), qr_tdm_sched for d256's calls without a bias from 64 query rows on
-// and the head dim's own qr_tdm_pingpong instance for the others, and the mask and LSE variants
-// the trait combination selects.
+// second tile to cross to), qr_tdm_sched for d256's calls without a bias from 64 query rows and,
+// on grids as small as these, 256 keys on, the head dim's own qr_tdm_pingpong instance for the
+// others, and the mask and LSE variants the trait combination selects.
 class QrTdmLargeHeadDim
     : public TestWithParam<
           std::tuple<mode_enum, std::tuple<int, int, int, const char*, const char*, bool, bool>>>
@@ -1214,7 +1214,9 @@ INSTANTIATE_TEST_SUITE_P(
                 std::tuple{256, 99, 256, "1", "n", true, true},
                 std::tuple{256, 200, 520, "t:128,30", "n", false, true},
                 std::tuple{256, 127, 509, "0", "e", true, true},
-                std::tuple{256, 99, 256, "1", "a", false, true}}))));
+                std::tuple{256, 99, 256, "1", "a", false, true},
+                std::tuple{256, 127, 255, "0", "n", true, false}, // short keys: qr_tdm_pingpong
+                std::tuple{256, 200, 131, "2", "n", false, true}}))));
 
 TEST_P(QrTdmLargeHeadDim, DataTypeConfig)
 {
@@ -1267,7 +1269,8 @@ TEST_P(QrTdmLargeHeadDim, DataTypeConfig)
             << "example/ck_tile/01_fmha/CMakeLists.txt still lists this head dim";
 
         // Every case has 64 query rows or more, or d512's head dim.
-        const bool is_sched = adjusted_hdim == 256 && bias_str == std::string("n");
+        const bool is_sched =
+            adjusted_hdim == 256 && bias_str == std::string("n") && seqlen_k >= 256;
         EXPECT_NE(selected_kernel.find(is_sched ? "_qr_tdm_sched_" : "_qr_tdm_pingpong_"),
                   std::string::npos)
             << selected_kernel;

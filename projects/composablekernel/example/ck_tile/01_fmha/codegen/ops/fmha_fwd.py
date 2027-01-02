@@ -3320,8 +3320,9 @@ def _gfx125_qr_tdm_pingpong_long_trips() -> str:
     )
 
 
-# gfx1250 fp16/bf16 prefill (128 query rows or more, no bias / dropout / soft cap / sink; d256
-# and the calls with a sink logit: see prefill_constraint in get_pipelines) at d64, d128 and
+# gfx1250 fp16/bf16 prefill (128 query rows or more, no bias / dropout / soft cap / sink; d256:
+# _gfx125_d256_sched_calls, the calls with a sink logit:
+# gfx125_qr_tdm_pingpong_sink_prefill_range) at d64, d128 and
 # d192/128: qr_tdm_sched (KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES) on
 # the grids of GFX125_QR_TDM_SCHED_GRID at d64 and d192, in 128-row query blocks a CU in
 # either mode and under any mask (d192: less the calls of GFX125_QR_TDM_PINGPONG_IDLE_GRID),
@@ -3334,6 +3335,20 @@ GFX125_QR_TDM_SCHED_GRID = {
     (64, 64): 8,
     (192, 128): 5,
 }
+# d64, the masks under which qr_tdm_pingpong runs the longest query tiles of all batches first
+# (FmhaFwdKernel::GetTileIndex; qr_tdm_sched those of a batch, with as many keys as query rows):
+# the bound of GFX125_QR_TDM_SCHED_GRID on grids with more than one (batch, head) pair for every
+# this many CUs, without and with a left window. Tuning bounds.
+GFX125_D64_SCHED_GRID_LONGEST_FIRST = 5
+GFX125_D64_LONGEST_FIRST_CUS_A_PAIR = (16, 8)
+GFX125_D64_LONGEST_FIRST = (
+    "!t.is_group_mode && t.mask_type != mask_enum::no_mask && a.window_size_right == 0"
+    " && (a.batch > 2 || a.seqlen_k != a.max_seqlen_q)"
+    " && (a.window_size_left < 0"
+    f" ? {_LL}({GFX125_D64_LONGEST_FIRST_CUS_A_PAIR[0]}) * a.batch * a.nhead_q > num_cus"
+    f" : (a.seqlen_k >= a.max_seqlen_q"
+    f" && {_LL}({GFX125_D64_LONGEST_FIRST_CUS_A_PAIR[1]}) * a.batch * a.nhead_q > num_cus))"
+)
 # The unrestricted causal mask: top-left / bottom-right, no left window, a right window of 0.
 GFX125_QR_TDM_CAUSAL_MASK = (
     "(t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
@@ -3344,10 +3359,13 @@ GFX125_QR_TDM_SCHED_GROUP_CAUSAL = f"t.is_group_mode && {GFX125_QR_TDM_CAUSAL_MA
 # d64, group mode under the causal mask: one sequence, or this many query rows or more. A
 # tuning bound.
 GFX125_D64_SCHED_GROUP_CAUSAL_MIN_QUERIES = 2048
-# d64, batch mode under the causal mask, from this many query rows on: the grids up to
+# d64, batch mode under the causal mask, from this many query rows on: the grids of
 # GFX125_D64_SCHED_CAUSAL_BATCH_GRID quarters of a block a CU, and the grids of one sequence
-# up to GFX125_D64_SCHED_CAUSAL_ONE_SEQUENCE_GRID (both inclusive). Tuning bounds.
+# from there up to GFX125_D64_SCHED_CAUSAL_ONE_SEQUENCE_GRID (inclusive). With as many keys as
+# query rows, the lengths for which qr_tdm_sched runs the longest query tiles first, or at most
+# one (batch, head) pair for every _CUS_A_PAIR CUs. Tuning bounds.
 GFX125_D64_SCHED_CAUSAL_BATCH_MIN_QUERIES = 2048
+GFX125_D64_SCHED_CAUSAL_BATCH_CUS_A_PAIR = 32
 GFX125_D64_SCHED_CAUSAL_BATCH_GRID = 8
 GFX125_D64_SCHED_CAUSAL_ONE_SEQUENCE_GRID = 16
 # The calls of the 64-row 128-key-trip tile (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64), under
@@ -3380,6 +3398,10 @@ GFX125_QR_TDM_SCHED_CALLS = {
         f" || a.max_seqlen_q >= {GFX125_D64_SCHED_GROUP_CAUSAL_MIN_QUERIES})",
         f"!t.is_group_mode && {GFX125_QR_TDM_CAUSAL_MASK}"
         f" && a.max_seqlen_q >= {GFX125_D64_SCHED_CAUSAL_BATCH_MIN_QUERIES}"
+        " && (a.seqlen_k == a.max_seqlen_q"
+        f" || {_LL}({GFX125_D64_SCHED_CAUSAL_BATCH_CUS_A_PAIR}) * a.batch * a.nhead_q <= num_cus)"
+        f" && {_LL}(4) * get_num_blocks(128)"
+        f" >= {_LL}({GFX125_D64_SCHED_CAUSAL_BATCH_GRID}) * num_cus"
         f" && ({_LL}(4) * get_num_blocks(128)"
         f" <= {_LL}({GFX125_D64_SCHED_CAUSAL_BATCH_GRID}) * num_cus"
         f" || (a.batch == 1 && {_LL}(4) * get_num_blocks(128)"
@@ -3431,19 +3453,66 @@ GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_BLOCKS_A_CU = 16
 GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_KEYS_A_CU = 3072
 
 
+# d256 has one tile in either pipeline, 64x64: qr_tdm_sched holds 2 of its blocks a CU and
+# qr_tdm_pingpong 3, which overlap each other's softmax and gemms. qr_tdm_sched takes the calls
+# that leave qr_tdm_pingpong's last round of blocks mostly empty. Tuning bounds:
+# the keys a sequence from which it takes the grids of up to one block a CU, the grids of up to
+# two and, without a mask, those above 3 up to 4,
+GFX125_D256_SCHED_MIN_KEYS = (256, 512)
+# and from which it also takes, without a mask, those up to 5 and the ones with at most one
+# block a CU in the last round of 3, up to _ROUND_BLOCKS blocks a CU.
+GFX125_D256_SCHED_ROUND_MIN_KEYS = 2048
+GFX125_D256_SCHED_ROUND_BLOCKS = 10
+# Masked calls with at least a key a query row and at most one (batch, head) pair for every this
+# many CUs (few pairs of long queries, whose blocks differ most in length): batch mode's of up to
+# 4 blocks a CU, and group mode's under the causal mask.
+GFX125_D256_SCHED_BATCH_CUS_A_PAIR = 16
+GFX125_D256_SCHED_GROUP_CUS_A_PAIR = 8
+
+
+def _gfx125_d256_sched_calls() -> str:
+    """The d256 prefill qr_tdm_sched takes."""
+    one_block, more_blocks = map(_gfx125_seqlen_k_at_least, GFX125_D256_SCHED_MIN_KEYS)
+    blocks = "get_num_blocks(64)"
+    pairs = f"{_LL}(a.batch) * a.nhead_q"
+    return " || ".join(
+        f"({calls})"
+        for calls in (
+            f"{blocks} <= num_cus && {one_block}",
+            f"{blocks} <= 2 * num_cus && {more_blocks}",
+            f"t.mask_type == mask_enum::no_mask && {blocks} > 3 * num_cus"
+            f" && (({blocks} <= 4 * num_cus && {more_blocks})"
+            f" || ({_gfx125_seqlen_k_at_least(GFX125_D256_SCHED_ROUND_MIN_KEYS)}"
+            f" && {blocks} <= {GFX125_D256_SCHED_ROUND_BLOCKS} * num_cus"
+            f" && ({blocks} <= 5 * num_cus || ({blocks} - 1) % (3 * num_cus) < num_cus)))",
+            "t.mask_type != mask_enum::no_mask"
+            f" && {_LL}(a.seqlen_k) >= {_LL}(a.max_seqlen_q) * (t.is_group_mode ? a.batch : 1)"
+            f" && (t.is_group_mode ? ({GFX125_QR_TDM_CAUSAL_MASK}"
+            f" && {GFX125_D256_SCHED_GROUP_CUS_A_PAIR} * {pairs} <= num_cus)"
+            f" : ({blocks} <= 4 * num_cus"
+            f" && {GFX125_D256_SCHED_BATCH_CUS_A_PAIR} * {pairs} <= num_cus))",
+        )
+    )
+
+
 def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair, asm=False) -> str:
     """The fp16/bf16 prefill qr_tdm_pingpong keeps from qr_tdm_sched: the grids outside
     GFX125_QR_TDM_SCHED_GRID and, where the head dim has the tile, the calls of
     GFX125_QR_TDM_PINGPONG_IDLE_GRID, less the calls of GFX125_QR_TDM_SCHED_CALLS; at d128
-    the ranges of the constants above, at d256 none (""). asm: what it keeps from qr_tdm_asm
-    (d128)."""
+    the ranges of the constants above, at d256 the calls outside _gfx125_d256_sched_calls.
+    asm: what it keeps from qr_tdm_asm (d128)."""
     if hdim_pair == (256, 256):
-        return ""
+        return f"!({_gfx125_d256_sched_calls()})"
     if hdim_pair in GFX125_QR_TDM_SCHED_GRID:
         grid = (
             f"{_LL}(4) * get_num_blocks(128)"
             f" >= {_LL}({GFX125_QR_TDM_SCHED_GRID[hdim_pair]}) * num_cus"
         )
+        if hdim_pair == (64, 64):
+            grid += (
+                f" || ({GFX125_D64_LONGEST_FIRST} && {_LL}(4) * get_num_blocks(128)"
+                f" >= {_LL}({GFX125_D64_SCHED_GRID_LONGEST_FIRST}) * num_cus)"
+            )
         if hdim_pair in GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64:
             grid = f"({GFX125_QR_TDM_PINGPONG_IDLE_GRID}) || {grid}"
         calls = GFX125_QR_TDM_SCHED_CALLS[hdim_pair]
@@ -3482,7 +3551,9 @@ def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair, asm=False) -> str:
 
 def gfx125_qr_tdm_pingpong_sink_prefill_range(hdim_pair) -> str:
     """The fp16/bf16 prefill with a sink logit that qr_tdm_pingpong keeps from qr_tdm_sched's
-    sink instances, "" for none."""
+    sink instances, "" for none. d64, d256: the prefill it keeps without one."""
+    if hdim_pair in ((64, 64), (256, 256)):
+        return gfx125_qr_tdm_pingpong_prefill_range(hdim_pair)
     if hdim_pair != (128, 128):
         return ""
     return (

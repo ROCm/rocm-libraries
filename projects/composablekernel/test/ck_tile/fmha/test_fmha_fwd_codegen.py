@@ -1949,8 +1949,10 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 dpad="f",
                 sink="f",
             )
+            # (long keys on a small grid: _gfx125_d256_sched_calls)
             self.assertEqual(
-                dispatch.run(group=group, hdim_q=256, hdim_v=256), [sched256]
+                dispatch.run(group=group, hdim_q=256, hdim_v=256, seqlen_k=4096),
+                [sched256],
             )
 
     def test_n128_long_k_one_wave_selector_and_n64_fallback(self):
@@ -10289,13 +10291,73 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         for group, mask in product((0, 1), (0, 1, 2, 3)):
             base = dict(group=group, mask=mask, window_size_right=0)
             with self.subTest(**base):
-                # Partial tiles and empty keys included.
-                for q, k in ((64, 64), (65, 77), (100, 0), (128, 128), (2048, 4097)):
-                    size = dict(seqlen_q=q, max_seqlen_q=q, seqlen_k=k)
-                    self.assertEqual(selected(**base, **size), ("qr_tdm_sched", "f"))
-                    self.assertEqual(
-                        selected(**base, **size, **logit), ("qr_tdm_sched", "t")
+                # _gfx125_d256_sched_calls: 2 x 8 heads on 16 CUs, so a CU gets one block of every
+                # 64 query rows. Partial tiles and short keys included.
+                for q, k in product(
+                    (
+                        64,
+                        65,
+                        128,
+                        129,
+                        193,
+                        256,
+                        257,
+                        384,
+                        385,
+                        512,
+                        577,
+                        640,
+                        641,
+                        832,
+                    ),
+                    (0, 255, 256, 511, 512, 2047, 2048, 4097),
+                ):
+                    blocks = (q + 63) // 64
+                    sched = k >= {1: 256, 2: 512}.get(blocks, 1 << 30)
+                    if not mask:
+                        sched |= k >= {4: 512, 5: 2048, 7: 2048, 10: 2048}.get(
+                            blocks, 1 << 30
+                        )
+                    tag = "qr_tdm_sched" if sched else "qr_tdm_pingpong"
+                    size = dict(
+                        seqlen_q=q,
+                        max_seqlen_q=q,
+                        seqlen_k=2 * k if group else k,
+                        num_cus=16,
                     )
+                    with self.subTest(**size):
+                        self.assertEqual(selected(**base, **size), (tag, "f"))
+                        self.assertEqual(
+                            selected(**base, **size, **logit),
+                            (tag, "t"),
+                        )
+                # Few (batch, head) pairs on 256 CUs: 4, 4, 5, 4 and 5 blocks a CU
+                for batch, q, k in product((2, 4, 5), (2048, 4096, 5120), (1, 2)):
+                    if batch * q > 10240:
+                        continue
+                    for keys in (k * q - 1, k * q):
+                        size = dict(
+                            num_cus=256,
+                            batch=batch,
+                            nhead_q=8,
+                            seqlen_q=q,
+                            max_seqlen_q=q,
+                            seqlen_k=batch * keys if group else keys,
+                        )
+                        blocks = batch * q // 2048
+                        if blocks <= 2 or not mask:
+                            sched = blocks <= 4 or keys >= 2048
+                        elif group:
+                            sched = keys >= q and batch <= 4 and mask < 3
+                        else:
+                            sched = keys >= q and batch <= 2 and blocks <= 4
+                        with self.subTest(**size):
+                            self.assertEqual(
+                                selected(**base, **size)[0],
+                                "qr_tdm_sched" if sched else "qr_tdm_pingpong",
+                            )
+                long_keys = base | dict(seqlen_k=4096)
+                self.assertEqual(selected(**long_keys)[0], "qr_tdm_sched")
                 for changes in (
                     dict(seqlen_q=63, max_seqlen_q=63),
                     dict(hdim_q=240),
@@ -10306,8 +10368,105 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                     dict(logit, sink_size=4),
                 ):
                     self.assertEqual(
-                        selected(**(base | changes))[0], "qr_tdm_pingpong", changes
+                        selected(**(long_keys | changes))[0], "qr_tdm_pingpong", changes
                     )
+
+    @_needs_host_cxx
+    def test_d64_split_where_the_longest_tiles_run_first(self):
+        pool, kernels = get_fwd_blobs(
+            targets=["gfx1250"],
+            kernel_filter="fmha_fwd_d64_bf16_*_nlogits_nbias_*_nlse_ndropout_nskip_nqscale_*",
+            receipt=600,
+            optdim_list=[64],
+            mask_impl="simplified",
+        )
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+        by_id = {idx: k for k, idx in dispatch.kernel_ids}
+        causal = dict(mask=1, window_size_right=0)
+        window = causal | dict(window_size_left=512)
+        # batch, heads, query rows, keys, mask, whether qr_tdm_sched takes the call on 256 CUs
+        for batch, heads, q, k, mask, sched in (
+            # one block of 128 query rows a CU, then 1.25 blocks
+            (8, 8, 512, 512, causal, True),
+            (10, 8, 512, 512, causal, False),
+            (10, 8, 512, 2048, causal | dict(mask=2), False),
+            (10, 8, 512, 256, causal, False),
+            (5, 8, 1024, 1024, window, False),
+            # one batch: as many keys as query rows, then more
+            (1, 56, 1024, 1024, causal, True),
+            (1, 56, 1024, 2048, causal, False),
+            # few (batch, head) pairs
+            (3, 8, 2048, 2048, window, True),
+            (2, 8, 3072, 3072, causal, True),
+            (1, 8, 6144, 12288, causal, True),
+            # the last rows' window slides off the keys, a right window, no mask, group mode
+            (5, 8, 1024, 1023, window, True),
+            (5, 8, 1024, 1024, causal | dict(window_size_right=1), True),
+            (10, 8, 512, 512, dict(mask=0), True),
+            (10, 8, 512, 5120, causal | dict(group=1), True),
+            # long queries: two blocks a CU, and up to four of one sequence
+            (3, 8, 2048, 2048, causal, False),
+            (4, 8, 2048, 2048, causal, True),
+            (4, 8, 2048, 2049, causal, False),
+            (1, 16, 8192, 8192, causal, True),
+            (1, 16, 8192, 16384, causal, False),
+            (1, 8, 8192, 16384, causal, True),
+            (1, 17, 8192, 8192, causal, False),
+        ):
+            args = dict(
+                batch=batch,
+                nhead_q=heads,
+                nhead_k=heads,
+                seqlen_q=q,
+                max_seqlen_q=q,
+                seqlen_k=k,
+            )
+            with self.subTest(**args, **mask):
+                result = dispatch.run(
+                    dtype="bf16", hdim_q=64, hdim_v=64, **(args | mask)
+                )
+                self.assertEqual(
+                    by_id[result[0]].F_pipeline.tag,
+                    "qr_tdm_sched" if sched else "qr_tdm_pingpong",
+                )
+
+    @_needs_host_cxx
+    def test_d64_sink_logit_splits_as_without_one(self):
+        pool, kernels = get_fwd_blobs(
+            targets=["gfx1250"],
+            kernel_filter="fmha_fwd_d64_bf16_*_nlogits_nbias_*_ndropout_nskip_nqscale_*",
+            receipt=600,
+            optdim_list=[64],
+            mask_impl="simplified",
+        )
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+        by_id = {idx: k for k, idx in dispatch.kernel_ids}
+        tags = set()
+        # 1, 2 and 16 blocks of 128 query rows a CU
+        for group, mask, batch, k in product(
+            (0, 1), (0, 2), (32, 64, 512), (256, 4096)
+        ):
+            call = dict(
+                group=group,
+                mask=mask,
+                window_size_left=-1,
+                window_size_right=0,
+                batch=batch,
+                hdim_q=64,
+                hdim_v=64,
+                seqlen_q=128 * (batch if group else 1),
+                max_seqlen_q=128,
+                seqlen_k=k * (batch if group else 1),
+            )
+            with self.subTest(**call):
+                tag = by_id[dispatch.run(**call)[0]].F_pipeline.tag
+                with_logit = by_id[dispatch.run(**call, sink=1, has_sink_ptr=1)[0]]
+                self.assertEqual(
+                    (with_logit.F_pipeline.tag, with_logit.F_pipeline.F_sink),
+                    (tag, "t"),
+                )
+                tags.add(tag)
+        self.assertEqual(tags, {"qr_tdm_sched", "qr_tdm_pingpong"})
 
     @_needs_host_cxx
     def test_d128_d192_sink_logit_dispatch(self):

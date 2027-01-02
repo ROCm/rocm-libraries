@@ -174,20 +174,30 @@ D192/V128 and D256/V256, with row-major V and optional masks, and without bias,
 dropout, logits soft cap, quantization or sink tokens; an LSE output or a
 per-head sink logit (`sink_ptr`) is optional, not both. FP16/BF16 runs
 `qr_tdm_pingpong` by default; `qr_tdm_sched` takes prefill (`max_seqlen_q >=
-128`, at D256 `>= 64`) on the grids below, at D256 on every grid. D64 and D192
+128`, at D256 `>= 64`) on the grids below. D64 and D192
 split by the grid, in 128-row query blocks a CU (`batch * nhead_q *
 ceil(max_seqlen_q / 128)` over the CU count), the same in batch and group mode
 and under any mask: `GFX125_QR_TDM_SCHED_GRID`
 in `codegen/ops/fmha_fwd.py` holds the range of each head dim, from which
-`qr_tdm_pingpong` keeps the D192 calls of the 64-by-128 tile above. Outside that
+`qr_tdm_pingpong` keeps the D192 calls of the 64-by-128 tile above. At D64 the
+range is smaller for the batch-mode masks under which `qr_tdm_pingpong` runs the
+longest query tiles first, with more than a few (batch, head) pairs
+(`GFX125_D64_SCHED_GRID_LONGEST_FIRST`). Outside that
 range `qr_tdm_sched` also takes the calls of `GFX125_QR_TDM_SCHED_CALLS`: group
 mode under the unrestricted causal mask (no left window, right window 0; at D64
-one sequence or long queries), at D64 batch mode's long causal queries on small
-grids and, without a mask, many keys a query row on small grids, and at D192
+one sequence or long queries), at D64 batch mode's long causal queries with as
+many keys on small grids and, without a mask, many keys a query row on small grids, and at D192
 group mode's calls of the 64-row tiles, group mode without a mask on few (batch,
 K/V head) pairs a CU, the masked calls of the 128-by-128 tile, and long keys
 (under a mask, only with several times as many keys as query rows). The constant
 holds the conditions and the bounds. `qr_tdm_pingpong` takes the other calls.
+
+At D256 both pipelines have a 64-by-64 tile, of which `qr_tdm_sched` holds two
+blocks a CU and `qr_tdm_pingpong` three. `qr_tdm_sched` takes the grids of up to
+two blocks a CU, without a mask the larger ones that leave the last round of
+`qr_tdm_pingpong`'s blocks mostly empty, and under a mask those of few (batch,
+head) pairs, each from a number of keys on (`_gfx125_d256_sched_calls` and the
+`GFX125_D256_SCHED_*` constants); `qr_tdm_pingpong` takes the other calls.
 
 At D128 `qr_tdm_pingpong` takes narrow windows in both modes (in batch mode the
 wider of them up to a number of keys a CU) and, in batch mode, the calls of the
@@ -206,8 +216,9 @@ run `qr_tdm_pingpong`.
 A call takes the `qr_tdm_sched` instances with a sink logit when `traits.has_sink`
 is set, `sink_ptr` is not null and `sink_size` is 0; a sink logit without the trait
 runs `qr_tdm_pingpong`. `qr_tdm_asm` has no such instances, so at D128 those calls
-go to the `qr_tdm_sched` tiles. They take every prefill grid except, at D128, the
-grids of `GFX125_QR_TDM_PINGPONG_RANGE` in batch mode and of
+go to the `qr_tdm_sched` tiles. D64 and D256 split the calls with a sink logit as
+those without one. At D128 and D192 the sink instances take every prefill grid
+except, at D128, the grids of `GFX125_QR_TDM_PINGPONG_RANGE` in batch mode and of
 `GFX125_QR_TDM_PINGPONG_GROUP_SINK_RANGE` in group mode, which stay on
 `qr_tdm_pingpong`. In `-m generic` builds, the non-local
 `CausalMask` specialization (`GenericAttentionMask<true, false>`) rejects finite
