@@ -52,6 +52,7 @@ SUMMARY_KEYS = (
     "DirectToVgprA",
     "DirectToVgprB",
     "StinkyTofuRegisterAllocation",
+    "InternalSupportParams",
 )
 _SUMMARY_INDEX = {k: i for i, k in enumerate(SUMMARY_KEYS)}
 # Presence is a bitmask over SUMMARY_KEYS rather than a sentinel value: a
