@@ -1,0 +1,5 @@
+round,start_hours,end_hours,duration_s,cpus_average,cpu_hours_allocated,candidates_generated,candidates_legal,library_searches,libraries_built,libraries_kept,kernels_after,libraries_in_best_set_after,predicted_geomean,predicted_best_geomean,problems,problems_served,batch_problems,batch_problems_served,validation_gain,jobs,jobs_failed,cut_short
+0,0.0006,1.0786,3880,912,983.08,2627388,321139,312,312,312,70563,312,,,9174,8244,4776,4616,1.00759,13,7,no
+1,0.4375,1.5411,3972,618,681.7,2721752,467692,365,365,323,79980,365,1.4055,1.4136,9174,8374,4776,4616,1.01766,7,1,no
+2,0.9056,1.9819,3875,567,609.88,2738892,555248,377,377,323,81351,377,1.395,1.4136,9174,9174,4776,4776,1.03173,7,1,no
+3,1.2697,2.0222,2709,455,342.52,1728058,458731,303,303,159,80873,377,1.4031,1.4136,9174,9174,4776,4776,1.03443,6,1,yes

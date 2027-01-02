@@ -1,0 +1,656 @@
+{
+ "by_transpose": {
+  "NN": {
+   "wall_h": 59.68,
+   "cpu_hours": 55.6,
+   "kernels": 12376,
+   "cells": 54,
+   "attempts": 195,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "NT": {
+   "wall_h": 56.5,
+   "cpu_hours": 52.82,
+   "kernels": 11466,
+   "cells": 51,
+   "attempts": 185,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "TN": {
+   "wall_h": 211.56,
+   "cpu_hours": 194.33,
+   "kernels": 43363,
+   "cells": 200,
+   "attempts": 722,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "TT": {
+   "wall_h": 65.22,
+   "cpu_hours": 60.39,
+   "kernels": 13574,
+   "cells": 62,
+   "attempts": 215,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "CC": {
+   "wall_h": 2.28,
+   "cpu_hours": 2.22,
+   "kernels": 20,
+   "cells": 2,
+   "attempts": 8,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "CN": {
+   "wall_h": 2.3,
+   "cpu_hours": 2.23,
+   "kernels": 16,
+   "cells": 2,
+   "attempts": 8,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "CT": {
+   "wall_h": 2.29,
+   "cpu_hours": 2.23,
+   "kernels": 20,
+   "cells": 2,
+   "attempts": 8,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "NC": {
+   "wall_h": 2.29,
+   "cpu_hours": 2.23,
+   "kernels": 24,
+   "cells": 2,
+   "attempts": 8,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "TC": {
+   "wall_h": 2.28,
+   "cpu_hours": 2.22,
+   "kernels": 14,
+   "cells": 2,
+   "attempts": 8,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  }
+ },
+ "by_reference_dtype": {
+  "MXFP4B": {
+   "wall_h": 0.62,
+   "cpu_hours": 0.59,
+   "kernels": 110,
+   "cells": 1,
+   "attempts": 2,
+   "coverage": 100.0,
+   "pred_geomean": 0.9784,
+   "n": 130
+  },
+  "MXFP4S": {
+   "wall_h": 0.95,
+   "cpu_hours": 0.91,
+   "kernels": 161,
+   "cells": 1,
+   "attempts": 3,
+   "coverage": 100.0,
+   "pred_geomean": 1.0432,
+   "n": 130
+  },
+  "BF16": {
+   "wall_h": 5.3,
+   "cpu_hours": 5.01,
+   "kernels": 1047,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.187,
+   "n": 1272
+  },
+  "FP16": {
+   "wall_h": 5.29,
+   "cpu_hours": 4.89,
+   "kernels": 1019,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.2033,
+   "n": 1272
+  },
+  "FP32": {
+   "wall_h": 5.09,
+   "cpu_hours": 4.81,
+   "kernels": 982,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.2577,
+   "n": 1272
+  },
+  "TF32X3": {
+   "wall_h": 5.11,
+   "cpu_hours": 4.85,
+   "kernels": 862,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.1912,
+   "n": 800
+  },
+  "FP64": {
+   "wall_h": 4.97,
+   "cpu_hours": 4.74,
+   "kernels": 906,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.3407,
+   "n": 452
+  },
+  "INT8": {
+   "wall_h": 5.11,
+   "cpu_hours": 4.76,
+   "kernels": 984,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 3.6964,
+   "n": 476
+  },
+  "BF8": {
+   "wall_h": 4.48,
+   "cpu_hours": 4.17,
+   "kernels": 1066,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.8825,
+   "n": 480
+  },
+  "BF8xFP8": {
+   "wall_h": 4.47,
+   "cpu_hours": 4.17,
+   "kernels": 1012,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.8804,
+   "n": 480
+  },
+  "FP8": {
+   "wall_h": 4.56,
+   "cpu_hours": 4.23,
+   "kernels": 1068,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.866,
+   "n": 480
+  },
+  "F8": {
+   "wall_h": 4.53,
+   "cpu_hours": 4.24,
+   "kernels": 1062,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.1729,
+   "n": 520
+  },
+  "MXFP8": {
+   "wall_h": 1.42,
+   "cpu_hours": 1.31,
+   "kernels": 205,
+   "cells": 1,
+   "attempts": 4,
+   "coverage": 100.0,
+   "pred_geomean": 1.0027,
+   "n": 130
+  },
+  "FP8xBF8": {
+   "wall_h": 4.48,
+   "cpu_hours": 4.17,
+   "kernels": 1035,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": 100.0,
+   "pred_geomean": 1.8912,
+   "n": 480
+  },
+  "TF32X1": {
+   "wall_h": 2.45,
+   "cpu_hours": 2.35,
+   "kernels": 986,
+   "cells": 4,
+   "attempts": 8,
+   "coverage": 100.0,
+   "pred_geomean": 1.2318,
+   "n": 780
+  }
+ },
+ "by_batch": {
+  "1": {
+   "n": 4378,
+   "geomean": 1.1895,
+   "served": 4398,
+   "problems": 4398
+  },
+  "2-8": {
+   "n": 1460,
+   "geomean": 1.3563,
+   "served": 1460,
+   "problems": 1460
+  },
+  "9-64": {
+   "n": 964,
+   "geomean": 1.6114,
+   "served": 964,
+   "problems": 964
+  },
+  "65-1024": {
+   "n": 1712,
+   "geomean": 1.8713,
+   "served": 1712,
+   "problems": 1712
+  },
+  "above 1024": {
+   "n": 640,
+   "geomean": 1.7636,
+   "served": 640,
+   "problems": 640
+  }
+ },
+ "pred_by_dtype": {
+  "BF16": {
+   "n": 1272,
+   "geomean": 1.187,
+   "served": 1272,
+   "problems": 1272
+  },
+  "BF8": {
+   "n": 480,
+   "geomean": 1.8825,
+   "served": 480,
+   "problems": 480
+  },
+  "BF8xFP8": {
+   "n": 480,
+   "geomean": 1.8804,
+   "served": 480,
+   "problems": 480
+  },
+  "F8": {
+   "n": 520,
+   "geomean": 1.1729,
+   "served": 520,
+   "problems": 520
+  },
+  "FP16": {
+   "n": 1272,
+   "geomean": 1.2033,
+   "served": 1272,
+   "problems": 1272
+  },
+  "FP32": {
+   "n": 1272,
+   "geomean": 1.2577,
+   "served": 1272,
+   "problems": 1272
+  },
+  "FP64": {
+   "n": 452,
+   "geomean": 1.3407,
+   "served": 452,
+   "problems": 452
+  },
+  "FP8": {
+   "n": 480,
+   "geomean": 1.866,
+   "served": 480,
+   "problems": 480
+  },
+  "FP8xBF8": {
+   "n": 480,
+   "geomean": 1.8912,
+   "served": 480,
+   "problems": 480
+  },
+  "INT8": {
+   "n": 476,
+   "geomean": 3.6964,
+   "served": 476,
+   "problems": 476
+  },
+  "MXFP4B": {
+   "n": 130,
+   "geomean": 0.9784,
+   "served": 130,
+   "problems": 130
+  },
+  "MXFP4S": {
+   "n": 130,
+   "geomean": 1.0432,
+   "served": 130,
+   "problems": 130
+  },
+  "MXFP8": {
+   "n": 130,
+   "geomean": 1.0027,
+   "served": 130,
+   "problems": 130
+  },
+  "TF32X1": {
+   "n": 780,
+   "geomean": 1.2318,
+   "served": 800,
+   "problems": 800
+  },
+  "TF32X3": {
+   "n": 800,
+   "geomean": 1.1912,
+   "served": 800,
+   "problems": 800
+  }
+ },
+ "pred_by_transpose": {
+  "NN": {
+   "n": 2196,
+   "geomean": 1.4277,
+   "served": 2196,
+   "problems": 2196
+  },
+  "NT": {
+   "n": 2176,
+   "geomean": 1.4693,
+   "served": 2196,
+   "problems": 2196
+  },
+  "TN": {
+   "n": 2586,
+   "geomean": 1.2898,
+   "served": 2586,
+   "problems": 2586
+  },
+  "TT": {
+   "n": 2196,
+   "geomean": 1.4547,
+   "served": 2196,
+   "problems": 2196
+  }
+ },
+ "phases": {
+  "planning": {
+   "wall_h": 13.89,
+   "cpu_hours": 75.31
+  },
+  "generation": {
+   "wall_h": 14.13,
+   "cpu_hours": 13.28
+  },
+  "legality": {
+   "wall_h": 137.42,
+   "cpu_hours": 127.14
+  },
+  "build": {
+   "wall_h": 2.07,
+   "cpu_hours": 2.74
+  },
+  "prediction": {
+   "wall_h": 223.55,
+   "cpu_hours": 209.18
+  },
+  "merge": {
+   "wall_h": 0.37,
+   "cpu_hours": 9.84
+  },
+  "attach": {
+   "wall_h": 20.81,
+   "cpu_hours": 20.8
+  }
+ },
+ "note": "time by data type and transpose is the sum over library searches (wall of each library process, CPU of the process and its children); time is not attributable to a batch bucket because one library serves every batch count",
+ "run": {
+  "wall_h": 2.0222,
+  "cpu_hours": 2617.32,
+  "cpus_peak": 1664,
+  "cpus_avg": 1294.3,
+  "kernels": 80873,
+  "cells_built": 377,
+  "cells_total": 377,
+  "attempts": 1357,
+  "attempts_kept": 1117
+ },
+ "by_library_family": {
+  "FP4 mixed": {
+   "wall_h": 34.33,
+   "cpu_hours": 31.05,
+   "kernels": 8578,
+   "cells": 37,
+   "attempts": 114,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "MX FP4": {
+   "wall_h": 69.33,
+   "cpu_hours": 65.59,
+   "kernels": 15782,
+   "cells": 90,
+   "attempts": 267,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "BF16": {
+   "wall_h": 5.3,
+   "cpu_hours": 5.01,
+   "kernels": 1047,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "FP16 and BF16 mixed": {
+   "wall_h": 27.53,
+   "cpu_hours": 24.93,
+   "kernels": 6848,
+   "cells": 28,
+   "attempts": 88,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "FP16": {
+   "wall_h": 5.29,
+   "cpu_hours": 4.89,
+   "kernels": 1019,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "FP32": {
+   "wall_h": 5.09,
+   "cpu_hours": 4.81,
+   "kernels": 982,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "TF32": {
+   "wall_h": 5.11,
+   "cpu_hours": 4.85,
+   "kernels": 862,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "FP64": {
+   "wall_h": 4.97,
+   "cpu_hours": 4.74,
+   "kernels": 906,
+   "cells": 4,
+   "attempts": 16,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "FP8": {
+   "wall_h": 97.53,
+   "cpu_hours": 90.82,
+   "kernels": 20113,
+   "cells": 80,
+   "attempts": 320,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "MX FP8": {
+   "wall_h": 99.94,
+   "cpu_hours": 89.74,
+   "kernels": 18367,
+   "cells": 80,
+   "attempts": 320,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "INT8": {
+   "wall_h": 29.42,
+   "cpu_hours": 27.83,
+   "kernels": 6199,
+   "cells": 24,
+   "attempts": 96,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "FP32 complex": {
+   "wall_h": 10.27,
+   "cpu_hours": 10.0,
+   "kernels": 81,
+   "cells": 9,
+   "attempts": 36,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  },
+  "FP64 complex": {
+   "wall_h": 10.28,
+   "cpu_hours": 10.02,
+   "kernels": 89,
+   "cells": 9,
+   "attempts": 36,
+   "coverage": null,
+   "pred_geomean": null,
+   "n": null
+  }
+ },
+ "gpu_comparison_stages": [
+  {
+   "name": "develop build (done before STOP, not part of the total)",
+   "wall_s": 1486,
+   "gpu_hours": 0.0,
+   "cpu_hours": 52.84,
+   "jobs": 1
+  },
+  {
+   "name": "staging: scan of develop logic",
+   "wall_s": 0,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.0,
+   "jobs": 1
+  },
+  {
+   "name": "staging: replace logic and prove it",
+   "wall_s": 6,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.21,
+   "jobs": 1
+  },
+  {
+   "name": "build of the zero-shot variant",
+   "wall_s": 80,
+   "gpu_hours": 0.0,
+   "cpu_hours": 2.84,
+   "jobs": 1
+  },
+  {
+   "name": "staging: plan and shards",
+   "wall_s": 1,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.04,
+   "jobs": 1
+  },
+  {
+   "name": "staging: pack for the GPU nodes",
+   "wall_s": 14,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.5,
+   "jobs": 1
+  },
+  {
+   "name": "pass timing",
+   "wall_s": 7460.0,
+   "gpu_hours": 21.788,
+   "cpu_hours": 610.07,
+   "jobs": 68
+  },
+  {
+   "name": "pass devfull",
+   "wall_s": 198.0,
+   "gpu_hours": 0.081,
+   "cpu_hours": 2.26,
+   "jobs": 2
+  },
+  {
+   "name": "pass verify",
+   "wall_s": 8408.0,
+   "gpu_hours": 28.696,
+   "cpu_hours": 803.49,
+   "jobs": 68
+  },
+  {
+   "name": "pass timing-flush",
+   "wall_s": 3396.0,
+   "gpu_hours": 4.582,
+   "cpu_hours": 128.3,
+   "jobs": 68
+  },
+  {
+   "name": "analysis-interim",
+   "wall_s": 92.0,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.1,
+   "jobs": 1
+  },
+  {
+   "name": "analysis-final",
+   "wall_s": 168.0,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.19,
+   "jobs": 1
+  }
+ ]
+}

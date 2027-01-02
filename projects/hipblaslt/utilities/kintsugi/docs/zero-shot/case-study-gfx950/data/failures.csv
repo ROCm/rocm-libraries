@@ -1,0 +1,12 @@
+hours,round,group,attempt,kind,job_time_lost_s,cpu_hours_lost,reason
+0.2858,0,5,0,failed,4,0.284,"one node has a local home: the run folder was not linked there yet, the job could not open its files and ended in seconds; fixed by a link to the shared home"
+0.2861,0,5,1,failed,1,0.071,"one node has a local home: the run folder was not linked there yet, the job could not open its files and ended in seconds; fixed by a link to the shared home"
+0.2861,0,6,0,failed,1,0.071,"one node has a local home: the run folder was not linked there yet, the job could not open its files and ended in seconds; fixed by a link to the shared home"
+0.2861,0,6,1,failed,1,0.071,"one node has a local home: the run folder was not linked there yet, the job could not open its files and ended in seconds; fixed by a link to the shared home"
+0.2861,0,6,2,cancelled,0,0.0,cancelled by the lead while pending: two 256 GB jobs did not fit the memory of that node; resubmitted with 220 GB
+0.5342,0,2,0,post_step_bug,0,0.0,"the post step crashed on a bug of the lead (a local name shadowed a function); fixed, the post step was run again by a later job and all 56 libraries were kept; no search work lost"
+0.6464,0,2,1,cancelled,310,22.044,mistaken resubmission caused by the post step bug; cancelled by the lead after 5 minutes
+0.6464,0,6,3,failed,1966,139.804,"that node: waited 25 minutes for the lock of the one-time copy of the programs to the node-local disk (slow link), then gave up; its data types run in round 1 under groups 4 and 5"
+0.9042,1,3,0,cancelled,0,0.0,cancelled by the lead while pending: 256 CPUs did not fit beside another user on a node; resubmitted with 240
+1.1064,2,1,0,cancelled,245,16.333,"cancelled by the lead 4 minutes in, to restart round 2 of the core group on the new commit (search under the shipped epilogue type, TF32X1 form)"
+1.4461,4;4;4;3,1;2;4;5,0;0;0;0,controller_bug,0,0.0,the controller did not see next-round jobs that wait on a dependency (the accounting leaves them out) and queued four duplicates; the lead cancelled them while pending and fixed the controller; no CPU used
