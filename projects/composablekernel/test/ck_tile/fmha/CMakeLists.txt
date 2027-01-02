@@ -444,6 +444,13 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         math(EXPR _prod_sched_non_asm_count
              "${_prod_sched_kernel_count} - ${_prod_sched_m128n256_asm_count} - ${_prod_sched_m128n128_asm_count}")
     endif()
+    # Sets HAS_STRUCTURIZECFG_SKIP_UNIFORM_REGIONS; newer compilers no longer have the option.
+    include(${PROJECT_SOURCE_DIR}/example/ck_tile/01_fmha/cmake/fmha_fwd_source_flags.cmake)
+    set(FMHA_SKIP_UNIFORM_REGIONS_OPTION)
+    if(HAS_STRUCTURIZECFG_SKIP_UNIFORM_REGIONS)
+        set(FMHA_SKIP_UNIFORM_REGIONS_OPTION
+            "SHELL:-mllvm -structurizecfg-skip-uniform-regions")
+    endif()
     foreach(dtype IN ITEMS bf16 fp16)
         set(window_target test_ck_tile_fmha_qr_tdm_bhsd_window_${dtype})
         add_qr_tdm_sched_gtest(${window_target} test_qr_tdm_bhsd_window.cpp)
@@ -453,7 +460,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             endif()
             target_compile_options(${window_target} PRIVATE -Wno-float-equal
                 "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
-                "SHELL:-mllvm -structurizecfg-skip-uniform-regions"
+                ${FMHA_SKIP_UNIFORM_REGIONS_OPTION}
                 -fgpu-flush-denormals-to-zero)
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${window_target})
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 2)
@@ -601,7 +608,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 # As the generated sources (fmha_fwd_source_flags.cmake).
                 if(geometry STREQUAL "d128_n128")
                     target_compile_options(${target} PRIVATE
-                        "SHELL:-mllvm -structurizecfg-skip-uniform-regions")
+                        ${FMHA_SKIP_UNIFORM_REGIONS_OPTION})
                 endif()
                 list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
                 list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 1)
@@ -630,7 +637,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 CK_TILE_TEST_QR_TDM_ASM_SMOKE_N=128)
             target_compile_options(${asm_smoke_n128_target} PRIVATE -Wno-float-equal
                 "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
-                "SHELL:-mllvm -structurizecfg-skip-uniform-regions"
+                ${FMHA_SKIP_UNIFORM_REGIONS_OPTION}
                 -fgpu-flush-denormals-to-zero)
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${asm_smoke_n128_target})
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 0)
