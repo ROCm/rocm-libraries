@@ -170,13 +170,15 @@ void testing_csritilu0_ex_bad_arg(const Arguments& arg)
     // rocsparse_csritilu0_compute_ex
     //
     {
-        rocsparse_int*     nmaxiter    = (rocsparse_int*)0x4;
-        rocsparse_int      nfreeiter   = 2;
-        size_t             buffer_size = 1;
-        T*                 val         = (T*)0x4;
-        T*                 ilu0        = (T*)0x4;
-        void*              buffer      = (void*)0x4;
-        floating_data_t<T> tol         = static_cast<floating_data_t<T>>(1.0e-8);
+        // nmaxiter is read on the host, so it must point to a valid value.
+        rocsparse_int      nmaxiter_value = 1;
+        rocsparse_int*     nmaxiter       = &nmaxiter_value;
+        rocsparse_int      nfreeiter      = 2;
+        size_t             buffer_size    = 1;
+        T*                 val            = (T*)0x4;
+        T*                 ilu0           = (T*)0x4;
+        void*              buffer         = (void*)0x4;
+        floating_data_t<T> tol            = static_cast<floating_data_t<T>>(1.0e-8);
 
         {
 #define PARAMS_COMPUTE      \
@@ -208,6 +210,11 @@ void testing_csritilu0_ex_bad_arg(const Arguments& arg)
             rocsparse_status status = rocsparse_csritilu0_compute_ex<T>(PARAMS_COMPUTE);
             EXPECT_ROCSPARSE_STATUS(rocsparse_status_invalid_value, status);
             options = 0;
+
+            nmaxiter_value = -1;
+            status         = rocsparse_csritilu0_compute_ex<T>(PARAMS_COMPUTE);
+            EXPECT_ROCSPARSE_STATUS(rocsparse_status_invalid_value, status);
+            nmaxiter_value = 1;
 
             tol    = -1;
             status = rocsparse_csritilu0_compute_ex<T>(PARAMS_COMPUTE);
