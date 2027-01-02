@@ -49,6 +49,7 @@ from .SolutionStructs.Solution import Solution
 from .Common.TypeValidationErrors import ConfigTypeError
 from .SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIParameters, \
                                                                  validateMIParameters
+from .SolutionStructs.Validators.WorkGroup import rejectUnlistedWorkGroup
 from .SolutionStructs.Naming import RegisterAllocationMerges, getSolutionNameMin, \
     getKernelNameMin
 
@@ -335,6 +336,11 @@ def _build_and_validate_solution(solution, assembler, debugConfig, isaInfoMap, s
                 assembler,
                 isaInfoMap,
             )
+            # Config validation checks the requested WorkGroup. A 9-item MatrixInstruction
+            # replaces the first two WorkGroup entries after that check.
+            if solutionObject["Valid"]:
+                rejectUnlistedWorkGroup(solution["WorkGroup"], solutionObject,
+                                        debugConfig.printSolutionRejectionReason)
             if solutionObject["Valid"]:
                 return solutionObject
             elif not silent and debugConfig.printSolutionRejectionReason:
