@@ -1,0 +1,77 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# Component-owned CI job layout for hip-kernel-provider in TheRock.
+#
+# Read by TheRock's build_tools/github_actions/component_test_jobs.py at the
+# rocm-libraries commit recorded in the build's therock_manifest.json.
+# Every external-integration engine label registered in src/CMakeLists.txt is
+# assigned to exactly one [[group]]; everything else (provider unit tests,
+# provider C++ integration tests, rocKE host/pytest suites, packaging/census
+# guards) stays in the [remainder] job ("unit").
+#
+# Keep in sync with src/CMakeLists.txt; descriptor-packaging/tests/test_ci_jobs_manifest.py
+# fails if any registered engine is unmatched or matched by more than one group,
+# or if any label pattern here stops matching a registered engine.
+
+schema = 1
+
+[defaults]
+shards = 1
+shard_mode = "gtest"
+timeout_minutes = { quick = 5, standard = 30, comprehensive = 60, full = 90 }
+
+# Provider unit tests, provider C++ integration tests, rocKE host/pytest suites,
+# and descriptor-packaging/census checks. Stays on 1 shard because it includes
+# non-gtest (pytest) CTest entries that ignore GTEST_SHARD_INDEX.
+[remainder]
+name = "unit"
+shards = 1
+shard_mode = "auto"
+timeout_minutes = { quick = 5, standard = 45, comprehensive = 90, full = 120 }
+
+# HIP MLOps ingestor engines (10 op engines + StandalonePointwise) and their
+# graph-capture lanes.
+[[group]]
+name = "hip-mlops"
+labels = [
+    "^hipkernel_Batchnorm",
+    "^hipkernel_Layernorm",
+    "^hipkernel_PRelu$",
+    "^hipkernel_RmsNorm",
+    "^hipkernel_Resample",
+    "^hipkernel_StandalonePointwise$",
+]
+shards = { quick = 1, standard = 2, comprehensive = 4, full = 4 }
+
+# Precompiled ASM SDPA forward/backward engine, graph-capture, and gpu-ref lanes.
+[[group]]
+name = "asm-sdpa"
+labels = ["^ASM_SDPA_ENGINE$"]
+shards = { quick = 1, standard = 1, comprehensive = 2, full = 2 }
+
+# FlyDSL RMSNorm and SDPA forward/backward engines (and graph-capture lanes).
+# No FlyDSL external-integration suite registers a quick tier, so omit quick
+# rather than provisioning an idle GPU runner.
+[[group]]
+name = "flydsl"
+labels = ["^hipkernel_flydsl_"]
+test_types = ["standard", "comprehensive", "full"]
+shards = { standard = 1, comprehensive = 2, full = 2 }
+
+# rocKE / arch-pinned ingestor engines: gfx942/gfx950 attention forward,
+# AttentionGeneralBwd, and Gfx950ConvFwdAot.
+# Only architectures that ship these descriptors carry matching CTest entries.
+[[group]]
+name = "rocke"
+labels = [
+    "^hipkernel_Gfx",
+    "^hipkernel_AttentionGeneralBwd$",
+]
+allow_empty = true
+shards = { quick = 1, standard = 1, comprehensive = 2, full = 2 }
+
+[[group.exclude_family]]
+platform = "windows"
+families = ["gfx110X-all"]
+reason = "rocKE engines target gfx942/gfx950 only; no Windows gfx110X content"
