@@ -37,10 +37,10 @@ constexpr bool IsHdimBuilt(int hdim)
 constexpr bool IsHdimBuilt(int) { return true; }
 #endif
 
-// d64 / d128 / d256 dispatch to qr_tdm_fp8_sched; every other head dim to qr_tdm.
+// d64 / d128 / d256 dispatch to qr_tdm_sched; every other head dim to qr_tdm.
 constexpr bool is_sched_hdim(int hdim) { return hdim == 64 || hdim == 128 || hdim == 256; }
 
-// qr_tdm_fp8_sched normalizes O by sum(q(P)) for per-tensor scales only, so no_scale keeps the
+// qr_tdm_sched normalizes O by sum(q(P)) for per-tensor scales only, so no_scale keeps the
 // P-rounding mass bias there and is only held to the bound on qr_tdm head dims.
 bool skip_no_scale_on_sched(int hdim, quant_scale_enum qscale)
 {
@@ -233,7 +233,7 @@ TEST_P(SinkExact, MatchesExactAttention)
 {
     const auto [hdim, seqlen_k, seqlen_q, sink, qscale] = GetParam();
     if(skip_no_scale_on_sched(hdim, qscale))
-        GTEST_SKIP() << "qr_tdm_fp8_sched does not normalize O by sum(q(P)) without a scale";
+        GTEST_SKIP() << "qr_tdm_sched does not normalize O by sum(q(P)) without a scale";
 
     const auto result = run_sink_exact(hdim, seqlen_k, seqlen_q, sink, kFlat, qscale);
     REQUIRE_DISPATCHED(result, hdim);
@@ -263,7 +263,7 @@ TEST_P(SinkQuantizedMassNonuniform, MatchesExactAttention)
 {
     const auto [hdim, sink, qscale] = GetParam();
     if(skip_no_scale_on_sched(hdim, qscale))
-        GTEST_SKIP() << "qr_tdm_fp8_sched does not normalize O by sum(q(P)) without a scale";
+        GTEST_SKIP() << "qr_tdm_sched does not normalize O by sum(q(P)) without a scale";
 
     const auto result = run_sink_exact(hdim, 500, 63, sink, kPeriodic, qscale);
     REQUIRE_DISPATCHED(result, hdim);
@@ -293,7 +293,7 @@ TEST_P(SinkQuantizedMassRandom, OutputCastOnly)
 {
     const auto [seqlen_k, hdim, qscale] = GetParam();
     if(skip_no_scale_on_sched(hdim, qscale))
-        GTEST_SKIP() << "qr_tdm_fp8_sched does not normalize O by sum(q(P)) without a scale";
+        GTEST_SKIP() << "qr_tdm_sched does not normalize O by sum(q(P)) without a scale";
 
     const auto result =
         run_sink_exact(hdim, seqlen_k, 64, -ck_tile::numeric<float>::infinity(), kRandom, qscale);

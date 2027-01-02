@@ -68,7 +68,7 @@ FP8 and the split-KV/paged-KV APIs retain their separate inventories.
 ### Scheduled TDM forward pipeline
 
 `qr_tdm_sched` shares the gfx125 TDM architecture requirements with `qr_tdm`.
-Its generated configurations use FP16 or BF16 Q/K/V with D64/V64, D128/V128,
+Its FP16/BF16 configurations use D64/V64, D128/V128,
 D192/V128, or D256/V256, and row-major V. They use no bias, dropout, logits
 soft cap, quantization, or sink tokens; an LSE output or a per-head sink logit
 (`sink_ptr`) is optional, not both. Other configurations retain
@@ -77,13 +77,17 @@ A call takes the instances with a sink logit when `traits.has_sink` is set, `sin
 not null and `sink_size` is 0. The 256-by-128 D128 tile has none, so those calls fall to
 the 128-by-128 tile. D128 calls with a sink logit stay on `qr_tdm_pingpong` within
 `GFX125_QR_TDM_PINGPONG_RANGE` in batch mode, and within
-`GFX125_QR_TDM_PINGPONG_GROUP_SINK_RANGE` in group mode. In `-m generic` builds, the non-local
+`GFX125_QR_TDM_PINGPONG_GROUP_SINK_RANGE` in group mode.
+FP8 Q/K/V (`fp8`, `fp8bf16`, `mxfp8`, `mxfp8bf16`) instances of `qr_tdm_sched` run a
+separate FP8 main loop with its own head dimensions, quantization, bias, and sink support;
+FP8 instances built with the sink flag take a finite virtual-sink logit themselves.
+In `-m generic` builds, the non-local
 `CausalMask` specialization (`GenericAttentionMask<true, false>`) rejects finite
 lower-left attention windows (`window_size_left >= 0`) across all `fmha_fwd`
 pipelines (`FmhaFwdKernel`) in `IsSupportedArgument` (returning `-1` from
 `fmha_fwd` rather than ignoring the window; shifted-right causal with
 `window_size_left < 0` and
-`window_size_right != 0` falls back from `qr_tdm_sched` to `qr_tdm`).
+`window_size_right != 0` falls back from FP16/BF16 `qr_tdm_sched` to `qr_tdm`).
 
 The generated API tries matching scheduled traits first, ordered by ascending
 query tile height (`bm0`). In group mode, D64/V64 first tries a 64-by-256 Q/K
@@ -109,8 +113,9 @@ each 16-row WMMA group before a single cross-half `PermuteLaneX16`
 (`MergedRowMax`), batches four score pairs before `v_exp_f32`, and defers
 cross-lane row-sum reduction to mainloop exit; D64's 128-by-64 tile places each
 next-stage LDS read before the current WMMA, preserving read counts and
-stage-tail waits. Generated scheduled sources enable expert
-scheduling mode. D128/V128 (`occupancy 1`) tries a group-mode 64-by-256 tile
+stage-tail waits. Generated FP16/BF16 scheduled sources enable expert
+scheduling mode, as do all FP8 scheduled sources (MX ones only with Clang
+24 or later). D128/V128 (`occupancy 1`) tries a group-mode 64-by-256 tile
 when the M64 grid fits within one block per CU on dense or unrestricted causal
 launches without K length pointers and average K length is at least
 `max(4096, 4 * max_seqlen_q)`, otherwise tries its group-mode 64-by-128 tile
@@ -168,12 +173,12 @@ longest Q tile across heads within each batch first (`BatchCausal`) when `BH <=
 512`, `nQ == 1`, or `Path::BhsdXcd` is unavailable (varlen or `num_xcds == 0`),
 falling through to `Path::BhsdXcd` on larger uniform multi-Q-tile multi-XCD
 grids (subject to the grouped `XcdCausal` path described below) to prevent `tile
-% num_xcds` causal XCD starvation and cross-XCD K/V duplication. `qr_tdm_fp8_sched`
-visits the longest Q tile across all
+% num_xcds` causal XCD starvation and cross-XCD K/V duplication. The FP8
+`qr_tdm_sched` instances visit the longest Q tile across all
 batches and heads first (`GlobalCausal`) when `BH <= 512`, `nQ <= 2`, unique
 K+V footprint `(BH / nhead_ratio_qk) * seqlen_k * (hdim_q * sizeof(K) + hdim_v
 * sizeof(V)) <= 256 MiB`, merged-head (`packgqa`) decode is active, or
-`Path::BhsdXcd` is unavailable (varlen or `num_xcds == 0`), and falls through
+`Path::BhsdXcd` is unavailable (varlen or `num_xcds == 0`), and fall through
 to `Path::BhsdXcd` on larger uniform multi-Q-tile grids to avoid cross-rank
 K/V cache eviction. Sched D192 keeps the existing head-major XCD remap; group
 mode does not enter these batch-mode causal orders. The XCC

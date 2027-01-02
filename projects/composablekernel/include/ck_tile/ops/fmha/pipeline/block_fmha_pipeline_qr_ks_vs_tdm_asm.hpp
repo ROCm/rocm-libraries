@@ -114,6 +114,25 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
     static constexpr bool kUsesFixedSegmentedLdsArena  = true;
     static constexpr bool kUsesBatchLocalCausalOrder   = true;
     static constexpr index_t kBlockPerCu               = Policy::kBlockPerCu;
+    // V128 has the kernel store O asynchronously from the K0+K1 LDS slots.
+    static constexpr bool kUsesAsyncLdsOutputStore = kN1 == 128;
+    // D128 also takes the XCD causal remap where it was measured.
+    static constexpr bool kUsesXcdCausalOrder = kQKHeaddim == 128;
+    // Tiles hold exactly the Q/V head dims (no head-dim padding).
+    static constexpr bool kRequiresExactHeadDims = true;
+
+    template <typename Kargs>
+    CK_TILE_HOST static bool IsSupportedKargs(const Kargs& kargs)
+    {
+        // -m generic shifted-right causal (window_size_right != 0) falls back to qr_tdm.
+        if constexpr(std::is_same_v<FmhaMask, GenericAttentionMask<true, false>>)
+        {
+            if(kargs.window_size_right != 0)
+                return false;
+        }
+        // The no-virtual-sink specialization omits the finite sink normalization.
+        return kEnableVirtualSink || kargs.sink_ptr == nullptr;
+    }
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
     {

@@ -17,7 +17,6 @@ enum class BlockFmhaPipelineEnum
     QRKSVS_TDM,
     QRKSVS_TDM_SCHED,
     QRKSVS_TDM_ASM,
-    QRKSVS_TDM_SCHED_FP8,
     QRKSVS_TDM_PINGPONG,
     QRKSVS_TDM_DECODE_PAGEDKV,
 };
@@ -69,12 +68,6 @@ template <>
 struct BlockFmhaPipelineEnumToStr<BlockFmhaPipelineEnum::QRKSVS_TDM_ASM>
 {
     static constexpr const char* name = "qr_tdm_asm";
-};
-
-template <>
-struct BlockFmhaPipelineEnumToStr<BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED_FP8>
-{
-    static constexpr const char* name = "qr_tdm_fp8_sched";
 };
 
 template <>
