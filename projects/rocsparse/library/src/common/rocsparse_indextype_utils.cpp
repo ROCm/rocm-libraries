@@ -22,6 +22,8 @@
  * ************************************************************************ */
 #include "rocsparse_indextype_utils.hpp"
 
+#include <limits>
+
 template <>
 rocsparse_indextype rocsparse::get_indextype<int32_t>()
 {
@@ -63,4 +65,11 @@ size_t rocsparse::indextype_sizeof(rocsparse_indextype that)
     // Handled here rather than as a case label because u16 may be absent from
     // the public enum, which would otherwise trigger -Wswitch.
     return sizeof(uint16_t);
+}
+
+int64_t rocsparse::indextype_max(rocsparse_indextype that)
+{
+    return that == rocsparse_indextype_i32   ? std::numeric_limits<int32_t>::max()
+           : that == rocsparse_indextype_i64 ? std::numeric_limits<int64_t>::max()
+                                             : std::numeric_limits<uint16_t>::max();
 }

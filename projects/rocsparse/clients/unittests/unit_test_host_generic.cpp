@@ -39,6 +39,8 @@
 //
 #include "unit_test_utils.hpp"
 
+#include "rocsparse_spmat_descr.hpp"
+
 using namespace rocsparse_ut;
 
 namespace
@@ -1206,7 +1208,8 @@ TEST_F(GenericDenseToSparse, device_pointer_mode)
 
     const auto analyse = [&](rocsparse_dnmat_descr dA, rocsparse_spmat_descr mB, int64_t expected) {
         const int64_t seed = (int64_t(1) << 40) + 7;
-        ASSERT_EQ(rocsparse_spmat_set_nnz(mB, seed), rocsparse_status_success);
+        // rocsparse_spmat_set_nnz rejects a count larger than the matrix
+        mB->nnz = seed;
 
         size_t buffer_size = 0;
         ASSERT_EQ(rocsparse_dense_to_sparse(handle, dA, mB, alg, &buffer_size, nullptr),

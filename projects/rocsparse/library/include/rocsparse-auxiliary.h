@@ -760,7 +760,8 @@ rocsparse_status rocsparse_destroy_color_info(rocsparse_color_info info);
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p indices, or \p values is invalid.
- *  \retval rocsparse_status_invalid_size if \p size or \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p size or \p nnz is invalid, or if \p size exceeds the largest
+ *          value of \p idx_type.
  *  \retval rocsparse_status_invalid_value if \p idx_type, \p idx_base, or \p data_type is invalid.
  */
 /**@{*/
@@ -826,7 +827,8 @@ rocsparse_status rocsparse_destroy_spvec_descr(rocsparse_const_spvec_descr descr
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p indices, or \p values is invalid.
- *  \retval rocsparse_status_invalid_size if \p size or \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p size or \p nnz is invalid, or if \p size exceeds the largest
+ *          value of \p idx_type.
  *  \retval rocsparse_status_invalid_value if \p idx_type, \p idx_base, or \p data_type is invalid.
  */
 /**@{*/
@@ -931,7 +933,8 @@ rocsparse_status rocsparse_spvec_set_values(rocsparse_spvec_descr descr, void* v
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p coo_row_ind, \p coo_col_ind, or \p coo_val is invalid.
- *  \retval rocsparse_status_invalid_size if \p rows, \p cols, or \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p rows, \p cols, or \p nnz is invalid, or if \p rows or \p cols
+ *          exceeds the largest value of \p idx_type.
  *  \retval rocsparse_status_invalid_value if \p idx_type, \p idx_base, or \p data_type is invalid.
  */
 /**@{*/
@@ -988,7 +991,8 @@ rocsparse_status rocsparse_create_const_coo_descr(rocsparse_const_spmat_descr* d
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p coo_ind, or \p coo_val is invalid.
- *  \retval rocsparse_status_invalid_size if \p rows, \p cols, or \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p rows, \p cols, or \p nnz is invalid, or if \p rows or \p cols
+ *          exceeds the largest value of \p idx_type.
  *  \retval rocsparse_status_invalid_value if \p idx_type, \p idx_base, or \p data_type is invalid.
  */
 ROCSPARSE_EXPORT
@@ -1038,7 +1042,9 @@ rocsparse_status rocsparse_create_coo_aos_descr(rocsparse_spmat_descr* descr,
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p bsr_row_ptr, \p bsr_col_ind, or \p bsr_val is invalid.
- *  \retval rocsparse_status_invalid_size if \p brows, \p bcols, \p bnnz, or \p block_dim is invalid.
+ *  \retval rocsparse_status_invalid_size if \p brows, \p bcols, \p bnnz, or \p block_dim is invalid, or if
+ *          \p brows * \p block_dim, \p bcols * \p block_dim, or \p block_dim exceeds the largest value of
+ *          \p col_ind_type, or if \p brows or \p bnnz + \p idx_base exceeds the largest value of \p row_ptr_type.
  *  \retval rocsparse_status_invalid_value if \p row_ptr_type, \p col_ind_type, \p idx_base, \p data_type, or \p block_dir is invalid.
  */
 /**@{*/
@@ -1105,7 +1111,9 @@ rocsparse_status rocsparse_create_const_bsr_descr(rocsparse_const_spmat_descr* d
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p csr_row_ptr, \p csr_col_ind, or \p csr_val is invalid.
- *  \retval rocsparse_status_invalid_size if \p rows, \p cols, or \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p rows, \p cols, or \p nnz is invalid, or if \p rows or \p cols
+ *          exceeds the largest value of \p col_ind_type, or if \p rows or \p nnz + \p idx_base exceeds the
+ *          largest value of \p row_ptr_type.
  *  \retval rocsparse_status_invalid_value if \p row_ptr_type, \p col_ind_type, \p idx_base, or \p data_type is invalid.
  */
 /**@{*/
@@ -1168,7 +1176,9 @@ rocsparse_status rocsparse_create_const_csr_descr(rocsparse_const_spmat_descr* d
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p csc_col_ptr, \p csc_row_ind, or \p csc_val is invalid.
- *  \retval rocsparse_status_invalid_size if \p rows, \p cols, or \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p rows, \p cols, or \p nnz is invalid, or if \p rows or \p cols
+ *          exceeds the largest value of \p row_ind_type, or if \p cols or \p nnz + \p idx_base exceeds the
+ *          largest value of \p col_ptr_type.
  *  \retval rocsparse_status_invalid_value if \p col_ptr_type, \p row_ind_type, \p idx_base, or \p data_type is invalid.
  */
 /**@{*/
@@ -1227,7 +1237,8 @@ rocsparse_status rocsparse_create_const_csc_descr(rocsparse_const_spmat_descr* d
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p ell_col_ind, or \p ell_val is invalid.
- *  \retval rocsparse_status_invalid_size if \p rows, \p cols, \p ell_width is invalid.
+ *  \retval rocsparse_status_invalid_size if \p rows, \p cols, \p ell_width is invalid, or if \p rows or \p cols
+ *          exceeds the largest value of \p idx_type.
  *  \retval rocsparse_status_invalid_value if \p idx_type, \p idx_base, or \p data_type is invalid.
  */
 ROCSPARSE_EXPORT
@@ -1280,7 +1291,8 @@ rocsparse_status rocsparse_create_ell_descr(rocsparse_spmat_descr* descr,
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p ell_col_ind, or \p ell_val is invalid.
- *  \retval rocsparse_status_invalid_size if \p rows, \p cols, \p ell_block_dim, or \p ell_cols is invalid.
+ *  \retval rocsparse_status_invalid_size if \p rows, \p cols, \p ell_block_dim, or \p ell_cols is invalid, or if
+ *          the number of block rows, \p cols, or \p ell_block_dim exceeds the largest value of \p idx_type.
  *  \retval rocsparse_status_invalid_value if \p ell_block_dir, \p idx_type, \p idx_base, or \p data_type is invalid.
  */
 /**@{*/
@@ -1349,7 +1361,9 @@ rocsparse_status rocsparse_create_const_bell_descr(rocsparse_const_spmat_descr* 
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p sell_slice_offsets, \p sell_col_ind, or \p sell_val is invalid.
- *  \retval rocsparse_status_invalid_size if \p rows, \p cols, \p nnz, \p sell_slice_size, or \p sell_colval_size is invalid.
+ *  \retval rocsparse_status_invalid_size if \p rows, \p cols, \p nnz, \p sell_slice_size, or \p sell_colval_size is
+ *          invalid, or if \p rows or \p cols exceeds the largest value of \p sell_col_ind_type, or if \p rows or
+ *          \p sell_colval_size + \p idx_base exceeds the largest value of \p sell_slice_offsets_type.
  *  \retval rocsparse_status_invalid_value if \p idx_type, \p idx_base, or \p data_type is invalid.
  */
 /**@{*/
@@ -3028,7 +3042,10 @@ rocsparse_status rocsparse_spmat_get_nnz(rocsparse_const_spmat_descr descr, int6
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr is invalid.
- *  \retval rocsparse_status_invalid_size if \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p nnz is invalid, if \p nnz exceeds the number of entries of the
+ *          matrix (of blocks for \ref rocsparse_format_bsr, of the column and value arrays for
+ *          \ref rocsparse_format_sell), or if \p nnz plus the index base exceeds the largest value of the offset
+ *          index type of a CSR, CSC, or BSR matrix.
  *  \retval rocsparse_status_invalid_value if the format of \p descr is \ref rocsparse_format_ell or
  *          \ref rocsparse_format_bell.
  */

@@ -219,19 +219,22 @@ namespace
             rejected_operations(source, target);
         }
 
-        // Dimensions that do not fit into 32 bits.
+        // Dimensions that do not fit into 32 bits are rejected when the descriptor is created,
+        // and by the extraction when only the target has 32-bit index types.
         const int64_t huge = static_cast<int64_t>(std::numeric_limits<int32_t>::max()) + 1;
         for(int which = 0; which < 2; ++which)
         {
             DevBuf<int32_t> dummy(4);
             Spmat           source, target;
             const int64_t   rows = which ? 1 : huge, cols = which ? huge : 1;
-            ASSERT_EQ(
+            EXPECT_EQ(
                 create_csx(source, false, rows, cols, 0, dummy, nullptr, nullptr, i32, i32, 0, f32),
-                st_ok);
+                rocsparse_status_invalid_size);
             ASSERT_EQ(
-                create_csx(target, false, rows, cols, 0, dummy, nullptr, nullptr, i32, i32, 0, f32),
+                create_csx(source, false, rows, cols, 0, dummy, nullptr, nullptr, i64, i64, 0, f32),
                 st_ok);
+            ASSERT_EQ(create_csx(target, false, 1, 1, 0, dummy, nullptr, nullptr, i32, i32, 0, f32),
+                      st_ok);
             rejected_operations(source, target);
         }
     }
