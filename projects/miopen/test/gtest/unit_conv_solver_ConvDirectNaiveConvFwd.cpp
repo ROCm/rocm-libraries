@@ -39,6 +39,9 @@ auto GetConvTestCases(miopenDataType_t datatype)
     return std::vector{
         // clang-format off
         TestCase{{1, 16, 14, 14}, {48, 16, 5, 5}, {2, 2}, {1, 1}, {1, 1}, type_x, type_w, type_y},
+        // Spatial-tiling numerical regressions (#18503): grid_size >= 32 and thread_length > 1024
+        TestCase{{1, 2, 66, 34}, {32, 2, 3, 3}, {0, 0}, {1, 1}, {1, 1}, type_x, type_w, type_y},
+        TestCase{{1, 2, 4, 34, 34}, {32, 2, 3, 3, 3}, {0, 0, 0}, {1, 1, 1}, {1, 1, 1}, type_x, type_w, type_y},
         // clang-format on
     };
 }
@@ -293,6 +296,52 @@ TEST_P(CPU_UnitTestConvSolverDirectNaiveDevApplicabilityFwd_NONE, ConvDirectNaiv
 {
     this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
 };
+
+class GPU_UnitTestConvSolverDirectNaiveFwdSpatialTiling_FP16 : public ::testing::TestWithParam<int>
+{
+};
+
+// Regression test for #18503: 3D forward conv with grid_size >= 32 and large spatial work per
+// thread must enable spatial tiling (g_wk[1] > 1) and clamp gridDim.y to HIP maxGridSize[1].
+TEST_P(GPU_UnitTestConvSolverDirectNaiveFwdSpatialTiling_FP16, SpatialTilingForLarge3DProblem)
+{
+    const miopen::ExecutionContext ctx{&get_handle()};
+    const miopen::ConvolutionDescriptor conv_desc{
+        3, miopenConvolution, miopenPaddingDefault, {0, 0, 0}, {1, 1, 1}, {1, 1, 1}, {0, 0, 0}};
+
+    // Case 1: #18503 reproducer shape (grid_size = 256 >= 32, large per-thread spatial work).
+    {
+        const miopen::TensorDescriptor x_desc{miopenHalf, {1, 512, 7, 258, 258}};
+        const miopen::TensorDescriptor w_desc{miopenHalf, {256, 512, 3, 3, 3}};
+        const auto y_desc = conv_desc.GetForwardOutputTensor(x_desc, w_desc);
+        const miopen::conv::ProblemDescription problem{
+            x_desc, w_desc, y_desc, conv_desc, miopen::conv::Direction::Forward};
+
+        const auto sol = miopen::solver::conv::ConvDirectNaiveConvFwd{}.GetSolution(ctx, problem);
+        ASSERT_TRUE(sol.Succeeded());
+        ASSERT_EQ(sol.construction_params.size(), 1u);
+        EXPECT_GT(sol.construction_params[0].g_wk[1], 1u);
+        EXPECT_LE(sol.construction_params[0].g_wk[1], 65535u);
+    }
+
+    // Case 2: thread_length > 65535 * 256 must clamp g_wk[1] to MAX_GRID_SIZE_Y (65535).
+    {
+        const miopen::TensorDescriptor x_desc{miopenHalf, {1, 64, 18, 1026, 1026}};
+        const miopen::TensorDescriptor w_desc{miopenHalf, {64, 64, 3, 3, 3}};
+        const auto y_desc = conv_desc.GetForwardOutputTensor(x_desc, w_desc);
+        const miopen::conv::ProblemDescription problem{
+            x_desc, w_desc, y_desc, conv_desc, miopen::conv::Direction::Forward};
+
+        const auto sol = miopen::solver::conv::ConvDirectNaiveConvFwd{}.GetSolution(ctx, problem);
+        ASSERT_TRUE(sol.Succeeded());
+        ASSERT_EQ(sol.construction_params.size(), 1u);
+        EXPECT_EQ(sol.construction_params[0].g_wk[1], 65535u);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         GPU_UnitTestConvSolverDirectNaiveFwdSpatialTiling_FP16,
+                         ::testing::Values(0));
 
 // Quick tests
 INSTANTIATE_TEST_SUITE_P(Quick,

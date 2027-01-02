@@ -500,12 +500,13 @@ GetConv2DFWDSolution(const ExecutionContext& ctx, const ::miopen::conv::ProblemD
     {
         MIOPEN_THROW("Unsupported layout");
     }
-    // Spatial tiling: only tile when grid_size is too small to keep the GPU busy.
-    // When grid_size is already large enough (e.g., NHWC with ho blocks), tiling
-    // adds overhead without benefit. Not implemented for fp8 kernels.
-    size_t num_spatial_tiles = 1;
-    if(!IsFp8Kernel(problem) && grid_size < 32)
-        num_spatial_tiles = (thread_length + block_size - 1) / block_size;
+    // Spatial tiling: tile when grid_size is small or each thread has large spatial work,
+    // keeping gridDim.y within HIP's 65535 limit. Not implemented for fp8 kernels.
+    constexpr size_t MAX_GRID_SIZE_Y = 65535;
+    size_t num_spatial_tiles         = 1;
+    if(!IsFp8Kernel(problem) && (grid_size < 32 || thread_length > 4 * block_size))
+        num_spatial_tiles =
+            std::min((thread_length + block_size - 1) / block_size, MAX_GRID_SIZE_Y);
 
     KernelInfo kernel;
 
@@ -732,9 +733,11 @@ GetConv3DFWDSolution(const ExecutionContext& ctx, const ::miopen::conv::ProblemD
     {
         MIOPEN_THROW("Unsupported layout");
     }
-    size_t num_spatial_tiles = 1;
-    if(!IsFp8Kernel(problem) && grid_size < 32)
-        num_spatial_tiles = (thread_length + block_size - 1) / block_size;
+    constexpr size_t MAX_GRID_SIZE_Y = 65535;
+    size_t num_spatial_tiles         = 1;
+    if(!IsFp8Kernel(problem) && (grid_size < 32 || thread_length > 4 * block_size))
+        num_spatial_tiles =
+            std::min((thread_length + block_size - 1) / block_size, MAX_GRID_SIZE_Y);
 
     KernelInfo kernel;
 
