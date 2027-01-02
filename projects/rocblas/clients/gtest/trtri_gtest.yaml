@@ -134,6 +134,19 @@ Tests:
     - trtri_batched: *single_precision
     - trtri_strided_batched: *single_precision
 
+# batch_count > c_YZ_grid_launch_limit, so each workgroup loops over several batches
+# and reuses its shared memory. n >= 2 * ROCBLAS_TRTRI_NB runs rocblas_trtri_diagonal_kernel.
+- name: trtri_strided_batched_grid_z_batch_loop
+  category: pre_checkin
+  arguments:
+    - { N: 32, lda: 32 }
+  batch_count: [ 131071 ] # 2 * 65535 + 1
+  uplo: [ U ]
+  diag: [ N ]
+  stride_scale: [ 1 ]
+  function:
+    - trtri_strided_batched: *single_precision
+
 - name: trtri_size_t
   category: stress_trtri
   function:
