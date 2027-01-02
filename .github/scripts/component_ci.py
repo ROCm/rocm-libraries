@@ -92,7 +92,7 @@ COMPONENTS = {
         # Built into tensilelite-tests (see the workflow's sparse checkout).
         "shared/origami/**",
         "shared/rocroller/**",
-        "shared/mxdatagenerator/**",
+        "shared/hostnumerics/**",
         "shared/stinkytofu/**",
         "cmake/**",
         # The lane configures through projects/hipblaslt (--preset tensilelite -S ../), and

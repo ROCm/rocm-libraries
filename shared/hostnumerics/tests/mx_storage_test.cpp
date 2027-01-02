@@ -27,6 +27,22 @@ TEST(BlockDequantization, DecodesOneBlock) {
     EXPECT_EQ(decoded.loadAs<float>({0, 0}, truncateAndWrap), 6.0f);
 }
 
+// Tutorial. Quantize source values with a supplied scale. The stored code is
+// for 2 / 2 = 1, including in the partial block. Decoding restores the input.
+TEST(MxTutorial, QuantizesUsingSuppliedScales) {
+    const auto values = GenerationRecipe::realOnly(GenerationRecipe::constant(2), 0);
+    const auto mx = generateMx(Shape{3, 1}, values, Permutation{1, 0},
+                               {.dataType = ScalarType::Float4E2M1,
+                                .scaleType = ScalarType::E8M0,
+                                .leadingDimension = std::nullopt,
+                                .blockAxis = 0,
+                                .blockSize = 2,
+                                .scale = Tensor(2.0f)});
+    EXPECT_EQ(mx.data.loadAs<float>({2, 0}, truncateAndWrap), 1.0f);
+    EXPECT_EQ(mx.scales.loadAs<float>({0, 1}, truncateAndWrap), 2.0f);
+    EXPECT_EQ(mx.dequantize().loadAs<float>({2, 0}, truncateAndWrap), 2.0f);
+}
+
 // Tutorial. Fill the packed operand and its block scales independently.
 TEST(MxTutorial, SuppliesEncodedValuesAndScales) {
     auto mx = MxTensor::allocate(Shape{3, 2}, ScalarType::Float4E2M1, ScalarType::E8M0, 5, 0, 2);

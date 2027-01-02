@@ -12,6 +12,7 @@
 #define HIPBLASLT_REPORT_FAILURE(message) ADD_FAILURE() << message
 
 #else
+#include "hipblaslt_bench_options.hpp"
 #include "hipblaslt_ostream.hpp"
 
 #define HIPBLASLT_REPORT_FAILURE(message)       \
@@ -20,11 +21,12 @@
         hipblaslt_cerr << message << std::endl; \
     } while(0)
 
-#define HIPBLASLT_FAIL(message)            \
-    do                                     \
-    {                                      \
-        HIPBLASLT_REPORT_FAILURE(message); \
-        return;                            \
+#define HIPBLASLT_FAIL(message)                      \
+    do                                               \
+    {                                                \
+        HIPBLASLT_REPORT_FAILURE(message);           \
+        hipblaslt_bench_options::rejected_cases()++; \
+        return;                                      \
     } while(0)
 
 #define HIPBLASLT_SKIP(message)                 \

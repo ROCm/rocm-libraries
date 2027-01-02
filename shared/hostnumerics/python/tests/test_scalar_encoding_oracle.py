@@ -76,6 +76,32 @@ class ScalarEncodingOracleTests(unittest.TestCase):
             with self.subTest(format=fmt.scalar_type):
                 np.testing.assert_array_equal(encode_codes(fmt, values), expected)
 
+    def test_only_input_infinities_use_nan_codes(self):
+        for precision in (
+            hv.FloatingSourcePrecision.Float32,
+            hv.FloatingSourcePrecision.Direct,
+        ):
+            conversion = hv.ScalarConversionOptions(
+                hv.IntegerRounding.TowardZero,
+                hv.IntegerOverflow.ModuloWrap,
+                floating_source_precision=precision,
+                floating_overflow=hv.FloatingOverflow.InfinityToNaN,
+            )
+            # Both finite values overflow Float32. Keep them distinct from input infinities.
+            values = [1e100, -1e100, np.inf, -np.inf]
+            for scalar_type, expected in (
+                (hv.ScalarType.Float8E4M3, "7e fe 7f ff"),
+                (hv.ScalarType.Float8E4M3Fnuz, "7f ff 80 80"),
+                (hv.ScalarType.Float8E5M2Fnuz, "7f ff 80 80"),
+            ):
+                with self.subTest(precision=precision, scalar_type=scalar_type):
+                    result = hv.Tensor.from_values(scalar_type, [4], values, conversion)
+                    self.assertEqual(result.storage, bytes.fromhex(expected))
+            scale = hv.Tensor.from_values(
+                hv.ScalarType.E8M0, [2], [1e100, np.inf], conversion
+            )
+            self.assertEqual(scale.storage, bytes.fromhex("fe ff"))
+
     def test_e8m0_encoding(self):
         # OCP MX v1.0, Table 7 puts 2**127 at 0xFE and NaN at 0xFF.
         # HostNumerics clamps zero and infinity to the finite endpoints and

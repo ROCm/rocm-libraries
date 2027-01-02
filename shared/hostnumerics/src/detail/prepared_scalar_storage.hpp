@@ -13,8 +13,6 @@
 #include <roc/hostnumerics/scalar_storage.hpp>
 
 namespace roc::hostnumerics::detail {
-// Internal codecs for offsets in validated storage. The decode target must be
-// able to represent every value of the encoded type.
 // Copies one complete scalar encoding, including a packed element spanning two bytes.
 inline void preparedCopyBitRange(std::span<const std::byte> source, uint64_t sourceBitOffset,
                                  std::span<std::byte> destination, uint64_t destinationBitOffset,
@@ -34,27 +32,24 @@ inline uint64_t preparedBitOffset(ScalarType type, ptrdiff_t offset) noexcept {
     return static_cast<uint64_t>(offset) * scalarTypeInfo(type).storageBits;
 }
 
-template <typename Tag, typename Target>
-Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset,
-                                 const ScalarConversionOptions& options) {
-    const uint64_t bits = static_cast<uint64_t>(offset) * Tag::storageBits;
-    ScalarCode<Tag> code;
+template <typename Tag>
+ScalarCode<Tag> preparedReadCode(std::span<const std::byte> storage, ptrdiff_t offset) {
+    if constexpr (std::is_void_v<typename Tag::Storage>) {
+        return readPackedCode(storage, preparedBitOffset(Tag::type, offset), Tag::storageBits);
+    } else {
+        ScalarCode<Tag> code;
+        std::memcpy(&code, storage.data() + static_cast<size_t>(offset) * sizeof(code),
+                    sizeof(code));
+        return code;
+    }
+}
+
+template <typename Tag>
+void preparedWriteCode(std::span<std::byte> storage, ptrdiff_t offset, ScalarCode<Tag> code) {
     if constexpr (std::is_void_v<typename Tag::Storage>)
-        code = readPackedCode(storage, bits, Tag::storageBits);
+        writePackedCode(storage, preparedBitOffset(Tag::type, offset), Tag::storageBits, code);
     else
-        std::memcpy(&code, storage.data() + static_cast<size_t>(bits / 8), sizeof(code));
-    return decodeScalarCode<Tag, Target>(code, options);
+        std::memcpy(storage.data() + static_cast<size_t>(offset) * sizeof(code), &code,
+                    sizeof(code));
 }
-
-inline constexpr ScalarConversionOptions operationLoadOptions() {
-    return {IntegerRounding::TowardZero,     IntegerOverflow::ModuloWrap,
-            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
-            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
-}
-
-template <typename Tag, typename Target>
-Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset) {
-    return preparedDecodeScalarKnown<Tag, Target>(storage, offset, operationLoadOptions());
-}
-
 }  // namespace roc::hostnumerics::detail

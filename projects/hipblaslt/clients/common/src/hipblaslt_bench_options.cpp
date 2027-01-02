@@ -126,8 +126,16 @@ namespace hipblaslt_bench_options
         return verification_failures() + extra_check_failures();
     }
 
+    int64_t& rejected_cases()
+    {
+        static int64_t v = 0;
+        return v;
+    }
+
     int verification_exit_code(int ret)
     {
+        if(ret == 0 && rejected_cases() > 0)
+            return 1;
         if(ret != 0 || !verify_strict() || verification_failures() == 0)
             return ret;
         return 2;

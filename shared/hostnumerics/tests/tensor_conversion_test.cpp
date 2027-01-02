@@ -17,82 +17,16 @@
 
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
 using roc::hostnumerics::test::truncateAndWrap;
 
 namespace {
-using roc::hostnumerics::test::require;
-using roc::hostnumerics::test::requireError;
-
 template <typename... Args>
 concept CanCopyConvertedTo = requires(const roc::hostnumerics::Tensor& tensor, Args... args) {
     tensor.copyConvertedTo(args...);
 };
-
-TEST(TensorCore, ConversionRejectsAnInvalidDestinationType) {
-    using namespace roc::hostnumerics;
-    const Tensor scalar(1.0f);
-    EXPECT_THROW(scalar.copyConvertedTo(ScalarType::Count, truncateAndWrap), std::runtime_error);
-    const Tensor empty(ScalarType::Int8, Shape{0});
-    EXPECT_THROW(empty.copyConvertedTo(ScalarType::Count, empty.layout(), truncateAndWrap),
-                 std::runtime_error);
-}
-
-TEST(TensorCore, ConversionChecksIntegerValueDomain) {
-    using namespace roc::hostnumerics;
-    const ScalarConversionOptions saturate{IntegerRounding::TowardZero, IntegerOverflow::Saturate};
-    const ScalarConversionOptions identity{IntegerRounding::NearestEven, IntegerOverflow::Identity};
-    const Tensor nan(std::numeric_limits<float>::quiet_NaN());
-    EXPECT_THROW(nan.copyConvertedTo(ScalarType::Int32, saturate), std::runtime_error);
-    EXPECT_THROW(nan.copyConvertedTo(ScalarType::Int4, saturate), std::runtime_error);
-
-    const Tensor infinity(std::numeric_limits<double>::infinity());
-    EXPECT_THROW(infinity.copyConvertedTo(ScalarType::Int32, truncateAndWrap), std::runtime_error);
-    EXPECT_EQ(infinity.copyConvertedTo(ScalarType::Int32, saturate).item<int32_t>(saturate),
-              std::numeric_limits<int32_t>::max());
-
-    // NearestEven rounds 7.5 out of range and 7.25 into range for signed Int4.
-    EXPECT_THROW(Tensor(7.5).copyConvertedTo(ScalarType::Int4, identity), std::runtime_error);
-    EXPECT_EQ(Tensor(7.25).copyConvertedTo(ScalarType::Int4, identity).item<int>(identity), 7);
-    EXPECT_THROW(Tensor(int32_t{-1}).copyConvertedTo(ScalarType::UInt8, identity),
-                 std::runtime_error);
-}
-
-TEST(TensorCore, ConversionChecksComplexAndFloat32Values) {
-    using namespace roc::hostnumerics;
-    const Tensor complex(std::complex<double>{2.0, -3.0});
-    EXPECT_THROW(complex.copyConvertedTo(ScalarType::Float32, truncateAndWrap), std::runtime_error);
-    EXPECT_EQ(complex.copyConvertedTo(ScalarType::ComplexFloat32, truncateAndWrap)
-                  .item<std::complex<float>>(truncateAndWrap),
-              (std::complex<float>{2.0f, -3.0f}));
-    EXPECT_EQ(Tensor(std::complex<double>{2.0, -0.0})
-                  .copyConvertedTo(ScalarType::Float32, truncateAndWrap)
-                  .item<float>(truncateAndWrap),
-              2.0f);
-
-    const double tooLarge = std::numeric_limits<double>::max();
-    EXPECT_THROW(Tensor(tooLarge).copyConvertedTo(ScalarType::Float32, truncateAndWrap),
-                 std::runtime_error);
-    EXPECT_THROW(Tensor(std::complex<double>{2.0, tooLarge})
-                     .copyConvertedTo(ScalarType::ComplexFloat32, truncateAndWrap),
-                 std::runtime_error);
-}
-
-TEST(TensorCore, TensorWritesCheckTheConversionValueDomain) {
-    using namespace roc::hostnumerics;
-    const ScalarConversionOptions saturate{IntegerRounding::TowardZero, IntegerOverflow::Saturate};
-    const auto nan = std::numeric_limits<float>::quiet_NaN();
-    const std::array<float, 2> samples{3.0f, nan};
-    EXPECT_THROW(
-        Tensor::copyValuesWithConversion<float>(ScalarType::Int32, Shape{2}, samples, saturate),
-        std::runtime_error);
-    EXPECT_THROW(Tensor::scalar(ScalarType::Int32, nan, saturate), std::runtime_error);
-
-    const Tensor destination(ScalarType::Float32, Shape{1});
-    destination.storeFrom({0}, 7.0f, saturate);
-    EXPECT_THROW(destination.storeFrom({0}, std::complex<float>{2.0f, -3.0f}, saturate),
-                 std::runtime_error);
-    EXPECT_EQ(destination.loadAs<float>({0}, saturate), 7.0f);
-}
+}  // namespace
 
 TEST(TensorCore, TensorConversions) {
     using namespace roc::hostnumerics;
@@ -209,7 +143,7 @@ TEST(TensorCore, TensorConversions) {
                 int4.loadAs<int32_t>({4}, truncateAndWrap) == 7,
             "Int4 packed codec mismatch.");
 
-    // The second and fourth Float6 elements cross byte boundaries.
+    // The second and third Float6 elements cross byte boundaries.
     Tensor float6(ScalarType::Float6E3M2, Shape{4});
     float6.storeFrom({0}, -6.0f, truncateAndWrap);
     float6.storeFrom({1}, -1.0f, truncateAndWrap);
@@ -221,6 +155,13 @@ TEST(TensorCore, TensorConversions) {
                 float6.loadAs<float>({2}, truncateAndWrap) == 1.0f &&
                 float6.loadAs<float>({3}, truncateAndWrap) == 6.0f,
             "Float6 cross-byte codec mismatch.");
+
+    const Tensor swapped = float6.deepCopy();
+    swapped.shareStorageWithLayout(Layout(Shape{2}, {1}, 1))
+        .copyLogicalElementsFrom(float6.shareStorageWithLayout(Layout(Shape{2}, {-1}, 2)));
+    const std::array expectedSwap{-6.0f, 1.0f, -1.0f, 6.0f};
+    for (size_t i = 0; i < expectedSwap.size(); ++i)
+        EXPECT_EQ(swapped.loadAs<float>({i}, truncateAndWrap), expectedSwap[i]);
 
     Tensor fp4(ScalarType::Float4E2M1, Shape{4});
     fp4.storeFrom({0}, -6.0f, truncateAndWrap);
@@ -275,4 +216,67 @@ TEST(TensorCore, TensorConversions) {
     ASSERT_NEAR(float8.loadAs<float>({0}, truncateAndWrap), 1.25f, 0.0f)
         << "Float8 codec mismatch.";
 }
-}  // namespace
+
+TEST(TensorCore, ConversionRejectsInvalidDestinationType) {
+    using namespace roc::hostnumerics;
+    const Tensor source(1.0f);
+    EXPECT_THROW(source.copyConvertedTo(ScalarType::Count, truncateAndWrap), std::runtime_error);
+}
+
+TEST(TensorCore, ConversionChecksIntegerValueDomain) {
+    using namespace roc::hostnumerics;
+    const ScalarConversionOptions saturate{IntegerRounding::TowardZero, IntegerOverflow::Saturate};
+    const ScalarConversionOptions identity{IntegerRounding::NearestEven, IntegerOverflow::Identity};
+    const Tensor nan(std::numeric_limits<float>::quiet_NaN());
+    EXPECT_THROW(nan.copyConvertedTo(ScalarType::Int32, saturate), std::runtime_error);
+    EXPECT_THROW(nan.copyConvertedTo(ScalarType::Int4, saturate), std::runtime_error);
+
+    const Tensor infinity(std::numeric_limits<double>::infinity());
+    EXPECT_THROW(infinity.copyConvertedTo(ScalarType::Int32, truncateAndWrap), std::runtime_error);
+    EXPECT_EQ(infinity.copyConvertedTo(ScalarType::Int32, saturate).item<int32_t>(saturate),
+              std::numeric_limits<int32_t>::max());
+
+    // NearestEven rounds 7.5 out of range and 7.25 into range for signed Int4.
+    EXPECT_THROW(Tensor(7.5).copyConvertedTo(ScalarType::Int4, identity), std::runtime_error);
+    EXPECT_EQ(Tensor(7.25).copyConvertedTo(ScalarType::Int4, identity).item<int>(identity), 7);
+    EXPECT_THROW(Tensor(int32_t{-1}).copyConvertedTo(ScalarType::UInt8, identity),
+                 std::runtime_error);
+}
+
+TEST(TensorCore, ConversionChecksComplexAndFloat32Values) {
+    using namespace roc::hostnumerics;
+    const Tensor complex(std::complex<double>{2.0, -3.0});
+    EXPECT_THROW(complex.copyConvertedTo(ScalarType::Float32, truncateAndWrap), std::runtime_error);
+    EXPECT_EQ(complex.copyConvertedTo(ScalarType::ComplexFloat32, truncateAndWrap)
+                  .item<std::complex<float>>(truncateAndWrap),
+              (std::complex<float>{2.0f, -3.0f}));
+    EXPECT_EQ(Tensor(std::complex<double>{2.0, -0.0})
+                  .copyConvertedTo(ScalarType::Float32, truncateAndWrap)
+                  .item<float>(truncateAndWrap),
+              2.0f);
+
+    const double tooLarge = std::numeric_limits<double>::max();
+    EXPECT_THROW(Tensor(tooLarge).copyConvertedTo(ScalarType::Float32, truncateAndWrap),
+                 std::runtime_error);
+    EXPECT_THROW(Tensor(tooLarge).copyConvertedTo(ScalarType::ComplexFloat32, truncateAndWrap),
+                 std::runtime_error);
+    EXPECT_THROW(Tensor(std::complex<double>{2.0, tooLarge})
+                     .copyConvertedTo(ScalarType::ComplexFloat32, truncateAndWrap),
+                 std::runtime_error);
+}
+TEST(TensorCore, TensorWritesCheckTheConversionValueDomain) {
+    using namespace roc::hostnumerics;
+    const ScalarConversionOptions saturate{IntegerRounding::TowardZero, IntegerOverflow::Saturate};
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const std::array<float, 2> samples{3.0f, nan};
+    EXPECT_THROW(
+        Tensor::copyValuesWithConversion<float>(ScalarType::Int32, Shape{2}, samples, saturate),
+        std::runtime_error);
+    EXPECT_THROW(Tensor::scalar(ScalarType::Int32, nan, saturate), std::runtime_error);
+
+    const Tensor destination(ScalarType::Float32, Shape{1});
+    destination.storeFrom({0}, 7.0f, saturate);
+    EXPECT_THROW(destination.storeFrom({0}, std::complex<float>{2.0f, -3.0f}, saturate),
+                 std::runtime_error);
+    EXPECT_EQ(destination.loadAs<float>({0}, saturate), 7.0f);
+}

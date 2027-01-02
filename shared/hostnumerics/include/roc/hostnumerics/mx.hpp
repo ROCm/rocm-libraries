@@ -5,10 +5,59 @@
 
 #include <cstddef>
 #include <optional>
+#include <variant>
 
-#include <roc/hostnumerics/tensor.hpp>
+#include <roc/hostnumerics/generation.hpp>
 
 namespace roc::hostnumerics {
+struct MxRepresentedValueRange {
+    double lower;
+    double upper;
+};
+
+// Derived uses the finite magnitudes of a block's source values. RandomFinite
+// samples a positive finite encoding independently of the data stream.
+enum class MxScaleGenerationMode {
+    Derived,
+    RandomFinite,
+};
+
+using MxScaleGeneration = std::variant<MxScaleGenerationMode, Tensor>;
+
+// Storage and quantization policy for a rank-two, block-scaled MX tensor.
+// Scale selection is independent of the source recipe's sample stream.
+struct MxGenerationOptions {
+    // Packed data encoding and per-block scale encoding.
+    ScalarType dataType;
+    ScalarType scaleType;
+
+    // Data uses strides {1, leadingDimension}, which must be at least shape[0].
+    // Without a value, columns are contiguous: leadingDimension is shape[0].
+    std::optional<ptrdiff_t> leadingDimension;
+
+    // Scales group blockSize consecutive elements along blockAxis. The other
+    // axis is the free coordinate identifying independent block sequences.
+    size_t blockAxis;
+    size_t blockSize;
+
+    // A tensor broadcasts to the natural scale shape below and is converted
+    // to scaleType before quantization. A scalar supplies the same scale to
+    // every block. For example, source 2 with scale 2 stores 1 and decodes to 2.
+    // Preserving raw data codes requires supplied scales or RandomFinite.
+    MxScaleGeneration scale;
+
+    // Optionally constrain each decoded value to this closed interval.
+    // Bounds must be finite with lower < upper. For derived scales the next
+    // larger scale is also sampled to vary precision within the interval.
+    // Throws if the chosen scale admits no same-sign code in the interval.
+    std::optional<MxRepresentedValueRange> representedValueRange = std::nullopt;
+
+    [[nodiscard]] bool usesDerivedScales() const noexcept {
+        const auto* mode = std::get_if<MxScaleGenerationMode>(&scale);
+        return mode && *mode == MxScaleGenerationMode::Derived;
+    }
+};
+
 struct MxTensor {
     // Packed values and their natural block scales. For a data coordinate
     // (row, column), the scale coordinate is (column, row / blockSize) when
@@ -36,5 +85,16 @@ struct MxTensor {
     static MxTensor allocate(Shape shape, ScalarType dataType, ScalarType scaleType,
                              std::optional<ptrdiff_t> leadingDimension, size_t blockAxis,
                              size_t blockSize);
+
+    // Decode the current data and scales into an independent Float32 tensor
+    // with compact columns. Padding in the packed operand is skipped.
+    [[nodiscard]] Tensor dequantize() const;
 };
+
+// The order numbers the source samples independently of the packed data layout.
+// Numerical recipes are divided by the encoded block scales and rounded
+// to the data type. A raw recipe writes the data bits directly and requires
+// independent scales and no represented value range.
+MxTensor generateMx(const Shape& shape, const GenerationRecipe& recipe, const Permutation& order,
+                    const MxGenerationOptions& options);
 }  // namespace roc::hostnumerics

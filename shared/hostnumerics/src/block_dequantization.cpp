@@ -12,9 +12,10 @@
 #include <roc/hostnumerics/block_dequantization.hpp>
 #include <roc/hostnumerics/scalar_storage.hpp>
 
+#include "detail/operation_conversion.hpp"
 #include "detail/runtime_tensor_io.hpp"
 #include "detail/scale_blocking.hpp"
-#include "parallel_chunks.hpp"
+#include "detail/threading.hpp"
 
 namespace roc::hostnumerics {
 namespace {
@@ -88,26 +89,28 @@ Tensor dequantizeBlocks(const Tensor& data, const Tensor& scales, size_t blockAx
     const size_t rows = decoded.shape()[0];
     const auto& layout = data.layout();
     const size_t chunks =
-        std::min(blocking.scaleCount, detail::parallelChunkCount(data.elementCount()));
-    detail::parallelForChunks(
-        blocking.scaleCount, chunks, [&](size_t, size_t begin, size_t end) noexcept {
-            for (size_t i = begin; i < end; ++i) {
-                const auto [block, free] = blocking.blockAndFreeCoordinate(i);
-                const auto [scaleRow, scaleCol] = blocking.coordinates(block, free);
-                const float scale = readScale(scaleRow, scaleCol);
-                const float zero = readZero ? (*readZero)(scaleRow, scaleCol) : 0.0f;
-                const size_t elements = blocking.blockElementCount(block);
-                for (size_t j = 0; j < elements; ++j) {
-                    const auto [row, col] = blocking.dataCoordinates(block, free, j);
-                    const auto offset = layout.offset() +
-                                        static_cast<ptrdiff_t>(row) * layout.stride(0) +
-                                        static_cast<ptrdiff_t>(col) * layout.stride(1);
-                    const auto code =
-                        detail::readPackedCode(packed, static_cast<uint64_t>(offset) * bits, bits);
-                    store(destination, row + col * rows, (values[code] - zero) * scale);
-                }
+        std::min(blocking.scaleCount,
+                 static_cast<size_t>(detail::operationThreadCount(data.elementCount(), 4096)));
+    detail::forEachParallelIndex(chunks, data.elementCount(), true, 4096, [&](size_t chunk) {
+        const auto [begin, end] =
+            detail::evenlyPartitionedRange(blocking.scaleCount, chunks, chunk);
+        for (size_t i = begin; i < end; ++i) {
+            const auto [block, free] = blocking.blockAndFreeCoordinate(i);
+            const auto [scaleRow, scaleCol] = blocking.coordinates(block, free);
+            const float scale = readScale(scaleRow, scaleCol);
+            const float zero = readZero ? (*readZero)(scaleRow, scaleCol) : 0.0f;
+            const size_t elements = blocking.blockElementCount(block);
+            for (size_t j = 0; j < elements; ++j) {
+                const auto [row, col] = blocking.dataCoordinates(block, free, j);
+                const auto offset = layout.offset() +
+                                    static_cast<ptrdiff_t>(row) * layout.stride(0) +
+                                    static_cast<ptrdiff_t>(col) * layout.stride(1);
+                const auto code =
+                    detail::readPackedCode(packed, static_cast<uint64_t>(offset) * bits, bits);
+                store(destination, row + col * rows, (values[code] - zero) * scale);
             }
-        });
+        }
+    });
     return decoded;
 }
 }  // namespace roc::hostnumerics

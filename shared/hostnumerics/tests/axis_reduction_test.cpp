@@ -25,7 +25,8 @@ TEST(AxisReduction, RowStatistics) {
 }
 
 TEST(AxisReduction, EmptySlicesDifferFromEmptyOutput) {
-    const Tensor x(ScalarType::Float32, Shape{2, 0});
+    // No input address is valid, even though each row has an output.
+    const Tensor x(ScalarType::Float32, Layout(Shape{2, 0}, {-1, 1}, -1));
     EXPECT_EQ(sum(x, 1).loadAs<float>({0}, conversion), 0.f);
     EXPECT_EQ(maximum(x, 0).elementCount(), 0u);
     EXPECT_THROW((void)maximum(x, 1), std::runtime_error);

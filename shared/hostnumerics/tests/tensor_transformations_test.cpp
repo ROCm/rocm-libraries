@@ -18,11 +18,9 @@
 
 #include "test_support.hpp"
 
-using roc::hostnumerics::test::truncateAndWrap;
-
-namespace {
 using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::requireError;
+using roc::hostnumerics::test::truncateAndWrap;
 
 TEST(TensorCore, TensorTransformations) {
     using namespace roc::hostnumerics;
@@ -77,7 +75,18 @@ TEST(TensorCore, TensorTransformations) {
     requireError([&] { (void)permutationSource.copyWithPermutedDimensions(Permutation{0}); },
                  "Tensor permutation accepted the wrong rank.");
 }
-}  // namespace
+
+TEST(TensorCore, PaddingLeavesPackedRowEndsAndTailBitsZero) {
+    using namespace roc::hostnumerics;
+    const std::array<uint8_t, 4> bytes{0x10, 0x32, 0x54, 0x76};
+    const Tensor source = Tensor::copyEncodedBackingStorage(
+        ScalarType::Int4, Layout(Shape{2, 3}, {-4, 1}, 5), std::as_bytes(std::span(bytes)));
+
+    const Tensor padded = source.copyWithZeroPadding(Shape{3, 5});
+    const std::array<uint8_t, 8> expected{0x65, 0x07, 0x10, 0x32, 0, 0, 0, 0};
+    EXPECT_TRUE(
+        std::ranges::equal(padded.rawEncodedBackingStorage(), std::as_bytes(std::span(expected))));
+}
 
 TEST(TensorCore, PermutationCyclesReversedAndBroadcastAxes) {
     using namespace roc::hostnumerics;

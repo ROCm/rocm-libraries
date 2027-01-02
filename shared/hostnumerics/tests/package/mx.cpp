@@ -1,0 +1,25 @@
+// Copyright Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#include <gtest/gtest.h>
+
+#include <roc/hostnumerics/mx.hpp>
+
+TEST(Package, Mx) {
+    using namespace roc::hostnumerics;
+    const Shape shape{32, 1};
+    const auto recipe =
+        GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 0);
+    MxGenerationOptions options{
+        .dataType = ScalarType::Float4E2M1,
+        .scaleType = ScalarType::E8M0,
+        .leadingDimension = 32,
+        .blockAxis = 0,
+        .blockSize = 32,
+        .scale = MxScaleGenerationMode::Derived,
+        .representedValueRange = MxRepresentedValueRange{-1.0, 1.0},
+    };
+    const MxTensor result = generateMx(shape, recipe, Permutation::identity(shape.rank()), options);
+    EXPECT_EQ(result.data.shape(), shape);
+    EXPECT_EQ(result.dequantize().shape(), shape);
+}

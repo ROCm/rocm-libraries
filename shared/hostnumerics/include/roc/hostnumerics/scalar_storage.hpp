@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -44,6 +45,11 @@ enum class FloatingOverflow : uint8_t {
     FormatDefault,
     // Clamp finite and infinite values to the largest finite value of the same sign.
     SaturateFinite,
+    // If the destination has NaN but no infinity, encode an infinite input as
+    // NaN. Finite overflow still uses the format default, even when the value
+    // first rounds to infinity in Float32. For example, in Float8E4M3,
+    // +infinity becomes NaN and 1e100 becomes 448.
+    InfinityToNaN,
 };
 
 // Encoding of E8M0 values below 2^-126, the smallest normal float.
@@ -81,6 +87,8 @@ struct ScalarConversionOptions {
     FloatingSourcePrecision floatingSourcePrecision;
     FloatingOverflow floatingOverflow;
     E8M0Underflow e8m0Underflow;
+
+    constexpr bool operator==(const ScalarConversionOptions&) const noexcept = default;
 };
 
 namespace detail {
@@ -112,28 +120,34 @@ Target convertNativeScalar(Source value, const ScalarConversionOptions& options)
     }
 }
 
+template <std::integral Source>
+double roundIntegerToOddDouble(Source value) noexcept {
+    const bool negative = std::is_signed_v<Source> && value < 0;
+    const uint64_t magnitude =
+        negative ? uint64_t{0} - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+    const int shift =
+        static_cast<int>(std::bit_width(magnitude)) - std::numeric_limits<double>::digits;
+    if (shift > 0) {
+        // Round to odd: retain a sticky low bit when discarding integer bits.
+        // The target has far fewer mantissa bits than double, so this keeps
+        // the source on the correct side of every target rounding boundary
+        // instead of rounding it onto a false tie or a truncation boundary.
+        const uint64_t significand =
+            (magnitude >> shift) |
+            static_cast<uint64_t>((magnitude & ((uint64_t{1} << shift) - 1)) != 0);
+        const double source = std::ldexp(static_cast<double>(significand), shift);
+        return negative ? -source : source;
+    }
+    return static_cast<double>(value);
+}
+
 template <NativeScalar Source>
 double directFloatingSource(Source value, const ScalarConversionOptions& options) noexcept {
     if constexpr (std::is_integral_v<Source> &&
-                  std::numeric_limits<Source>::digits > std::numeric_limits<double>::digits) {
-        const bool negative = std::is_signed_v<Source> && value < 0;
-        const uint64_t magnitude =
-            negative ? uint64_t{0} - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
-        const int shift =
-            static_cast<int>(std::bit_width(magnitude)) - std::numeric_limits<double>::digits;
-        if (shift > 0) {
-            // Round to odd: retain a sticky low bit when discarding integer bits.
-            // The target has far fewer mantissa bits than double, so this keeps
-            // the source on the correct side of every target rounding boundary
-            // instead of rounding it onto a false tie or a truncation boundary.
-            const uint64_t significand =
-                (magnitude >> shift) |
-                static_cast<uint64_t>((magnitude & ((uint64_t{1} << shift) - 1)) != 0);
-            const double source = std::ldexp(static_cast<double>(significand), shift);
-            return negative ? -source : source;
-        }
-    }
-    return convertNativeScalar<double>(value, options);
+                  std::numeric_limits<Source>::digits > std::numeric_limits<double>::digits)
+        return roundIntegerToOddDouble(value);
+    else
+        return convertNativeScalar<double>(value, options);
 }
 
 // The C++ type of one encoded element; packed elements use the low bits of a byte.
@@ -147,6 +161,14 @@ ScalarCode<Tag> encodeScalarCode(Source value, const ScalarConversionOptions& op
     using Code = ScalarCode<Tag>;
     if constexpr (type == ScalarType::Boolean) {
         return Code{convertNativeScalar<bool>(value, options)};
+    } else if constexpr (std::is_same_v<Code, ComplexCode16>) {
+        using Component = ScalarTag<scalarComponentType(type)>;
+        if constexpr (isComplexScalar<Source>)
+            return {encodeScalarCode<Component>(value.real(), options),
+                    encodeScalarCode<Component>(value.imag(), options)};
+        else
+            return {encodeScalarCode<Component>(value, options),
+                    encodeScalarCode<Component>(Source{0}, options)};
     } else if constexpr (type == ScalarType::Int4 || type == ScalarType::UInt4) {
         if constexpr (isComplexScalar<Source>) {
             assert(value.imag() == 0);
@@ -169,7 +191,7 @@ ScalarCode<Tag> encodeScalarCode(Source value, const ScalarConversionOptions& op
             // low bit, rounds to nearest even and carries into the exponent as needed.
             if (options.floatingSourcePrecision == FloatingSourcePrecision::Float32 &&
                 options.bfloat16Rounding == FloatingRounding::NearestEven &&
-                options.floatingOverflow == FloatingOverflow::FormatDefault) {
+                options.floatingOverflow != FloatingOverflow::SaturateFinite) {
                 const float source = convertNativeScalar<float>(value, options);
                 if (!std::isnan(source)) {
                     const auto bits = std::bit_cast<uint32_t>(source);
@@ -177,9 +199,15 @@ ScalarCode<Tag> encodeScalarCode(Source value, const ScalarConversionOptions& op
                 }
             }
         }
-        const double source = options.floatingSourcePrecision == FloatingSourcePrecision::Direct
-                                  ? directFloatingSource(value, options)
-                                  : static_cast<double>(convertNativeScalar<float>(value, options));
+        double source = options.floatingSourcePrecision == FloatingSourcePrecision::Direct
+                            ? directFloatingSource(value, options)
+                            : static_cast<double>(convertNativeScalar<float>(value, options));
+        constexpr auto info = scalarTypeInfo(type);
+        if constexpr (info.supportsNaN && !info.supportsInfinity && !std::is_integral_v<Source>) {
+            if (options.floatingOverflow == FloatingOverflow::InfinityToNaN &&
+                std::isinf(std::real(value)))
+                source = std::copysign(std::numeric_limits<double>::quiet_NaN(), source);
+        }
         if constexpr (type == ScalarType::E8M0) {
             return encodeE8M0(source,
                               options.e8m0Underflow == E8M0Underflow::FlushBelowFloat32Normal);
@@ -207,6 +235,11 @@ Target decodeScalarCode(ScalarCode<Tag> code, const ScalarConversionOptions& opt
         return convertNativeScalar<Target>(static_cast<int8_t>((code ^ 8) - 8), options);
     else if constexpr (isSmallFloat(type))
         return convertNativeScalar<Target>(decodeSmallFloat<type>(code), options);
+    else if constexpr (std::is_same_v<ScalarCode<Tag>, ComplexCode16>)
+        return convertNativeScalar<Target>(
+            std::complex<float>{decodeSmallFloat<scalarComponentType(type)>(code.real),
+                                decodeSmallFloat<scalarComponentType(type)>(code.imag)},
+            options);
     else if constexpr (type == ScalarType::E8M0)
         return convertNativeScalar<Target>(decodeE8M0(code), options);
     else if constexpr (type == ScalarType::E8M0Zero)
@@ -284,19 +317,28 @@ void writeScalarCode(std::span<std::byte> storage, uint64_t bitOffset, ScalarCod
 //     Decoding returns infinity and NaN respectively. SaturateFinite instead
 //     encodes infinity as 0x7b, the largest finite value (57344).
 //
+// Complex FP16:
+//   ComplexFloat16: write 1.00048828125 - 2.0i to element 0.
+//     The real code becomes 0x3c00 (1.0): the real part is the tie 1 + 2^-11, which
+//     rounds to the even neighbor. The imaginary code, stored after it, becomes 0xc000.
+//
 // Storage holds a sequence of elements encoded as one ScalarType. Element i
 // occupies storage bits [i * storageBits, (i + 1) * storageBits), where bit b
 // is bit b % 8 of byte b / 8, counting from the least significant bit. A
 // packed element (Int4, UInt4, FP4 or FP6) can span two bytes; wider elements are
-// whole bytes in the host's byte order.
+// whole bytes in the host's byte order. A complex element holds its real
+// component and then its imaginary component, each in the host's byte order.
 // Concurrent writes to packed elements sharing a byte require synchronization.
 //
 // Integer destinations, including Int4 and UInt4, use the options'
 // integer rounding and overflow. A Boolean destination tests for nonzero,
 // float and double destinations use a static_cast, and complex values convert
 // by component; a real value gains a zero imaginary part. Encoding FP16, BF16,
-// narrower floating types and E8M0 scales uses the floating options. Every
-// floating type decodes exactly to double, and every one except Float64 to float.
+// narrower floating types and E8M0 scales, and each component of ComplexFloat16
+// and ComplexBFloat16, uses the floating options. Every floating type decodes
+// exactly to double, and every one except Float64 to float. Every complex type
+// decodes exactly to std::complex<double>, and every one except ComplexFloat64
+// to std::complex<float>.
 //
 // Decoding an encoded value returns the value after the selected conversions,
 // not necessarily the original input: FP4 maps 5.0 to 4.0 with the default

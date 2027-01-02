@@ -3,13 +3,11 @@
 
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
+#include <optional>
 #include <span>
-#include <utility>
-#include <vector>
+#include <stdexcept>
 
 #include <roc/hostnumerics/layout.hpp>
 
@@ -24,6 +22,13 @@ inline bool canBroadcastTo(std::span<const size_t> source,
     return true;
 }
 
+// Throwing form of Layout::getElementBounds.
+inline std::optional<ElementOffsetBounds> elementBounds(const Layout& layout) {
+    const auto result = layout.getElementBounds();
+    if (!result) throw std::runtime_error(result.error().message());
+    return *result;
+}
+
 inline uint64_t strideMagnitude(ptrdiff_t stride) noexcept {
     if (stride >= 0) return static_cast<uint64_t>(stride);
     return static_cast<uint64_t>(-(stride + 1)) + 1;
@@ -32,29 +37,5 @@ inline uint64_t strideMagnitude(ptrdiff_t stride) noexcept {
 // A sufficient condition for distinct coordinates to address distinct
 // elements: ordered by stride magnitude, each stride exceeds the span the
 // smaller strides can reach. False does not prove that offsets overlap.
-inline bool hasProvablyDistinctElementOffsets(const Layout& layout) {
-    if (layout.shape().elementCount() == 0) return true;
-
-    std::vector<std::pair<uint64_t, size_t>> dimensions;
-    dimensions.reserve(layout.shape().rank());
-    for (size_t dimension = 0; dimension < layout.shape().rank(); ++dimension) {
-        const size_t extent = layout.shape()[dimension];
-        if (extent <= 1) continue;
-
-        const uint64_t stride = strideMagnitude(layout.strides()[dimension]);
-        if (stride == 0) return false;
-        dimensions.emplace_back(stride, extent);
-    }
-    std::ranges::sort(dimensions);
-
-    uint64_t addressedSpan = 1;
-    for (const auto& [stride, extent] : dimensions) {
-        if (stride < addressedSpan) return false;
-        const uint64_t additionalExtent = static_cast<uint64_t>(extent - 1);
-        if (additionalExtent > (std::numeric_limits<uint64_t>::max() - addressedSpan) / stride)
-            return false;
-        addressedSpan += additionalExtent * stride;
-    }
-    return true;
-}
+bool hasProvablyDistinctElementOffsets(const Layout& layout) noexcept;
 }  // namespace roc::hostnumerics::detail

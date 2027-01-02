@@ -280,7 +280,14 @@ namespace TensileLite
 
             m_totalAllocatedElements = 1;
             for(int i = 0; i < m_sizes.size(); i++)
+            {
+                if(m_sizes[i] == 0)
+                {
+                    m_totalAllocatedElements = 0;
+                    break;
+                }
                 m_totalAllocatedElements += m_strides[i] * (m_sizes[i] - 1);
+            }
 
             if(Debug::Instance().printTensorInfo())
             {
