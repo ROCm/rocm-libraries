@@ -32,9 +32,18 @@ These are engine-level (not kernel-family) contracts, so they live in
 * ``IRBuilder.ds_read_tr16_*`` result-name hint -- must be ``dtr16`` (not
   ``tr16``) so the fresh-name counter can never collide with an ``arith.trunc``
   result (``tr`` + id).
+* ``lower_llvm._op_tile_ds_read_tr_b8`` -- for gfx950, at every LLVM flavor, for
+  every element type and in both engines, a call of
+  ``llvm.amdgcn.ds.read.tr8.b64`` at the element's LDS address, declared, with
+  no inline assembly, carrying the allocation's alias scopes when the kernel
+  asks for them; compiled for gfx950, the result is waited for before its first
+  use (LLVM knows nothing of what assembly reads, so the old form got no wait);
+  for gfx942, which lacks the instruction, refused in the arch-domain lane's
+  ``error`` mode.
 
-No GPU: pure text lowering (``lower_kernel_to_hip`` / ``lower_kernel_to_llvm``)
-and IRBuilder-level checks.
+No GPU: text lowering (``lower_kernel_to_hip`` / ``lower_kernel_to_llvm``),
+IRBuilder-level checks, and one compile to gfx950 code with the host's clang
+(skipped, naming why, where none can compile it).
 
 Run:  PYTHONPATH=python python3 tests/core/test_amdgpu_lowering_ops.py
 """
@@ -45,10 +54,28 @@ import re
 import unittest
 from typing import ClassVar
 
-from rocke.core.ir import BF16, F16, F64, I32, IRBuilder, PtrType
+import pytest
+from rocke.core.arch import domain as arch_domain
+from rocke.core.ir import (
+    BF8E5M2,
+    BF16,
+    F16,
+    F64,
+    FP8E4M3,
+    I8,
+    I32,
+    IRBuilder,
+    PtrType,
+    VectorType,
+)
 from rocke.core.lower_hip import lower_kernel_to_hip
-from rocke.core.lower_llvm import lower_kernel_to_llvm
-from rocke.tests.engines import assert_engine_rejects, available_engines
+from rocke.core.lower_llvm import LLVM_FLAVORS, ArchDomainError, lower_kernel_to_llvm
+from rocke.tests.engines import (
+    assert_engine_rejects,
+    available_engines,
+    lower_with_engine,
+)
+from rocke.tests.ir_validity import require_arbiter_llvm_flavor, target_instructions
 
 
 class TestPackedBf16AtomicLowering(unittest.TestCase):
@@ -319,6 +346,154 @@ class TestDsReadTr16NameHint(unittest.TestCase):
         # ("tr" + id): e.g. trunc id 16631 and tr16 id 631 both -> "tr16631".
         self.assertTrue(v.name.startswith("%dtr16"), v.name)
         self.assertFalse(v.name.startswith("%tr16"))
+
+
+# ``tile.ds_read_tr_b8`` is LLVM's transposing read, not inline assembly. LLVM
+# waits (``s_waitcnt lgkmcnt``) for a read it can see before the result's first
+# use; a read hidden in inline assembly gets no wait, so a VALU could read the
+# result registers before the LDS data lands.
+
+_TR8_KEY = "ds.read.tr8.b64"
+_TR8_DECLARATION = "declare <2 x i32> @llvm.amdgcn.ds.read.tr8.b64(ptr addrspace(3))"
+# The read's address: the element of the [64 x 16] allocation it indexes.
+_TR8_ADDRESS = re.compile(
+    r"^  (%[\w.]+) = getelementptr inbounds \[64 x \[16 x i8\]\], "
+    r"ptr addrspace\(3\) ",
+    re.MULTILINE,
+)
+_TR8_CALL = re.compile(
+    r"^  (%[\w.]+) = call <2 x i32> @llvm\.amdgcn\.ds\.read\.tr8\.b64\("
+    r"ptr addrspace\(3\) (%[\w.]+)\)(.*)$",
+    re.MULTILINE,
+)
+# The element types tile.ds_read_tr_b8 accepts, by name.
+_TR8_ELEMENT_TYPES = {"i8": I8, "fp8e4m3": FP8E4M3, "bf8e5m2": BF8E5M2}
+_VGPR_RANGE = re.compile(r"\bv\[(\d+):(\d+)\]")
+_VGPR = re.compile(r"\bv(\d+)\b")
+
+
+def _transposing_byte_read_kernel(element_type, *, lds_alias_scopes=False):
+    """Each thread reads eight transposed bytes of a [64 x 16] LDS tile and
+    stores them, so the read has a use. Returns the kernel and the read."""
+    b = IRBuilder("transposing_byte_read")
+    out = b.param("out", PtrType(element_type, "global"))
+    thread = b.thread_id_x()
+    rows = b.smem_alloc(element_type, [64, 16], name_hint="rows")
+    read = b.ds_read_tr_b8(rows, thread, b.const_i32(0), dtype=element_type)
+    b.global_store_vN(out, thread, read, n=8, align=8)
+    b.ret()
+    b.kernel.attrs["lds_alias_scopes"] = lds_alias_scopes
+    return b.kernel, read
+
+
+def _vgprs(operands: str) -> set[int]:
+    """The VGPRs named in ``operands``, ranges included."""
+    registers = set()
+    for low, high in _VGPR_RANGE.findall(operands):
+        registers.update(range(int(low), int(high) + 1))
+    registers.update(int(v) for v in _VGPR.findall(_VGPR_RANGE.sub("", operands)))
+    return registers
+
+
+def _source_vgprs(instruction: str) -> set[int]:
+    """The VGPRs a disassembled instruction reads: every operand of a store,
+    every operand after the first (the destination) otherwise."""
+    mnemonic, _, operands = instruction.partition(" ")
+    if mnemonic.startswith(("global_store", "buffer_store", "ds_write")):
+        return _vgprs(operands)
+    return _vgprs(operands.partition(",")[2])
+
+
+@pytest.mark.parametrize("lds_alias_scopes", [False, True])
+@pytest.mark.parametrize("element_type", sorted(_TR8_ELEMENT_TYPES))
+@pytest.mark.parametrize("flavor", LLVM_FLAVORS)
+def test_ds_read_tr_b8_calls_the_llvm_intrinsic_at_the_element_address(
+    flavor, element_type, lds_alias_scopes
+):
+    """For gfx950, every engine lowers the read to a call of
+    llvm.amdgcn.ds.read.tr8.b64 at the address of the element its indices
+    select, declares it and emits no inline assembly; the result reinterprets
+    the call's <2 x i32> as its eight bytes, and the call carries the
+    allocation's alias scopes only when the kernel asks for them."""
+    kernel, read = _transposing_byte_read_kernel(
+        _TR8_ELEMENT_TYPES[element_type], lds_alias_scopes=lds_alias_scopes
+    )
+    for engine in available_engines():
+        ir = lower_with_engine(kernel, "gfx950", engine=engine, llvm_flavor=flavor)
+        assert "ds_read_b64_tr_b8" not in ir
+        assert " asm " not in ir
+        assert _TR8_DECLARATION in ir
+        address = _TR8_ADDRESS.search(ir)
+        call = _TR8_CALL.search(ir)
+        assert address is not None and call is not None, ir
+        assert call.group(2) == address.group(1)
+        assert f"  {read.name} = bitcast <2 x i32> {call.group(1)} to <8 x i8>" in ir
+        assert (", !alias.scope !" in call.group(3)) == lds_alias_scopes
+
+
+@pytest.mark.parametrize("flavor", LLVM_FLAVORS)
+def test_ds_read_tr_b8_is_refused_for_gfx942_in_error_mode(flavor, monkeypatch):
+    """gfx942 has no ds_read_b64_tr_b8: the committed arch-domain column
+    measures the intrinsic arch_absent there, so with ROCKE_ARCH_DOMAIN=error
+    the backend of every engine refuses the read with the lane's
+    ArchDomainError and message. ROCKE_CPP_STRICT keeps the C++ backend from
+    falling back to the Python lowerer."""
+    table = arch_domain.load(flavor)
+    assert table is not None, f"no arch-domain column for {flavor}"
+    cell = table.lookup(_TR8_KEY, "gfx942")
+    assert cell is not None and cell.status == arch_domain.STATUS_ARCH_ABSENT, cell
+    message = arch_domain.message(
+        _TR8_KEY, "gfx942", table.flavor, cell.status, cell.evidence
+    )
+    monkeypatch.setenv(arch_domain.MODE_ENV, arch_domain.MODE_ERROR)
+    monkeypatch.setenv("ROCKE_CPP_STRICT", "1")
+    kernel, _ = _transposing_byte_read_kernel(I8)
+    for engine in available_engines():
+        monkeypatch.setenv("ROCKE_BACKEND", engine)
+        with pytest.raises(ArchDomainError) as refused:
+            lower_kernel_to_llvm(kernel, arch="gfx942", llvm_flavor=flavor)
+        assert refused.value.args[0] == message, engine
+
+
+def test_ds_read_tr_b8_result_is_waited_for_before_its_first_use():
+    """Compiled for gfx950 at the arbiter's LLVM, an ``s_waitcnt lgkmcnt(0)``
+    comes between the read and the first instruction that reads its result.
+    The kernel adds the read's two words before any other wait, so that wait
+    is the read's own: the inline-assembly read had none."""
+    flavor = require_arbiter_llvm_flavor()
+    b = IRBuilder("transposing_byte_read_sum")
+    out = b.param("out", PtrType(I32, "global"))
+    thread = b.thread_id_x()
+    rows = b.smem_alloc(I8, [64, 16], name_hint="rows")
+    words = b.bitcast(
+        b.ds_read_tr_b8(rows, thread, b.const_i32(0), dtype=I8), VectorType(I32, 2)
+    )
+    total = b.add(b.vec_extract(words, 0), b.vec_extract(words, 1))
+    b.global_store(out, thread, total)
+    b.ret()
+    texts = {
+        lower_with_engine(b.kernel, "gfx950", engine=engine, llvm_flavor=flavor)
+        for engine in available_engines()
+    }
+    (ir,) = texts
+    instructions = [
+        line.split("//")[0].strip() for line in target_instructions(ir, "gfx950")
+    ]
+    (read_at,) = [
+        i
+        for i, text in enumerate(instructions)
+        if text.startswith("ds_read_b64_tr_b8 ")
+    ]
+    result = _vgprs(instructions[read_at].partition(" ")[2].partition(",")[0])
+    use_at = next(
+        i
+        for i in range(read_at + 1, len(instructions))
+        if result & _source_vgprs(instructions[i])
+    )
+    between = instructions[read_at + 1 : use_at]
+    assert any(
+        text.startswith("s_waitcnt") and "lgkmcnt(0)" in text for text in between
+    ), "\n".join(instructions[read_at : use_at + 1])
 
 
 if __name__ == "__main__":

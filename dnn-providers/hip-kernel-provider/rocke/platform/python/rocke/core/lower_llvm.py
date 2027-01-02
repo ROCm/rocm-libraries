@@ -609,6 +609,11 @@ _INTRINSIC_DECLS: Dict[str, str] = {
     "ds.read.tr16.b64": (
         "declare <4 x i16> @llvm.amdgcn.ds.read.tr16.b64(ptr addrspace(3))"
     ),
+    # gfx950 ``ds_read_b64_tr_b8``: the 8-bit sibling of the read above,
+    # overloaded on its result, which holds the 64 bits as two 32-bit words.
+    "ds.read.tr8.b64": (
+        "declare <2 x i32> @llvm.amdgcn.ds.read.tr8.b64(ptr addrspace(3))"
+    ),
     # gfx1250 (gfx1250) wave32 transpose-LDS read: ``ds_load_tr16_b128`` returns
     # ``<8 x bfloat>`` per lane (the WMMA 16x16x32 B-operand layout). gfx950 has
     # no wide transpose read; LLVM has no ``ds.read.tr16.b128``.
@@ -5303,32 +5308,79 @@ class _Lowerer:
             f"i32 {self._operand(a)}, i32 {self._operand(b)}, i32 {sel})"
         )
 
-    def _op_tile_ds_read_tr16_b64(self, op: Op) -> None:
-        """`ds_read_b64_tr_b16` -- gfx950 transpose-read of a 16x16 fp16 tile.
+    def _emit_lds_transposing_read_address(
+        self, op: Op, base_hint: str
+    ) -> tuple[str, str]:
+        """Emit the address of the LDS element a transposing read starts at.
 
-        Returns `<4 x half>` per lane (MFMA B-operand layout for 16x16x16).
-        Argument is the LDS address of the tile's [0,0] element.
+        The op's first operand is the allocation and the rest index it,
+        outermost first. Returns the address's name and the allocation's
+        global name, which its alias scopes are keyed on. The C++ engine's
+        ``ll_emit_lds_transposing_read_address`` is the mirror.
         """
         smem = op.operands[0]
         indices = list(op.operands[1:])
         gname, stype = self._smem_global_name(smem)
         base_ptr = self._emit_smem_base_ptr(gname, stype)
         agg_ty = _smem_storage_type(stype)
-        base = self._fresh("tr.base")
+        base = self._fresh(base_hint)
         idx_strs = ["i32 0"] + [f"i32 {self._operand(i)}" for i in indices]
         self._current().emit(
             f"  {base} = getelementptr inbounds {agg_ty}, ptr addrspace(3) {base_ptr}, "
             f"{', '.join(idx_strs)}"
         )
-        self._need("ds.read.tr16.b64")
-        raw = self._fresh("tr.raw")
+        return base, gname
+
+    def _emit_lds_transposing_read_b64(
+        self,
+        op: Op,
+        *,
+        decl_key: str,
+        intrinsic: str,
+        read_type: str,
+        base_hint: str,
+        read_hint: str,
+    ) -> None:
+        """Lower a 64-bit transposing LDS read to a call of LLVM's intrinsic.
+
+        ``intrinsic`` (declared under ``decl_key``) reads at the element's
+        address and returns ``read_type``; the op's result reinterprets those
+        64 bits as its own type. LLVM knows the call reads LDS, so it waits for
+        the read (``s_waitcnt lgkmcnt``) before the result's first use: inline
+        assembly would hide the read, and a VALU could then read the result
+        registers before the data lands. The call carries the allocation's
+        alias scopes when the kernel asks for them (``lds_alias_scopes``).
+        The C++ engine's ``ll_emit_lds_transposing_read_b64`` is the mirror.
+        """
+        base, gname = self._emit_lds_transposing_read_address(op, base_hint)
+        self._need(decl_key)
+        raw = self._fresh(read_hint)
         self._current().emit(
-            f"  {raw} = call <4 x i16> @llvm.amdgcn.ds.read.tr16.b64("
+            f"  {raw} = call {read_type} @{intrinsic}("
             f"ptr addrspace(3) {base}){self._lds_aa_suffix(gname)}"
         )
-        elem_ty = _llvm_type(op.result.type.elem)  # type: ignore[attr-defined]
+        result_type = _llvm_type(op.result.type)
         self._current().emit(
-            f"  {op.result.name} = bitcast <4 x i16> {raw} to <4 x {elem_ty}>"
+            f"  {op.result.name} = bitcast {read_type} {raw} to {result_type}"
+        )
+
+    def _op_tile_ds_read_tr16_b64(self, op: Op) -> None:
+        """`ds_read_b64_tr_b16` -- gfx950 transpose-read of a 16x16 tile of
+        16-bit elements.
+
+        Returns four elements per lane (``<4 x half>`` for fp16), the MFMA
+        B-operand layout for 16x16x16. Argument is the LDS address of the
+        tile's [0,0] element. The instruction reads the four 16-bit elements
+        whatever they hold, so the intrinsic returns ``<4 x i16>`` for every
+        element type.
+        """
+        self._emit_lds_transposing_read_b64(
+            op,
+            decl_key="ds.read.tr16.b64",
+            intrinsic="llvm.amdgcn.ds.read.tr16.b64",
+            read_type="<4 x i16>",
+            base_hint="tr.base",
+            read_hint="tr.raw",
         )
 
     def _op_tile_ds_read_tr16_b128(self, op: Op) -> None:
@@ -5337,17 +5389,7 @@ class _Lowerer:
         The backend selects an element-typed intrinsic that returns
         ``<8 x half>`` or ``<8 x bfloat>``. Other targets raise.
         """
-        smem = op.operands[0]
-        indices = list(op.operands[1:])
-        gname, stype = self._smem_global_name(smem)
-        base_ptr = self._emit_smem_base_ptr(gname, stype)
-        agg_ty = _smem_storage_type(stype)
-        base = self._fresh("trw.base")
-        idx_strs = ["i32 0"] + [f"i32 {self._operand(i)}" for i in indices]
-        self._current().emit(
-            f"  {base} = getelementptr inbounds {agg_ty}, ptr addrspace(3) {base_ptr}, "
-            f"{', '.join(idx_strs)}"
-        )
+        base, _gname = self._emit_lds_transposing_read_address(op, "trw.base")
         elem_name = op.attrs.get("elem_type", "f16")
         need_key, intrinsic, ret_ty = self._backend.ds_tr16_b128_spec(elem_name)
         self._need(need_key)
@@ -5360,11 +5402,10 @@ class _Lowerer:
 
         Renders ``<ret> = call <ty> asm sideeffect[ convergent]
         "<template>", "<constraints>"(<typed operands>)`` (void form when
-        the op has no result). Mirrors the ``ds_read_b64_tr_b8`` precedent
-        but parameterised by the op's ``template`` / ``constraints`` /
-        flag attributes so any machine instruction with explicit operand
-        register-class constraints (e.g. AGPR-source MFMA) can be emitted
-        deterministically.
+        the op has no result), parameterised by the op's ``template`` /
+        ``constraints`` / flag attributes so any machine instruction with
+        explicit operand register-class constraints (e.g. AGPR-source MFMA)
+        can be emitted deterministically.
 
         The ``$N`` placeholders in the template refer to: ``$0`` = the
         output (if any), then the inputs in ``op.operands`` order.
@@ -5434,36 +5475,17 @@ class _Lowerer:
     def _op_tile_ds_read_tr_b8(self, op: Op) -> None:
         """`ds_read_b64_tr_b8` -- gfx950 transpose-read of an 8-bit tile.
 
-        ROCm 7.0 exposes only the b16 transpose-read as an LLVM intrinsic.
-        The gfx950 ISA supports the b8 sibling, so lower it through inline
-        asm:
-
-            ds_read_b64_tr_b8 v[dst:dst+1], vaddr
-
-        The address operand is the byte offset of the LDS pointer. The
-        instruction returns 64 bits as two VGPRs, modeled as ``<2 x i32>``
-        then bitcast to ``<8 x i8>`` (fp8/bf8/i8 logical element type).
+        Calls ``llvm.amdgcn.ds.read.tr8.b64``, whose ``<2 x i32>`` result
+        holds the instruction's 64 bits as two VGPRs; the op's result
+        reinterprets them as its eight bytes (fp8/bf8/i8 element type).
         """
-        smem = op.operands[0]
-        indices = list(op.operands[1:])
-        gname, stype = self._smem_global_name(smem)
-        base_ptr = self._emit_smem_base_ptr(gname, stype)
-        agg_ty = _smem_storage_type(stype)
-        base = self._fresh("tr8.base")
-        idx_strs = ["i32 0"] + [f"i32 {self._operand(i)}" for i in indices]
-        self._current().emit(
-            f"  {base} = getelementptr inbounds {agg_ty}, ptr addrspace(3) {base_ptr}, "
-            f"{', '.join(idx_strs)}"
-        )
-        addr = self._fresh("tr8.addr")
-        raw = self._fresh("tr8.raw")
-        self._current().emit(f"  {addr} = ptrtoint ptr addrspace(3) {base} to i32")
-        self._current().emit(
-            f"  {raw} = call <2 x i32> asm sideeffect "
-            f'"ds_read_b64_tr_b8 $0, $1", "=v,v"(i32 {addr})'
-        )
-        self._current().emit(
-            f"  {op.result.name} = bitcast <2 x i32> {raw} to <8 x i8>"
+        self._emit_lds_transposing_read_b64(
+            op,
+            decl_key="ds.read.tr8.b64",
+            intrinsic="llvm.amdgcn.ds.read.tr8.b64",
+            read_type="<2 x i32>",
+            base_hint="tr8.base",
+            read_hint="tr8.raw",
         )
 
     def _op_tile_lane_id(self, op: Op) -> None:

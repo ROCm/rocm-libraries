@@ -24,6 +24,7 @@
     "ballot.i64": "llvm.amdgcn.ballot.i64",
     "ds.bpermute": "llvm.amdgcn.ds.bpermute",
     "ds.read.tr16.b64": "llvm.amdgcn.ds.read.tr16.b64.v4i16",
+    "ds.read.tr8.b64": "llvm.amdgcn.ds.read.tr8.b64.v2i32",
     "exp2.f32": "llvm.exp2.f32",
     "fabs.bf16": "llvm.fabs.bf16",
     "fabs.f16": "llvm.fabs.f16",
@@ -4353,6 +4354,97 @@
       },
       "gfx942": {
         "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr16.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx950": {
+        "status": "ok",
+        "verified_on": "llvm20"
+      }
+    },
+    "ds.read.tr8.b64": {
+      "gfx11-generic": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1100": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1101": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1102": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1103": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1150": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1151": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1152": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1153": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1154": {
+        "evidence": "invalid target ID",
+        "status": "target_unsupported",
+        "verified_on": "llvm20"
+      },
+      "gfx12-generic": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1200": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1201": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx1250": {
+        "evidence": "invalid target ID",
+        "status": "target_unsupported",
+        "verified_on": "llvm20"
+      },
+      "gfx908": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx90a": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
+        "status": "arch_absent",
+        "verified_on": "llvm20"
+      },
+      "gfx942": {
+        "evidence": "fatal error: error in backend: Cannot select: intrinsic %llvm.amdgcn.ds.read.tr8.b64",
         "status": "arch_absent",
         "verified_on": "llvm20"
       },
@@ -21397,6 +21489,7 @@
     "ballot.i64": {"operands": [{"source": "argument", "type": "i1"}], "return_type": "i64", "version": 1},
     "ds.bpermute": {"operands": [{"source": "argument", "type": "i32"}, {"source": "argument", "type": "i32"}], "return_type": "i32", "version": 1},
     "ds.read.tr16.b64": {"operands": [{"source": "addrspacecast", "type": "ptr addrspace(3)"}], "return_type": "<4 x i16>", "version": 1},
+    "ds.read.tr8.b64": {"operands": [{"source": "addrspacecast", "type": "ptr addrspace(3)"}], "return_type": "<2 x i32>", "version": 1},
     "exp2.f32": {"operands": [{"source": "argument", "type": "float"}], "return_type": "float", "version": 1},
     "fabs.bf16": {"operands": [{"source": "argument", "type": "bfloat"}], "return_type": "bfloat", "version": 1},
     "fabs.f16": {"operands": [{"source": "argument", "type": "half"}], "return_type": "half", "version": 1},
