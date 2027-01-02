@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import collections
 import gzip
 import json
 import re
@@ -243,15 +244,14 @@ def test_keys_without_a_weight_share_the_rest_by_their_number_of_cases() -> None
 
 
 def _keys_per_worker(shard: int, shards: int, workers: int, per_worker: int):
-    """Keys that hash onto ``shard`` of ``shards`` and that
-    ``worker_keys`` spreads ``per_worker`` to each of ``workers``."""
-    chosen: dict[int, list[str]] = {worker: [] for worker in range(workers)}
-    for key in _keys_on_shard("spread", shard, 1_000, shards):
-        worker = worker_keys([key], {}, workers)[key]
-        if len(chosen[worker]) < per_worker:
-            chosen[worker].append(key)
-    assert all(len(keys) == per_worker for keys in chosen.values())
-    return [key for keys in chosen.values() for key in keys]
+    """``workers * per_worker`` keys that hash onto ``shard`` of ``shards``:
+    ``worker_keys`` fills each of ``workers`` with ``per_worker`` of them, as
+    keys of one test each and no cost weigh alike."""
+    keys = _keys_on_shard("spread", shard, 1_000, shards)[: workers * per_worker]
+    placement = worker_keys(keys, {}, workers)
+    counts = collections.Counter(placement.values())
+    assert sorted(counts.values()) == [per_worker] * workers
+    return keys
 
 
 def test_a_shard_with_workers_takes_as_long_as_its_busiest_worker() -> None:

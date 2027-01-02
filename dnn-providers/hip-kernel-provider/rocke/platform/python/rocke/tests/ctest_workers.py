@@ -18,20 +18,32 @@ Each worker collects every test and keeps the same tests the run would keep
 without workers (``-k``, ``-m``, the CI shard), then only its own share of them:
 the shard keys of ``rocke.tests.ctest_shard`` (:func:`~rocke.tests.ctest_shard.shard_key`),
 the keys with a ``rocke_shard_cost`` mark spread over the workers heaviest
-first, the others by a hash that does not repeat the CI shard's
-(:func:`worker_keys`). Every test of the selection runs in exactly one worker,
+first, then the others, each counted as :data:`UNCOSTED_TEST_SECONDS` per test,
+largest first and then in the order of a hash that does not repeat the CI
+shard's, each to the least loaded worker (:func:`worker_keys`). Since a key's worker depends on the whole
+selection, each worker reports what it selected, and the run fails when two
+workers selected different tests, which could run a test in no worker or in
+two. Every test of the selection runs in exactly one worker,
 the tests of one parameter set in the same worker, in the order they would run
 without workers. A worker whose share is empty passes when the selection is not.
 
 A test marked ``rocke_run_alone`` (:data:`RUN_ALONE_MARKER`) needs the device
 to itself: it allocates most of the GPU's memory, so a test of another worker
 holding device memory at the same time could make it fail. No worker runs it.
-Worker 0 reports how many such tests the selection holds; when it holds any,
-the run starts one more pytest process once every worker has exited (unless
-one was interrupted), which runs them, one after another, on all the CPUs the
-run may use. While it runs, no other process of this entry exists, so none
-holds device memory. Its output lines are prefixed with ``[alone]``; the run
-exits with the combined status of the workers and that process.
+Worker 0 reports the node ids of such tests the selection holds; when it holds
+any, the run starts one more pytest process once every worker has exited
+(unless one was interrupted), which runs them, one after another, on all the
+CPUs the run may use. While it runs, no other process of this entry exists, so
+none holds device memory. Its output lines are prefixed with ``[alone]``; the
+run exits with the combined status of the workers and that process.
+
+The run-alone process runs the run's own command line, without the variables a
+CI shard is taken from (:data:`~rocke.tests.ci_shard.SHARD_SELECTION_ENV`): the
+selection is already made. It collects only the test files that hold the
+reported tests (:mod:`rocke.tests.collection_scope`), keeps exactly those tests,
+and fails when one of them is not kept. When worker 0 reported none (it ended
+before its selection was made), the run-alone process collects the run's whole
+selection and keeps its run-alone tests.
 
 Each of these processes marks the end of its session. One that ends without
 it (a per-test time limit that ends the process, a crash) is named in the
@@ -54,7 +66,9 @@ workers too.
 
 from __future__ import annotations
 
+import collections
 import dataclasses
+import hashlib
 import os
 import subprocess
 import sys
@@ -69,6 +83,7 @@ import pytest
 
 from .ci_shard import (
     ACTIVATION_FLAG,
+    SHARD_SELECTION_ENV,
     WORKER_ENV,
     adopt_worker,
     current_shard,
@@ -76,12 +91,14 @@ from .ci_shard import (
     header_line,
     place_keys,
 )
+from .collection_scope import ignore_unkept_test_file
 from .ctest_shard import shard_costs, shard_key
 from .host_cpus import available_cpus
 
 __all__ = [
     "PLUGIN_NAME",
     "RUN_ALONE_MARKER",
+    "UNCOSTED_TEST_SECONDS",
     "WORKERS_OPTION",
     "combined_exit_status",
     "register_run_alone_marker",
@@ -94,15 +111,25 @@ PLUGIN_NAME = "rocke.tests.ctest_workers"
 WORKERS_OPTION = "--rocke-workers"
 #: The mark of a test that needs the device to itself (the module docstring).
 RUN_ALONE_MARKER = "rocke_run_alone"
+#: What the worker split counts for each test of a shard key without a
+#: ``rocke_shard_cost`` mark, in the marks' unit (seconds): a chosen value. The
+#: worker of a key marked N seconds takes about N / UNCOSTED_TEST_SECONDS fewer
+#: of these tests than the other workers: N seconds' worth where they take this
+#: long each; more where they take longer, which leaves it short of work; and
+#: less where they take less, which leaves it the last to finish.
+UNCOSTED_TEST_SECONDS = 0.2
 #: The pid of the process that started a worker.
 _PARENT_ENV = "ROCKE_TEST_WORKER_PARENT"
-#: The directory of one run's bookkeeping: worker 0 writes the number of
-#: run-alone tests of the selection to :data:`_RUN_ALONE_REPORT` there, and
-#: each process a ``<_FINISHED_PREFIX><index>`` marker when its session
-#: finishes, so the run names a process that ended first.
+#: The directory of one run's bookkeeping: worker 0 writes the node ids of the
+#: run-alone tests of the selection to :data:`_RUN_ALONE_REPORT` there, one per
+#: line, and each process a ``<_FINISHED_PREFIX><index>`` marker when its
+#: session finishes, so the run names a process that ended first.
 _RUN_DIR_ENV = "ROCKE_TEST_WORKER_RUN_DIR"
 _RUN_ALONE_REPORT = "run_alone_tests"
 _FINISHED_PREFIX = "finished-"
+#: Each worker writes ``<_SELECTION_PREFIX><index>``: a digest of the tests it
+#: selected before taking its share (:func:`_selection_digest`).
+_SELECTION_PREFIX = "selection-"
 _RUN_ALONE_PREFIX = b"[alone] "
 _SHARD_PLUGIN = "rocke.tests.ctest_shard"
 #: How long the run waits for a worker's output to end once the worker has
@@ -215,14 +242,23 @@ def worker_cpus(
 def worker_keys(
     keys: Sequence[str], costs: dict[str, float], count: int
 ) -> dict[str, int]:
-    """The worker of ``count`` that runs each shard key of ``keys``:
+    """The worker of ``count`` that runs each shard key of ``keys``, the shard
+    key of each test the workers split (a key once per test it holds):
     :func:`~rocke.tests.ci_shard.place_keys` over salted keys, so the keys of
-    one CI shard spread over the workers."""
-    salted = {f"{_WORKER_SALT}{key}": key for key in keys}
+    one CI shard spread over the workers. A key with a cost in ``costs`` goes
+    first; each other key fills in with :data:`UNCOSTED_TEST_SECONDS` per test,
+    so a worker that runs a heavy key runs fewer of the others."""
+    tests_of_key = collections.Counter(keys)
+    salted = {f"{_WORKER_SALT}{key}": key for key in tests_of_key}
     placement = place_keys(
         salted,
         count,
         {salt: costs[key] for salt, key in salted.items() if key in costs},
+        fill_costs={
+            salt: tests_of_key[key] * UNCOSTED_TEST_SECONDS
+            for salt, key in salted.items()
+            if key not in costs
+        },
     )
     return {key: placement[salt] for salt, key in salted.items()}
 
@@ -325,6 +361,7 @@ def _run_workers(config, count: int, usable: int) -> int:
                     )
                 )
             statuses = _wait_for(workers)
+            disagreement = _selection_disagreement(run_dir, count)
             alone_status = _run_alone_after_workers(
                 config, count, usable, statuses, run_dir, workers, lock
             )
@@ -345,12 +382,16 @@ def _run_workers(config, count: int, usable: int) -> int:
             f"rocke-ctest-workers: {who} ended before its session finished; its "
             "remaining tests did not run\n"
         )
-    # A process that ended early fails the run even if it exited 0.
+    if disagreement:
+        out.write(f"rocke-ctest-workers: {disagreement}\n")
+    # A process that ended early fails the run even if it exited 0, and so does
+    # a run whose workers selected different tests.
     status = combined_exit_status(
         [
             _status_of(code, index in unfinished)
             for index, code in enumerate(statuses + alone_statuses)
         ]
+        + ([int(pytest.ExitCode.INTERNAL_ERROR)] if disagreement else [])
     )
     alone_text = (
         "" if alone_status is None else f", the run-alone process {alone_status}"
@@ -388,29 +429,26 @@ def _run_alone_after_workers(
     holds device memory while it runs."""
     if pytest.ExitCode.INTERRUPTED in statuses:
         return None
-    reported = _run_alone_count(run_dir)
-    if reported == 0:
+    reported = _run_alone_node_ids(run_dir)
+    if reported == []:
         return None
     out = sys.stdout
+    environment = {**_worker_environment(usable), _RUN_DIR_ENV: str(run_dir)}
     if reported is None:
         out.write(
-            "rocke-ctest-workers: worker 0 reported no count of run-alone "
-            "tests; they run after the workers, in one process\n"
+            "rocke-ctest-workers: worker 0 reported no list of run-alone tests; "
+            "they run after the workers, in one process\n"
         )
     else:
         out.write(
-            f"rocke-ctest-workers: run-alone tests: {reported}; they run after "
-            "the workers, in one process\n"
+            f"rocke-ctest-workers: run-alone tests: {len(reported)}; they run "
+            "after the workers, in one process\n"
         )
+        for name in SHARD_SELECTION_ENV:
+            environment.pop(name, None)
     out.flush()
     alone = _start_worker(
-        config,
-        count,
-        count,
-        {**_worker_environment(usable), _RUN_DIR_ENV: str(run_dir)},
-        _RUN_ALONE_PREFIX,
-        out.buffer,
-        lock,
+        config, count, count, environment, _RUN_ALONE_PREFIX, out.buffer, lock
     )
     workers.append(alone)
     [status] = _wait_for([alone])
@@ -455,13 +493,50 @@ def _wait_for(workers: Sequence[_Worker]) -> list[int]:
     return statuses
 
 
-def _run_alone_count(run_dir: Path) -> int | None:
-    """The number of run-alone tests worker 0 reported in ``run_dir``, or None
-    when it reported none (it ended before its selection was made)."""
+def _run_alone_node_ids(run_dir: Path) -> list[str] | None:
+    """The node ids of the run-alone tests worker 0 reported in ``run_dir``,
+    in run order, or None when it reported none (it ended before its selection
+    was made)."""
     try:
-        return int((run_dir / _RUN_ALONE_REPORT).read_text(encoding="ascii"))
-    except (OSError, ValueError):
+        text = (run_dir / _RUN_ALONE_REPORT).read_text(encoding="utf-8")
+    except OSError:
         return None
+    return text.splitlines()
+
+
+def _selection_digest(keys: Sequence[str], costs: dict[str, float]) -> str:
+    """A digest of a worker's selection before it takes its share: the shard
+    key of each selected test and each key's cost, which decide every
+    worker's share."""
+    text = repr((sorted(keys), sorted(costs.items())))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _selection_disagreement(run_dir: Path, count: int) -> str | None:
+    """Why the ``count`` workers' shares do not divide one selection, or None:
+    each worker's share depends on the whole selection, so two workers that
+    selected different tests could run a test in no worker or in two. A worker
+    that wrote no digest (it ended first) is left out; its end fails the run."""
+    digests = {}
+    for index in range(count):
+        try:
+            digests[index] = (run_dir / f"{_SELECTION_PREFIX}{index}").read_text(
+                encoding="ascii"
+            )
+        except OSError:
+            continue
+    if len(set(digests.values())) <= 1:
+        return None
+    groups: dict[str, list[int]] = {}
+    for index, digest in digests.items():
+        groups.setdefault(digest, []).append(index)
+    workers = "; ".join(
+        "workers " + ", ".join(map(str, indices)) for indices in groups.values()
+    )
+    return (
+        f"the workers selected different tests ({workers} agree); each test "
+        "may have run in no worker or in two, so the run fails"
+    )
 
 
 def _session_finished(run_dir: Path, index: int) -> bool:
@@ -615,16 +690,67 @@ def pytest_collection_modifyitems(config, items):
     state = config.stash[_STATE] = _WorkerState(before=len(items))
     alone = [item for item in items if _runs_alone(item)]
     if _is_run_alone_process(worker):
-        items[:] = alone
+        reported = _reported_run_alone_tests()
+        if reported is None:
+            items[:] = alone
+        else:
+            items[:] = [item for item in alone if item.nodeid in reported]
+            _require_every_reported_test(reported, items)
     else:
         items[:] = [item for item in items if not _runs_alone(item)]
-        if index == 0 and _run_dir is not None:
-            (_run_dir / _RUN_ALONE_REPORT).write_text(str(len(alone)), encoding="ascii")
-        placement = worker_keys(
-            [shard_key(item) for item in items], shard_costs(items), count
-        )
+        keys = [shard_key(item) for item in items]
+        costs = shard_costs(items)
+        if _run_dir is not None:
+            if index == 0:
+                (_run_dir / _RUN_ALONE_REPORT).write_text(
+                    "".join(f"{item.nodeid}\n" for item in alone), encoding="utf-8"
+                )
+            (_run_dir / f"{_SELECTION_PREFIX}{index}").write_text(
+                _selection_digest(keys, costs), encoding="ascii"
+            )
+        placement = worker_keys(keys, costs, count)
         items[:] = [item for item in items if placement[shard_key(item)] == index]
     state.kept = len(items)
+
+
+def _reported_run_alone_tests() -> frozenset[str] | None:
+    """In the run-alone process, the node ids of the run-alone tests worker 0
+    reported; None in any other process, or when worker 0 reported none."""
+    worker = _worker_of_run()
+    if worker is None or not _is_run_alone_process(worker) or _run_dir is None:
+        return None
+    reported = _run_alone_node_ids(_run_dir)
+    return None if reported is None else frozenset(reported)
+
+
+_REPORTED_FILES = pytest.StashKey[frozenset[Path]]()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_ignore_collect(collection_path: Path, config) -> bool | None:
+    """In the run-alone process given worker 0's node ids: ignore every test
+    file that holds none of them (:mod:`rocke.tests.collection_scope`)."""
+    reported = _reported_run_alone_tests()
+    if reported is None:
+        return None
+    files = config.stash.get(_REPORTED_FILES, None)
+    if files is None:
+        files = config.stash[_REPORTED_FILES] = frozenset(
+            Path(os.path.normpath(config.rootpath / node_id.split("::", 1)[0]))
+            for node_id in reported
+        )
+    return ignore_unkept_test_file(collection_path, files)
+
+
+def _require_every_reported_test(reported: frozenset[str], kept) -> None:
+    """In the run-alone process: fail when a run-alone test worker 0 reported
+    is not kept, so none of them can be lost without a failure."""
+    missing = sorted(reported - {item.nodeid for item in kept})
+    if missing:
+        raise pytest.UsageError(
+            f"rocke-ctest-workers failed - run-alone tests not kept={missing}, "
+            "expected every run-alone test worker 0 reported"
+        )
 
 
 def pytest_report_header(config):

@@ -16,6 +16,9 @@ _PROVIDER_CMAKE = _PROVIDER / "src" / "CMakeLists.txt"
 _ROCKE_CTEST_LISTS = _PROVIDER / "rocke" / "library" / "tests" / "ctest_lists.cmake"
 _ROCKE_TEST_CMAKE = _PROVIDER / "rocke" / "platform" / "tests" / "cmake"
 _ROCKE_INSTALLED_PYTEST_ENTRY = _ROCKE_TEST_CMAKE / "InstalledPytestEntry.cmake"
+_ROCKE_INSTALLED_PYTEST_ENTRY_STAND_INS = (
+    _ROCKE_TEST_CMAKE / "InstalledPytestEntryStandIns.cmake"
+)
 _ROCKE_TEST_TIMEOUTS = _ROCKE_TEST_CMAKE / "TestTimeouts.cmake"
 _ROCKE_CATEGORIES = _PROVIDER / "ROCKE_ENGINE_test_categories_external.yaml"
 _CATEGORY_PARSER = _PROVIDER.parents[1] / "shared/ctest/parse_ctest_categories.py"
@@ -47,18 +50,15 @@ class _Registration:
 
 # Evaluates rocke/library/tests/ctest_lists.cmake in CMake script mode with
 # stand-ins for what rocke/platform/CMakeLists.txt defines before including it
-# (and rocKE's own CTest limits, from the file it includes for them), writes
-# the installed CTestTestfile text it builds, then reads that file back with
+# (rocKE's own stand-ins for the command pieces of its installed pytest entries,
+# and its own CTest limits, from the files it keeps for them), writes the
+# installed CTestTestfile text it builds, then reads that file back with
 # add_test and set_tests_properties recording each call, one argument per
 # field, so the test sees the registrations ctest would run whatever CMake
 # function wrote them.
 _REGISTRATION_SCRIPT = """
 cmake_minimum_required(VERSION 3.19)
-set(_ROCKE_INSTALLED_PYTEST "python -m pytest")
-set(_ROCKE_INSTALLED_PYTEST_WORKERS "")
-set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY "")
-set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT "")
-set(_ROCKE_INSTALLED_GPU_RESOURCE_LOCK "rocke_gpu")
+include("{entry_stand_ins}")
 set(ROCKE_TEST_CTEST_REL "")
 include("{test_timeouts}")
 set(_ROCKE_LIBRARY_PYTHONPATH "tests/library")
@@ -97,6 +97,7 @@ def _installed_registrations(cmake: str, scratch: Path) -> dict[str, _Registrati
     script = scratch / "registrations.cmake"
     script.write_text(
         _REGISTRATION_SCRIPT.format(
+            entry_stand_ins=_ROCKE_INSTALLED_PYTEST_ENTRY_STAND_INS.as_posix(),
             test_timeouts=_ROCKE_TEST_TIMEOUTS.as_posix(),
             entry_module=_ROCKE_INSTALLED_PYTEST_ENTRY.as_posix(),
             ctest_lists=_ROCKE_CTEST_LISTS.as_posix(),

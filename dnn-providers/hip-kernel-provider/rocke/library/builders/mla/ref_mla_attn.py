@@ -473,6 +473,47 @@ def _expand_latent_kv(
     return k_nope, v
 
 
+# How many heads ref_mla_prefill takes through its softmax at once. Its score
+# arrays are [S_q, heads, S_k] float32: for one 512-query sequence over 4096
+# keys, a gigabyte each at 128 heads, a few hundred megabytes at this count.
+_PREFILL_HEADS_PER_PIECE = 16
+
+
+def _require_linear_scale(scale: float) -> None:
+    """Refuse a ``scale`` that is not a finite positive float."""
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ValueError(
+            f"scale must be a finite positive float, got {scale!r}. It is host-supplied "
+            "and must be the same value the kernel receives; do not derive it here. "
+            "A non-positive value is the signature of passing log2(scale) where the "
+            "linear scale was wanted -- see mla_scale_log2 for the ABI's base-2 form."
+        )
+
+
+def _sequence_scores(
+    q_nope: np.ndarray,
+    q_rope: np.ndarray,
+    k_nope: np.ndarray,
+    rope: np.ndarray,
+    scale: float,
+    causal: bool,
+) -> np.ndarray:
+    """Scaled QK scores ``[S_q, H, S_k]`` float32 of one sequence, for the heads
+    ``q_nope`` ``[S_q, H, d_nope]``, ``q_rope`` ``[S_q, H, d_rope]`` and
+    ``k_nope`` ``[S_k, H, d_nope]`` carry; ``-inf`` where the bottom-right causal
+    mask hides a key (``causal``)."""
+    # k_rope is head-shared: contracted without a head axis and broadcast
+    # across h, unlike K_nope which carries one per head.
+    s = scale * (
+        np.einsum("thd,shd->ths", q_nope, k_nope, optimize=True)
+        + np.einsum("thd,sd->ths", q_rope, rope.astype(np.float32), optimize=True)
+    )
+    if causal:
+        visible = bottom_right_causal_mask(q_nope.shape[0], k_nope.shape[0])
+        s = np.where(visible[:, None, :], s, np.float32(-np.inf))
+    return s.astype(np.float32)
+
+
 def ref_mla_prefill_scores(
     q_latent: np.ndarray,
     c_kv: np.ndarray,
@@ -500,13 +541,7 @@ def ref_mla_prefill_scores(
     """
     geom = geometry or MlaGeometry.from_tensors(q_latent, c_kv, k_rope, w_uq, w_uk)
     cu_q, cu_k = _validate_packing(q_latent, cu_seqlens_q, cu_seqlens_k, positions)
-    if not math.isfinite(scale) or scale <= 0.0:
-        raise ValueError(
-            f"scale must be a finite positive float, got {scale!r}. It is host-supplied "
-            "and must be the same value the kernel receives; do not derive it here. "
-            "A non-positive value is the signature of passing log2(scale) where the "
-            "linear scale was wanted -- see mla_scale_log2 for the ABI's base-2 form."
-        )
+    _require_linear_scale(scale)
 
     q_nope, q_rope = _project_query(
         q_latent, w_uq, positions, cos_table, sin_table, geom, rope_layout
@@ -516,22 +551,12 @@ def ref_mla_prefill_scores(
     scores: list[np.ndarray] = []
     for b, (latent, rope) in enumerate(per_seq):
         q_lo, q_hi = int(cu_q[b]), int(cu_q[b + 1])
-        s_q = q_hi - q_lo
-        s_k = latent.shape[0]
         k_nope, _ = _expand_latent_kv(latent, w_uk, geom)
-
-        # k_rope is head-shared: contracted without a head axis and broadcast
-        # across h, unlike K_nope which carries one per head.
-        s = scale * (
-            np.einsum("thd,shd->ths", q_nope[q_lo:q_hi], k_nope, optimize=True)
-            + np.einsum(
-                "thd,sd->ths", q_rope[q_lo:q_hi], rope.astype(np.float32), optimize=True
+        scores.append(
+            _sequence_scores(
+                q_nope[q_lo:q_hi], q_rope[q_lo:q_hi], k_nope, rope, scale, causal
             )
         )
-        if causal:
-            visible = bottom_right_causal_mask(s_q, s_k)
-            s = np.where(visible[:, None, :], s, np.float32(-np.inf))
-        scores.append(s.astype(np.float32))
     return scores
 
 
@@ -561,23 +586,10 @@ def ref_mla_prefill(
     """
     geom = geometry or MlaGeometry.from_tensors(q_latent, c_kv, k_rope, w_uq, w_uk)
     cu_q, cu_k = _validate_packing(q_latent, cu_seqlens_q, cu_seqlens_k, positions)
+    _require_linear_scale(scale)
 
-    scores = ref_mla_prefill_scores(
-        q_latent,
-        c_kv,
-        k_rope,
-        w_uq,
-        w_uk,
-        cu_q,
-        cu_k,
-        block_table,
-        positions,
-        scale,
-        cos_table,
-        sin_table,
-        rope_layout=rope_layout,
-        causal=causal,
-        geometry=geom,
+    q_nope, q_rope = _project_query(
+        q_latent, w_uq, positions, cos_table, sin_table, geom, rope_layout
     )
     per_seq = gather_paged_kv(c_kv, k_rope, block_table, cu_k)
 
@@ -585,31 +597,43 @@ def ref_mla_prefill(
     out = np.zeros((total_q, geom.num_heads, geom.d_v), dtype=np.float32)
     lse = np.full((total_q, geom.num_heads), -np.inf, dtype=np.float32)
 
-    for b, (latent, _rope) in enumerate(per_seq):
+    for b, (latent, rope) in enumerate(per_seq):
         q_lo, q_hi = int(cu_q[b]), int(cu_q[b + 1])
         if q_hi == q_lo:
             continue
-        _, v = _expand_latent_kv(latent, w_uk, geom)
-        s = scores[b]  # [S_q, H_q, S_k], -inf where masked
+        k_nope, v = _expand_latent_kv(latent, w_uk, geom)
+        # A few heads at a time: every head's softmax is its own, and the
+        # [S_q, heads, S_k] arrays of all heads at once would be the oracle's
+        # largest allocation by far.
+        for h_lo in range(0, geom.num_heads, _PREFILL_HEADS_PER_PIECE):
+            heads = slice(h_lo, h_lo + _PREFILL_HEADS_PER_PIECE)
+            s = _sequence_scores(  # [S_q, heads, S_k], -inf where masked
+                q_nope[q_lo:q_hi, heads],
+                q_rope[q_lo:q_hi, heads],
+                k_nope[:, heads],
+                rope,
+                scale,
+                causal,
+            )
 
-        # Stabilized softmax. A fully masked row has m = -inf; guard it so the
-        # subtraction does not produce NaN, and leave its lse at -inf.
-        m = s.max(axis=-1)  # [S_q, H_q]
-        alive = np.isfinite(m)
-        m_safe = np.where(alive, m, np.float32(0.0))
-        p = np.exp(s - m_safe[:, :, None])
-        p = np.where(np.isfinite(s), p, np.float32(0.0))
-        denom = p.sum(axis=-1)  # [S_q, H_q]
+            # Stabilized softmax. A fully masked row has m = -inf; guard it so
+            # the subtraction does not produce NaN, and leave its lse at -inf.
+            m = s.max(axis=-1)  # [S_q, heads]
+            alive = np.isfinite(m)
+            m_safe = np.where(alive, m, np.float32(0.0))
+            p = np.exp(s - m_safe[:, :, None])
+            p = np.where(np.isfinite(s), p, np.float32(0.0))
+            denom = p.sum(axis=-1)  # [S_q, heads]
 
-        acc = np.einsum("ths,shv->thv", p, v, optimize=True)
-        safe_denom = np.where(alive, denom, np.float32(1.0))
-        acc = acc / safe_denom[:, :, None]
+            acc = np.einsum("ths,shv->thv", p, v[:, heads], optimize=True)
+            safe_denom = np.where(alive, denom, np.float32(1.0))
+            acc = acc / safe_denom[:, :, None]
 
-        out[q_lo:q_hi] = np.where(alive[:, :, None], acc, np.float32(0.0))
-        lse[q_lo:q_hi] = np.where(
-            alive,
-            m_safe + np.log(np.maximum(denom, np.finfo(np.float32).tiny)),
-            -np.inf,
-        )
+            out[q_lo:q_hi, heads] = np.where(alive[:, :, None], acc, np.float32(0.0))
+            lse[q_lo:q_hi, heads] = np.where(
+                alive,
+                m_safe + np.log(np.maximum(denom, np.finfo(np.float32).tiny)),
+                -np.inf,
+            )
 
     return out, lse

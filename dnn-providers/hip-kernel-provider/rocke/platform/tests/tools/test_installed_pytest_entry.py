@@ -3,7 +3,8 @@
 """rocke_installed_pytest_entry writes the one shape of an installed pytest entry.
 
 The function lives in tests/cmake/InstalledPytestEntry.cmake. These tests run it
-in CMake's script mode with stand-in command pieces, so they need cmake but no
+in CMake's script mode with the stand-in command pieces of
+tests/cmake/InstalledPytestEntryStandIns.cmake, so they need cmake but no
 configure.
 """
 
@@ -16,29 +17,34 @@ from pathlib import Path
 import pytest
 
 MODULE = Path(__file__).resolve().parents[1] / "cmake" / "InstalledPytestEntry.cmake"
+STAND_INS = MODULE.with_name("InstalledPytestEntryStandIns.cmake")
 
 pytestmark = pytest.mark.skipif(
     shutil.which("cmake") is None, reason="needs cmake on PATH"
 )
 
-# The policies of the platform project, and the command pieces its
-# CMakeLists.txt defines, as stand-ins.
-_PIECES = """
-cmake_minimum_required(VERSION 3.16)
-set(_ROCKE_INSTALLED_PYTEST "python -m pytest -p shard")
-set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p workers")
-set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY "-p gpu_policy")
-set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT "--timeout=120 -p gpu_policy")
-set(_ROCKE_INSTALLED_GPU_RESOURCE_LOCK "rocke_gpu")
-"""
+# The command pieces the module reads, which platform/CMakeLists.txt defines.
+_PIECE_NAMES = (
+    "_ROCKE_INSTALLED_PYTEST",
+    "_ROCKE_INSTALLED_PYTEST_WORKERS",
+    "_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT",
+    "_ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY",
+    "_ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT",
+    "_ROCKE_INSTALLED_GPU_RESOURCE_LOCK",
+)
 
 
-def _run(call: str, scratch: Path) -> subprocess.CompletedProcess:
+def _run(
+    call: str, scratch: Path, piece_overrides: str = ""
+) -> subprocess.CompletedProcess:
     """Run ``call`` (a rocke_installed_pytest_entry call that sets ``entry``)
-    in script mode, printing ``entry`` to stderr."""
+    in script mode, printing ``entry`` to stderr. The stand-in command pieces
+    come first, then ``piece_overrides``, CMake that changes them."""
     script = scratch / "entry.cmake"
     script.write_text(
-        f'{_PIECES}include("{MODULE.as_posix()}")\n{call}\nmessage("${{entry}}")\n'
+        "cmake_minimum_required(VERSION 3.16)\n"
+        f'include("{STAND_INS.as_posix()}")\n{piece_overrides}\n'
+        f'include("{MODULE.as_posix()}")\n{call}\nmessage("${{entry}}")\n'
     )
     return subprocess.run(
         ["cmake", "-P", str(script)], capture_output=True, text=True, check=False
@@ -60,7 +66,7 @@ def test_an_entry_has_the_shared_command_its_properties_and_quoted_arguments(
     assert result.returncode == 0, result.stderr
     assert result.stderr.strip("\n").splitlines() == [
         (
-            'add_test(rocke_x_pytest python -m pytest -p shard -p workers "a.py" '
+            'add_test(rocke_x_pytest python -m pytest -p shard -p workers 4 "a.py" '
             '"dir/b.py::test_c" "-m" "not exhaustive" "-v" '
             "--timeout=120 -p gpu_policy)"
         ),
@@ -125,6 +131,82 @@ def test_a_contradictory_gpu_test_limit_stops_the_configure(tmp_path, options, r
     assert f"rocke_installed_pytest_entry(rocke_x_pytest): {refusal}" in " ".join(
         result.stderr.split()
     )
+
+
+def test_a_worker_count_follows_the_worker_plugin(tmp_path):
+    result = _run(
+        "rocke_installed_pytest_entry(entry rocke_x_pytest WORKERS WORKER_COUNT 8\n"
+        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
+        tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.splitlines()[0] == (
+        'add_test(rocke_x_pytest python -m pytest -p shard -p workers 8 "a.py")'
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "refusal"),
+    [
+        ("WORKER_COUNT 8", "WORKER_COUNT 8 needs WORKERS"),
+        ("WORKERS WORKER_COUNT", "WORKER_COUNT needs a value"),
+        *(
+            (
+                f"WORKERS WORKER_COUNT {count}",
+                f"WORKER_COUNT={count}, expected a whole number of at least 2",
+            )
+            for count in ("1", "0", "08", "eight")
+        ),
+    ],
+    ids=["without-workers", "without-a-value", "one", "zero", "leading-zero", "word"],
+)
+def test_a_worker_count_it_cannot_run_stops_the_configure(tmp_path, options, refusal):
+    result = _run(
+        f"rocke_installed_pytest_entry(entry rocke_x_pytest {options}\n"
+        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
+        tmp_path,
+    )
+    assert result.returncode != 0
+    assert f"rocke_installed_pytest_entry(rocke_x_pytest): {refusal}" in " ".join(
+        result.stderr.split()
+    )
+
+
+@pytest.mark.parametrize("piece", _PIECE_NAMES)
+def test_a_command_piece_the_includer_did_not_define_stops_the_configure(
+    tmp_path, piece
+):
+    """An includer that misses a piece fails naming it, whatever the entry
+    uses: the default worker count of an entry without WORKERS included."""
+    result = _run(
+        "rocke_installed_pytest_entry(entry rocke_x_pytest\n"
+        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
+        tmp_path,
+        piece_overrides=f"unset({piece})",
+    )
+    assert result.returncode != 0
+    assert (
+        f"rocke_installed_pytest_entry(rocke_x_pytest): {piece} not defined; the "
+        "including project defines the command pieces this module reads"
+    ) in " ".join(result.stderr.split())
+
+
+@pytest.mark.parametrize("count", ["", "1"], ids=["empty", "one"])
+def test_a_default_worker_count_it_cannot_run_stops_the_configure(tmp_path, count):
+    """An entry never loses its workers to a default worker count it cannot
+    run."""
+    result = _run(
+        "rocke_installed_pytest_entry(entry rocke_x_pytest WORKERS\n"
+        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
+        tmp_path,
+        piece_overrides=f'set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT "{count}")',
+    )
+    assert result.returncode != 0
+    assert (
+        "rocke_installed_pytest_entry(rocke_x_pytest): "
+        f"_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT={count}, expected a whole "
+        "number of at least 2"
+    ) in " ".join(result.stderr.split())
 
 
 def test_the_compiler_options_extend_the_entrys_environment_list(tmp_path):

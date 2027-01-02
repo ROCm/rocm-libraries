@@ -33,6 +33,7 @@ import numpy as np
 import pytest
 
 from builders.mla.ref_mla_attn import (
+    _PREFILL_HEADS_PER_PIECE,
     DEFAULT_ROPE_LAYOUT,
     MlaGeometry,
     apply_rope,
@@ -501,9 +502,12 @@ class TestPagedGather:
 
 
 class TestSoftmaxAndLse:
-    def test_matches_an_independent_per_sequence_recompute(self):
+    # Two full groups of the heads the oracle takes through its softmax at once
+    # and a short last group, so the grouping is covered.
+    @pytest.mark.parametrize("num_heads", [4, 2 * _PREFILL_HEADS_PER_PIECE + 5])
+    def test_matches_an_independent_per_sequence_recompute(self, num_heads):
         """Recompute sequence by sequence, head by head, without the batched path."""
-        p = make_problem()
+        p = make_problem(num_heads=num_heads)
         out, lse = ref_mla_prefill(**p.kwargs())
         per_seq = gather_paged_kv(p.c_kv, p.k_rope, p.block_table, p.cu_seqlens_k)
         g = p.geom

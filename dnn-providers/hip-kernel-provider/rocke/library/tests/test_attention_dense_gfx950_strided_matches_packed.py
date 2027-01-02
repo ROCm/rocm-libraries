@@ -30,6 +30,11 @@ descriptor rebased within the slab per DMA) against the packed scalar-offset loa
 the wide-DMA persistent body (head size 128, block_n 64) against the wide-DMA body in
 the ``gqa_pair`` order, its packed form. Both engines: the C++ kernels come from
 ``rocke_library_engine``.
+
+The pull-request tier checks, per head size and body, the smallest and the largest
+tile that body is built with (the first and the last that
+``gfx950_dense_tile_legality`` admits for it); the tiles between them are marked
+``exhaustive`` and run in the comprehensive tier.
 """
 
 from __future__ import annotations
@@ -91,16 +96,29 @@ _BODIES = {
 
 def _cases():
     for head_size in (64, 128):
-        for block_m, block_n in k950.gfx950_dense_tile_legality(head_size=head_size):
-            for body in _BODIES:
-                if body.startswith("wide_dma") and (head_size, block_n) != (128, 64):
-                    continue
+        for body in _BODIES:
+            tiles = [
+                (block_m, block_n)
+                for block_m, block_n in k950.gfx950_dense_tile_legality(
+                    head_size=head_size
+                )
+                if not body.startswith("wide_dma") or (head_size, block_n) == (128, 64)
+            ]
+            # The smallest and the largest tile of the body run on every pull
+            # request; the tiles between them are the exhaustive sweep.
+            extremes = {tiles[0], tiles[-1]} if tiles else set()
+            for block_m, block_n in tiles:
                 yield pytest.param(
                     head_size,
                     block_m,
                     block_n,
                     body,
                     id=f"d{head_size}-m{block_m}-n{block_n}-{body}",
+                    marks=(
+                        ()
+                        if (block_m, block_n) in extremes
+                        else (pytest.mark.exhaustive,)
+                    ),
                 )
 
 

@@ -24,6 +24,7 @@ __all__ = [
     "paged_attention_reference",
     "paged_attention_reference_with_lse",
     "qq_score_bias",
+    "random_half_storage",
     "round_to_half",
     "rows_with_keys",
 ]
@@ -69,6 +70,41 @@ def round_to_half(values: npt.ArrayLike, dtype: str) -> np.ndarray:
     """float32 ``values`` rounded to ``dtype``: what the kernel reads back. Any
     ``dtype`` other than ``"fp16"`` or ``"bf16"`` raises ``ValueError``."""
     return decode_half(encode_half(values, dtype), dtype)
+
+
+def random_half_storage(
+    rng: np.random.Generator,
+    shape: int | tuple[int, ...],
+    dtype: str,
+    *,
+    rows_per_draw: int = 1024,
+) -> np.ndarray:
+    """Standard-normal float32 values of ``shape``, drawn from ``rng``, in the
+    kernel's ``dtype`` storage (``encode_half``): the bits, and the state ``rng``
+    is left in, of one draw of the whole shape. The draws take ``rows_per_draw``
+    rows of the first axis at a time, so a large cache never has a float32 copy
+    of its whole shape beside its storage. Any ``dtype`` other than ``"fp16"``
+    or ``"bf16"``, or a ``rows_per_draw`` below 1, raises ``ValueError`` before
+    anything is drawn."""
+    _require_half_dtype(dtype)
+    if rows_per_draw < 1:
+        raise ValueError(
+            f"random half storage failed - rows_per_draw={rows_per_draw!r}, "
+            "expected at least 1"
+        )
+    stored = np.empty(shape, storage.host_dtype(dtype))
+    pieces = (
+        [stored]
+        if stored.ndim == 0
+        else [
+            stored[start : start + rows_per_draw]
+            for start in range(0, len(stored), rows_per_draw)
+        ]
+    )
+    for piece in pieces:
+        draw = rng.standard_normal(piece.shape, dtype=np.float32)
+        piece[...] = encode_half(draw, dtype)
+    return stored
 
 
 def _context_len(q_len: int, kv_len: int, top_left: bool) -> int:

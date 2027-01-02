@@ -522,7 +522,15 @@ def _build_doc():
 
 #: The cases dealt by id into this many chunks (``rocke.tests.ci_shard.shard_of``),
 #: one test each, so their lowering spreads over CI shards and workers.
-_CHECK_CHUNKS = 4
+CHECK_CHUNKS = 4
+
+
+def case_in_chunk(case_id: str, chunk: int) -> bool:
+    """Whether the case ``case_id`` is in chunk ``chunk`` of the check: the
+    chunk its id is dealt to over ``CHECK_CHUNKS`` chunks."""
+    from rocke.tests.ci_shard import shard_of
+
+    return shard_of(case_id, CHECK_CHUNKS) == chunk
 
 
 def pytest_generate_tests(metafunc):
@@ -533,7 +541,7 @@ def pytest_generate_tests(metafunc):
 
         cost = pytest.mark.rocke_shard_cost(5)
         metafunc.parametrize(
-            "chunk", [pytest.param(chunk, marks=cost) for chunk in range(_CHECK_CHUNKS)]
+            "chunk", [pytest.param(chunk, marks=cost) for chunk in range(CHECK_CHUNKS)]
         )
 
 
@@ -543,7 +551,6 @@ def test_gdn_decode_ir_matches_golden(chunk):
     import pytest
     from rocke.core.golden_file import rerecord_hint
     from rocke.core.ir_golden import GOLDEN_FLAVORS, check_golden
-    from rocke.tests.ci_shard import shard_of
 
     if not _GOLDEN.exists():
         pytest.skip("gdn_decode golden fixture missing; generate with --write")
@@ -558,7 +565,7 @@ def test_gdn_decode_ir_matches_golden(chunk):
     assert not unrecorded, "\n  ".join(unrecorded)
 
     def owns_case(case_id: str) -> bool:
-        return shard_of(case_id, _CHECK_CHUNKS) == chunk
+        return case_in_chunk(case_id, chunk)
 
     # Every flavor in LLVM_FLAVORS, from any host, so a datalayout or intrinsic
     # change for a flavor this host does not run still fails here. GOLDEN_FLAVORS
@@ -715,6 +722,6 @@ if __name__ == "__main__":
         write_golden_json(_GOLDEN, _build_doc())
         print(f"wrote {_GOLDEN}")
     else:
-        for chunk in range(_CHECK_CHUNKS):
+        for chunk in range(CHECK_CHUNKS):
             test_gdn_decode_ir_matches_golden(chunk)
         test_every_shipped_configuration_is_recorded()

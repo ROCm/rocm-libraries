@@ -23,9 +23,10 @@ from rocke.numeric.storage import host_dtype
 from rocke.runtime.device_array import DeviceArray
 
 from ._attention_paged_reference import (
+    decode_half,
     encode_half,
     paged_attention_reference,
-    round_to_half,
+    random_half_storage,
 )
 from ._reference_threads import run_reference_pieces
 
@@ -41,8 +42,9 @@ __all__ = [
 
 
 def random_half(rng: np.random.Generator, shape, dtype: str) -> np.ndarray:
-    """Standard-normal float32 values rounded to ``dtype`` (fp16 or bf16)."""
-    return round_to_half(rng.standard_normal(shape, dtype=np.float32), dtype)
+    """Standard-normal float32 values rounded to ``dtype`` (fp16 or bf16): the
+    values of :func:`random_half_storage`'s storage."""
+    return decode_half(random_half_storage(rng, shape, dtype), dtype)
 
 
 def paged_layout(

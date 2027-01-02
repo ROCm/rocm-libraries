@@ -35,8 +35,11 @@ A heavy test declares its cost with ``@pytest.mark.rocke_shard_cost(seconds)``
 closest mark wins). A shard key's cost is the sum over its tests, and the keys
 with a cost are spread over the shards by ``ci_shard.place_keys`` instead of by
 their hash, heaviest first, so an entry's few heavy groups do not pile onto one
-shard by chance. The seconds are a rough single-core measurement; only their
-relative size matters. Tests without the mark keep the hash rule. The
+shard by chance. The seconds are what the tests take in a worker of a gfx942 CI
+shard, as pytest's ``--durations`` report gives them: the CI-shard split uses
+only their relative size, but the worker split weighs them against
+``ctest_workers.UNCOSTED_TEST_SECONDS`` for each test of a key without the
+mark. Tests without the mark keep the hash rule across the shards. The
 plugin filters after ``-k``, ``-m``, ``--deselect`` and the conftest filters.
 Thus every shard divides the same set of tests, and each test runs in exactly
 one shard.

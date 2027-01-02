@@ -22,8 +22,10 @@ A key may also carry a declared cost (:func:`place_keys`): the keys with a cost
 are spread over the shards heaviest first, each onto the shard holding the
 least declared cost so far, so a few heavy keys no longer land together by
 chance. Keys without a cost keep the hash rule, so a run that declares no cost
-splits exactly as before. Every shard of one run places the same keys with the
-same costs, so each key still runs in exactly one shard.
+splits exactly as before; the worker split alone gives them fill costs, which
+place them after the declared ones by the same rule
+(``ctest_workers.worker_keys``). Every shard of one run places the same keys
+with the same costs, so each key still runs in exactly one shard.
 
 A runner that is not pytest takes the flag with :func:`add_shard_argument`,
 gets its shard with :func:`shard_from_arguments`, and prints
@@ -54,6 +56,7 @@ __all__ = [
     "GTEST_TOTAL_ENV",
     "LIST_KEYS_FLAG",
     "SHARD_ENV",
+    "SHARD_SELECTION_ENV",
     "WORKER_ENV",
     "Shard",
     "ShardKeyListing",
@@ -86,14 +89,15 @@ ACTIVATION_FLAG = "--rocke-shard-from-gtest-env"
 # The option, followed by a path, that makes a run write its ShardKeyListing
 # there instead of running.
 LIST_KEYS_FLAG = "--rocke-list-shard-keys"
+# The variables a CI shard is taken from (resolve_shard): a pytest process
+# without them, or with them blank, keeps every test it collects.
+SHARD_SELECTION_ENV = (SHARD_ENV, GTEST_INDEX_ENV, GTEST_TOTAL_ENV)
 # A child pytest that must run unsharded, with only the plugins that it names,
 # must not inherit these variables. SHARD_INDEX and TOTAL_SHARDS are
 # TheRock's 1-based pair.
 CHILD_ENV_EXCLUDED = (
-    SHARD_ENV,
+    *SHARD_SELECTION_ENV,
     WORKER_ENV,
-    GTEST_INDEX_ENV,
-    GTEST_TOTAL_ENV,
     "SHARD_INDEX",
     "TOTAL_SHARDS",
     "PYTEST_ADDOPTS",
@@ -113,9 +117,14 @@ def parse_shard(text: str) -> tuple[frozenset[int], int]:
     return idx, n
 
 
+def _key_hash(key: str) -> int:
+    """The stable hash of ``key`` that every placement of it starts from."""
+    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16)
+
+
 def shard_of(key: str, n: int) -> int:
     """The shard of ``n`` that ``key`` belongs to."""
-    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % n
+    return _key_hash(key) % n
 
 
 def check_cost(key: str, cost: object) -> None:
@@ -133,32 +142,52 @@ def check_cost(key: str, cost: object) -> None:
 
 
 def place_keys(
-    keys: Iterable[str], total: int, costs: Mapping[str, float] | None = None
+    keys: Iterable[str],
+    total: int,
+    costs: Mapping[str, float] | None = None,
+    *,
+    fill_costs: Mapping[str, float] | None = None,
 ) -> dict[str, int]:
     """The shard of ``total`` that each of ``keys`` runs in.
 
-    A key without a cost in ``costs`` goes to :func:`shard_of`'s shard. The
-    keys with a cost (any positive unit the keys of one run share, e.g.
-    seconds) go heaviest first, ties by key, each to the shard holding the
-    least declared cost so far; among equally loaded shards, the first at or
-    after the key's own hash shard. A cost for a key not in ``keys`` is
-    ignored. Raises ``ValueError`` for a cost that is not a positive finite
-    number."""
+    The keys with a cost in ``costs`` (any positive unit the keys of one run
+    share, e.g. seconds) go heaviest first, ties by key, each to the shard
+    holding the least cost so far; among equally loaded shards, the first at
+    or after the key's own hash shard. The keys without one that ``fill_costs``
+    gives a cost (in the same unit) are placed after them, largest first and
+    then in the order of their hashes, each by the same rule, so a shard that
+    holds a heavy key gets fewer of them. Any other key goes to
+    :func:`shard_of`'s shard. A cost for a
+    key not in ``keys`` is ignored. Raises ``ValueError`` for a cost that is
+    not a positive finite number."""
     unique = list(dict.fromkeys(keys))
     declared = {} if costs is None else costs
     weighted = {key: declared[key] for key in unique if key in declared}
-    for key, cost in weighted.items():
+    filling = {} if fill_costs is None else fill_costs
+    filled = {
+        key: filling[key] for key in unique if key not in weighted and key in filling
+    }
+    for key, cost in (*weighted.items(), *filled.items()):
         check_cost(key, cost)
-    placement = {key: shard_of(key, total) for key in unique if key not in weighted}
+    placement: dict[str, int] = {}
     load = [0.0] * total
-    for key in sorted(weighted, key=lambda key: (-weighted[key], key)):
+
+    def place(key: str, cost: float) -> None:
         home = shard_of(key, total)
         shard = min(
             range(total), key=lambda index: (load[index], (index - home) % total)
         )
         placement[key] = shard
-        load[shard] += weighted[key]
-    return placement
+        load[shard] += cost
+
+    for key in sorted(weighted, key=lambda key: (-weighted[key], key)):
+        place(key, weighted[key])
+    for key in sorted(filled, key=lambda key: (-filled[key], _key_hash(key), key)):
+        place(key, filled[key])
+    placement.update(
+        {key: shard_of(key, total) for key in unique if key not in placement}
+    )
+    return {key: placement[key] for key in unique}
 
 
 @dataclasses.dataclass(frozen=True)

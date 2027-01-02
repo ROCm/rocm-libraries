@@ -48,7 +48,13 @@ def _engine():
     return native_engine_or_skip()
 
 
-def test_gdn_decode_ir_cpp_python_byte_identity():
+def pytest_generate_tests(metafunc):
+    # One test per chunk of the golden's cases, as the golden splits them, so
+    # their building and lowering spreads over CI shards and workers.
+    golden.pytest_generate_tests(metafunc)
+
+
+def test_gdn_decode_ir_cpp_python_byte_identity(chunk):
     engine = _engine()
     from rocke.core.ir_golden import GOLDEN_FLAVORS
     from rocke.core.ir_serialize import serialize
@@ -56,14 +62,20 @@ def test_gdn_decode_ir_cpp_python_byte_identity():
 
     cases = golden._cases()
     # Stronger than ``assert cases``: every case the golden records must be
-    # compared, so a case list that silently shrank cannot pass here.
+    # compared, so a case list that silently shrank cannot pass here; the
+    # chunks together compare every case.
     recorded = set(json.loads(golden._GOLDEN.read_text())["flavors"]["llvm20"]["cases"])
     assert set(cases) == recorded, sorted(set(cases) ^ recorded)
+    owned = {
+        case_id: build
+        for case_id, build in cases.items()
+        if golden.case_in_chunk(case_id, chunk)
+    }
 
     # Building is most of the cost, so each kernel is built and serialized once
     # and lowered at every flavor.
     mismatches, compared = [], 0
-    for case_id, build in cases.items():
+    for case_id, build in owned.items():
         kernel = build()
         serialized = serialize(kernel)
         for flavor in GOLDEN_FLAVORS:
@@ -72,7 +84,7 @@ def test_gdn_decode_ir_cpp_python_byte_identity():
             compared += 1
             if cpp != py:
                 mismatches.append(f"{flavor}/{case_id}")
-    assert compared == len(cases) * len(GOLDEN_FLAVORS)
+    assert compared == len(owned) * len(GOLDEN_FLAVORS)
     assert not mismatches, "gdn_decode C++/Python IR byte-mismatch:\n  " + "\n  ".join(
         mismatches
     )

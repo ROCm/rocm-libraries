@@ -134,14 +134,19 @@ requires_cmake = pytest.mark.skipif(
 
 
 # How every installed pytest entry other than an explicit gate starts its
-# command, after the interpreter.
-PYTEST_WITH_SHARD_PLUGIN = [
+# command, after the interpreter (platform/CMakeLists.txt,
+# _ROCKE_INSTALLED_PYTEST): the shard plugin and its flag, then the plugin that
+# collects only the named test files.
+INSTALLED_PYTEST_COMMAND = [
     "-m",
     "pytest",
     "-p",
     "rocke.tests.ctest_shard",
     "--rocke-shard-from-gtest-env",
+    "-p",
+    "rocke.tests.collect_named_paths",
 ]
+_AFTER_INSTALLED_PYTEST_COMMAND = 1 + len(INSTALLED_PYTEST_COMMAND)
 # What an entry that runs its share in worker processes puts right after the
 # plugin (platform/CMakeLists.txt, _ROCKE_INSTALLED_PYTEST_WORKERS).
 PYTEST_WORKERS = ["-p", "rocke.tests.ctest_workers", "--rocke-workers", "4"]
@@ -226,11 +231,15 @@ def test_installed_pytest_entries_run_the_ctest_shard_plugin(
 
     for name, test in pytest_entries.items():
         if name not in EXPLICIT_GATES:
-            assert test["command"][1:6] == PYTEST_WITH_SHARD_PLUGIN, name
+            assert (
+                test["command"][1:_AFTER_INSTALLED_PYTEST_COMMAND]
+                == INSTALLED_PYTEST_COMMAND
+            ), name
     without_plugin = {
         name
         for name, test in pytest_entries.items()
-        if test["command"][1:6] != PYTEST_WITH_SHARD_PLUGIN
+        if test["command"][1:_AFTER_INSTALLED_PYTEST_COMMAND]
+        != INSTALLED_PYTEST_COMMAND
     }
     assert without_plugin == (EXPLICIT_GATES if has_library else set())
     for name in without_plugin:
@@ -637,11 +646,17 @@ def test_pytest_entries_declare_the_engine_their_build_installs(
         if name in EXPLICIT_GATES:
             assert not engine_plugins & set(command), name
             continue
-        assert command[1:6] == PYTEST_WITH_SHARD_PLUGIN, name
+        assert (
+            command[1:_AFTER_INSTALLED_PYTEST_COMMAND] == INSTALLED_PYTEST_COMMAND
+        ), name
         if engine_plugin is None:
             assert not engine_plugins & set(command), name
         else:
-            assert command[6:8] == ["-p", engine_plugin], name
+            engine_start = _AFTER_INSTALLED_PYTEST_COMMAND
+            assert command[engine_start : engine_start + 2] == [
+                "-p",
+                engine_plugin,
+            ], name
             assert engine_plugins & set(command) == {engine_plugin}, name
 
 
@@ -658,6 +673,43 @@ def test_configure_stops_on_an_installed_entry_without_a_timeout(tmp_path):
     )
     assert "must set a CTest TIMEOUT" in message
     assert "rocke_library_counted_compiler_gate" in message
+
+
+# The library entries whose tests spend most of their time on the CPU, which
+# run in more workers than the default on Linux
+# (_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT in library/tests/ctest_lists.cmake).
+CPU_BOUND_LIBRARY_ENTRIES = {
+    "rocke_library_attention_bwd_cpu_pytest",
+    "rocke_library_attention_cpu_pytest",
+    "rocke_library_conv_pytest",
+    "rocke_library_gpu_pytest",
+}
+
+
+@requires_cmake
+@requires_library_lists
+def test_each_worker_entry_runs_its_worker_count(tmp_path):
+    """Every installed entry that runs in workers names its count after the
+    worker plugin: eight for the CPU-bound library entries on Linux, the
+    default four for every other entry and on Windows. (The refusals of a
+    worker count are tested in tools/test_installed_pytest_entry.py.)"""
+    _, ctest_dir = configure_installed_ctest(
+        tmp_path, f"-DROCKE_INSTALL_PROVIDER_CTEST_SUBDIR={PROVIDER_CTEST_SUBDIR}"
+    )
+    counts = {}
+    for test in list_installed_ctest_entries(ctest_dir, tmp_path):
+        command = test.get("command", [])
+        if "rocke.tests.ctest_workers" in command:
+            option = command.index("rocke.tests.ctest_workers") + 1
+            assert command[option] == "--rocke-workers", test["name"]
+            counts[test["name"]] = command[option + 1]
+    cpu_bound = "4" if os.name == "nt" else "8"
+    expected = CPU_BOUND_LIBRARY_ENTRIES
+    if os.name == "nt":  # not registered on Windows
+        expected = expected - {"rocke_library_attention_bwd_cpu_pytest"}
+    assert expected <= counts.keys(), sorted(expected - counts.keys())
+    for name, count in counts.items():
+        assert count == (cpu_bound if name in expected else "4"), name
 
 
 @requires_cmake
@@ -1069,7 +1121,7 @@ def test_installed_platform_pytest_parts_partition_the_suite(
     # A provider build without the shared engine (this configure's) runs its
     # pytest entries on the Python engine alone.
     pytest_prefix = [
-        *PYTEST_WITH_SHARD_PLUGIN,
+        *INSTALLED_PYTEST_COMMAND,
         *(PYTHON_ENGINE_ONLY_PLUGIN if provider_subdir else []),
     ]
     options_start = 1 + len(pytest_prefix) + len(PYTEST_WORKERS)

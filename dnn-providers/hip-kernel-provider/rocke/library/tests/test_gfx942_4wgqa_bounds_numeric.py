@@ -41,9 +41,10 @@ from ._attention_paged_reference import (
     decode_half,
     encode_half,
     paged_attention_reference,
-    round_to_half,
+    random_half_storage,
 )
 from ._attention_tiled_launch import launch_unified
+from ._attention_unified_support import random_half
 from ._paged_kv_tail import TOL, own_blocks, poison, result, spawn_selected
 
 pytestmark = pytest.mark.gpu
@@ -69,27 +70,33 @@ def _tail_array(values, dtype: str) -> DeviceArray:
 
 
 def _paged_inputs(c):
-    """Q at the end of its allocation (made first), random K/V (float32 values exact in the
-    dtype), each sequence's own blocks in a poisoned block table, and the sequence lengths.
+    """Q at the end of its allocation (made first), random K/V in the kernel's storage
+    (``k_store``, ``v_store``; their float32 values are ``decode_half`` of them), each
+    sequence's own blocks in a poisoned block table, and the sequence lengths.
     """
     seqs, hq, hkv, d, bs, dt = c["seqs"], c["hq"], c["hkv"], c["d"], c["bs"], c["dt"]
     rng = np.random.default_rng(c["seed"])
     total_q = sum(s for s, _ in seqs)
-    q = round_to_half(rng.standard_normal((total_q, hq, d), dtype=np.float32), dt)
+    q = random_half(rng, (total_q, hq, d), dt)
     q_device = _tail_array(q, dt)
     kv_lens = [k for _, k in seqs]
     pages = [-(-k // bs) for k in kv_lens]
+    # Three blocks more than the sequences use, the few never-referenced blocks of the
+    # paged tests: own_blocks gives no sequence the last one, which poison fills with
+    # NaN in the "nan" mode, nor the two others.
     nblocks = sum(pages) + 3
-    kc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
-    vc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
+    k_store = random_half_storage(rng, (nblocks, bs, hkv, d), dt)
+    v_store = random_half_storage(rng, (nblocks, bs, hkv, d), dt)
     bt = own_blocks(kv_lens, bs, nblocks, rng)
-    k_store, v_store = encode_half(kc, dt), encode_half(vc, dt)
+    # In the "nan" mode poison also fills each sequence's last block past its last
+    # key, in these stores; _max_abs_vs_reference reads only each sequence's first
+    # kv_len keys, and fails when its reference is not finite.
     poisoned = poison(k_store, v_store, bt, kv_lens, bs, c["poison"], dt)
     return SimpleNamespace(
         q=q,
         q_device=q_device,
-        k=kc,
-        v=vc,
+        k_store=k_store,
+        v_store=v_store,
         k_device=DeviceArray(k_store, dt),
         v_device=DeviceArray(v_store, dt),
         bt=bt,
@@ -185,19 +192,23 @@ def _launch_pinned(x, seqs, hq, hkv, d, bs, window):
 def _max_abs_vs_reference(out, x, seqs, d, window):
     """max |out - ref| over all sequences against the FP64 paged reference with
     the bottom-right causal (and sliding-window) mask, read from each sequence's
-    own blocks; asserts the output is finite."""
+    own blocks; asserts the reference and the output are finite, so a NaN cannot
+    drop out of the max."""
     worst = 0.0
     starts = itertools.accumulate([0, *(s for s, _ in seqs)])
     for i, ((sq, skv), st) in enumerate(zip(seqs, starts)):
+        # Only this sequence's own blocks, decoded, in block-table order.
+        blocks = x.bt[i, : x.pages[i]]
         ref = paged_attention_reference(
             x.q[st : st + sq],
-            x.k,
-            x.v,
+            decode_half(x.k_store[blocks], x.dtype),
+            decode_half(x.v_store[blocks], x.dtype),
             skv,
-            x.bt[i, : x.pages[i]],
+            np.arange(blocks.size),
             1.0 / math.sqrt(d),
             sliding_window=window,
         )
+        assert np.isfinite(ref).all(), f"seq {i}: poison reached the reference"
         o = out[st : st + sq]
         assert np.isfinite(o).all(), f"seq {i}: non-finite output"
         worst = max(worst, float(np.abs(o - ref).max()))
