@@ -3390,12 +3390,21 @@ namespace
  **************************************************/
     class TensileHost
     {
+        using MasterSolutionLibrary
+            = TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>;
+
         // The library object
+#if ROCBLASLT_TENSILE_LAZY_LOAD
+        // The installed lazy libraries can be split into architecture-specific directories.
+        std::unordered_map<std::string, std::shared_ptr<MasterSolutionLibrary>> m_libraryMap;
+        mutable std::mutex                                                      m_libraryMutex;
+#else
         std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
             m_library;
+#endif
 #if ROCBLASLT_TENSILE_LAZY_LOAD
-        std::unordered_set<TensileLite::LazyLoadingInit>                  m_deviceSet;
-        std::unordered_map<std::string, std::shared_ptr<hipDeviceProp_t>> m_devicePropMap;
+        std::unordered_set<TensileLite::LazyLoadingInit>                        m_deviceSet;
+        std::unordered_map<std::string, std::shared_ptr<hipDeviceProp_t>>       m_devicePropMap;
         std::unordered_map<std::string, std::shared_ptr<TensileLite::Hardware>> m_hardwareMap;
 #else
         std::shared_ptr<hipDeviceProp_t>       m_deviceProp;
@@ -3447,11 +3456,16 @@ namespace
                 delete a.adapter;
         }
 
-        auto& get_library() const
-        {
-            return m_library;
-        }
 #if ROCBLASLT_TENSILE_LAZY_LOAD
+        auto get_library(const std::string& deviceName) const
+        {
+            std::lock_guard<std::mutex> lock(m_libraryMutex);
+            auto const                  it = m_libraryMap.find(deviceName);
+            if(it == m_libraryMap.end())
+                return std::shared_ptr<MasterSolutionLibrary>{};
+            return it->second;
+        }
+
         auto& get_device_property(const std::string& deviceName) const
         {
             return m_devicePropMap.at(deviceName);
@@ -3461,6 +3475,10 @@ namespace
             return m_hardwareMap.at(deviceName);
         }
 #else
+        auto get_library() const
+        {
+            return m_library;
+        }
         auto& get_device_property() const
         {
             return m_deviceProp;
@@ -3494,7 +3512,7 @@ namespace
             std::filesystem::path path;
 
             // The name of the current GPU platform
-            std::string processor = rocblaslt_internal_get_arch_name();
+            std::string processor = rocblaslt_internal_get_arch_name(deviceId);
 
             // ROCM-26729 / SEC-00896: use the privilege-aware accessor so a
             // process in a secure execution context cannot be redirected to an
@@ -3592,12 +3610,7 @@ namespace
                 }
             }
 
-            // We initialize a local static variable with a lambda function call to
-            // avoid race conditions when multiple threads with different device IDs try
-            // to initialize library. This ensures that only one thread initializes
-            // library, and other threads trying to initialize library wait for it to
-            // complete.
-            static int once = [&] {
+            auto initializeLibrary = [&] {
                 // Determine library path. This is always the logical name with
                 // a single ".dat"/".yaml" extension, never ".dat.zlib": the
                 // loader resolves a compressed variant by appending ".zlib", and
@@ -3673,7 +3686,7 @@ namespace
                         std::string deviceString
                             = deviceFullString.substr(0, deviceFullString.find(":"));
                         m_devicePropMap[deviceString] = std::make_shared<hipDeviceProp_t>(prop);
-                        m_hardwareMap[deviceString] = TensileLite::hip::GetDevice(devId);
+                        m_hardwareMap[deviceString]   = TensileLite::hip::GetDevice(devId);
                     }
                 }
 
@@ -3685,7 +3698,7 @@ namespace
                 hipDeviceProp_t prop;
                 HIP_CHECK_EXC(hipGetDeviceProperties(&prop, deviceId));
                 m_deviceProp = std::make_shared<hipDeviceProp_t>(prop);
-                m_hardware = TensileLite::hip::GetDevice(deviceId);
+                m_hardware   = TensileLite::hip::GetDevice(deviceId);
 
                 // Load library
                 auto lib = TensileLite::LoadLibraryFile<TensileLite::ContractionProblemGemm>(
@@ -3696,10 +3709,19 @@ namespace
                               << std::endl;
                 else
                 {
-                    using MSL
-                        = TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>;
-                    m_library = std::dynamic_pointer_cast<MSL>(lib);
-                    if(!m_library->initLibraryMapping(tensileLibPath.string()))
+                    auto library = std::dynamic_pointer_cast<MasterSolutionLibrary>(lib);
+#if ROCBLASLT_TENSILE_LAZY_LOAD
+                    if(library)
+                        m_libraryMap.emplace(processor, library);
+#else
+                    m_library = library;
+#endif
+                    if(!library)
+                    {
+                        std::cerr << "\nrocblaslt error: Could not initialize Tensile library"
+                                  << std::endl;
+                    }
+                    else if(!library->initLibraryMapping(tensileLibPath.string()))
                     {
                         std::cerr << "\nrocblaslt error: Could not initialize Tensile library "
                                      "mapping"
@@ -3707,16 +3729,29 @@ namespace
                     }
                     m_tensileLibPath = tensileLibPath.string();
                 }
+            };
+
+#if ROCBLASLT_TENSILE_LAZY_LOAD
+            {
+                std::lock_guard<std::mutex> lock(m_libraryMutex);
+                if(m_libraryMap.find(processor) == m_libraryMap.end())
+                    initializeLibrary();
+            }
+#else
+            // The non-lazy library contains the configured architecture set in
+            // one file and is initialized once for the process.
+            static int once = [&] {
+                initializeLibrary();
                 return 0;
             }();
-
-            static_cast<void>(adapter.initializeLazyLoading(processor, path.string()));
-
             if(!m_library && once != 0)
             {
                 std::cerr << "\nrocblaslt error: Could not initialize Tensile library" << std::endl;
                 // rocblaslt_abort();
             }
+#endif
+
+            static_cast<void>(adapter.initializeLazyLoading(processor, path.string()));
         }
     };
 
@@ -3833,7 +3868,12 @@ namespace
 #ifdef HIPBLASLT_ENABLE_LOCAL_KERNELS
                 // Before the adapter is published, so the first heuristic query
                 // on this device already sees saved kernels.
-                autoloadLocalKernels(host.get_library(), device);
+                autoloadLocalKernels(
+#if ROCBLASLT_TENSILE_LAZY_LOAD
+                    host.get_library(rocblaslt_internal_get_arch_name(device)), device);
+#else
+                    host.get_library(), device);
+#endif
 #endif
 
                 // Atomically change the adapter stored for this device ID
@@ -3843,20 +3883,20 @@ namespace
         }
 
         // If an adapter is found, it is assumed that the library is initialized
-        if(library)
-            *library = nonOwning(host.get_library());
 #if ROCBLASLT_TENSILE_LAZY_LOAD
+        if(library)
+            *library = nonOwning(host.get_library(rocblaslt_internal_get_arch_name(device)));
         if(deviceProp || hardware)
         {
-            int current = 0;
-            HIP_CHECK_EXC(hipGetDevice(&current));
-            const std::string& arch = rocblaslt_internal_get_arch_name(current);
+            const std::string& arch = rocblaslt_internal_get_arch_name(device);
             if(deviceProp)
                 *deviceProp = nonOwning(host.get_device_property(arch));
             if(hardware)
                 *hardware = nonOwning(host.get_hardware(arch));
         }
 #else
+        if(library)
+            *library = nonOwning(host.get_library());
         if(deviceProp)
             *deviceProp = nonOwning(host.get_device_property());
         if(hardware)
