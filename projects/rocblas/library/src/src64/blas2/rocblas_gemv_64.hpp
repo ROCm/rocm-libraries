@@ -41,6 +41,14 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t rocblas_internal_gemv_kernel_workspace_s
     return work_size;
 }
 
+template <typename T>
+ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status rocblas_internal_gemv_workspace_max_size_64(
+    rocblas_operation transA, int64_t m, int64_t n, int64_t batch_count, size_t* w_size);
+
+template <typename T>
+ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status rocblas_internal_gemv_batched_workspace_max_size_64(
+    rocblas_operation transA, int64_t m, int64_t n, int64_t batch_count, size_t* w_size);
+
 template <typename Ti, typename Tex, typename To>
 rocblas_status rocblas_internal_gemv_launcher_64(rocblas_handle    handle,
                                                  rocblas_operation transA,

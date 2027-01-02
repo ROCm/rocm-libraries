@@ -25,6 +25,9 @@
 
 #include "testing_common.hpp"
 
+#include "blas2/rocblas_gemv.hpp"
+#include "src64/blas2/rocblas_gemv_64.hpp"
+
 //The Template parameter Ti, Tex and To is to test the special cases where the input/compute/output types could be HSH (Half, single, half), HSS (Half, single, single),
 // TST (rocblas_bfloat16, single, rocblas_bfloat16), TSS (rocblas_bfloat16, single, single)
 // Ti==Tex==To (float, double, rocblas_complex_float, rocblas_complex double)
@@ -280,6 +283,67 @@ void testing_gemv_batched_bad_arg(const Arguments& arg)
 //The Template parameter Ti, Tex and To is to test the special cases where the input/compute/output types could be HSH (Half, single, half), HSS (Half, single, single),
 // TST (rocblas_bfloat16, single, rocblas_bfloat16), TSS (rocblas_bfloat16, single, single)
 // Ti==Tex==To (float, double, rocblas_complex_float, rocblas_complex double)
+template <typename T>
+void testing_gemv_batched_internal_interfaces(const Arguments& arg)
+{
+    // testing rocblas_internal_gemv_batched_workspace_max_size_64 to ensure that the size it gives is large enough for all sizes
+    // below the sizes given. This treats the workspace as a black box: scan each dimension
+    // with the other at its largest, checking that the max does not decrease and covers the
+    // workspace of each size, then check a sparse grid of smaller sizes.
+
+    int64_t M           = arg.M;
+    int64_t N           = arg.N;
+    int64_t batch_count = arg.batch_count;
+
+    rocblas_operation transA = char2rocblas_operation(arg.transA);
+
+    auto max_size = [&](int64_t m, int64_t n) {
+        size_t         w_size = 0;
+        rocblas_status status = rocblas_internal_gemv_batched_workspace_max_size_64<T>(
+            transA, m, n, batch_count, &w_size);
+#ifdef GOOGLE_TEST
+        EXPECT_EQ(status, rocblas_status_success);
+#endif
+        return w_size;
+    };
+    auto size = [&](int64_t m, int64_t n) {
+        return rocblas_internal_gemv_kernel_workspace_size_64<T>(transA, m, n, batch_count);
+    };
+
+    size_t w_size = max_size(M, N);
+
+#ifdef GOOGLE_TEST
+    // scan m with n = N, then n with m = M
+    for(int dim = 0; dim < 2; dim++)
+    {
+        size_t  w_prev = 0;
+        int64_t len    = dim == 0 ? M : N;
+        for(int64_t k = 1; k <= len; k++)
+        {
+            int64_t m = dim == 0 ? k : M;
+            int64_t n = dim == 0 ? N : k;
+            size_t  w = max_size(m, n);
+            ASSERT_GE(w, w_prev) << "m=" << m << " n=" << n;
+            ASSERT_LE(size(m, n), w) << "m=" << m << " n=" << n;
+            w_prev = w;
+        }
+        ASSERT_EQ(w_prev, w_size);
+    }
+
+    // sparse grid of smaller sizes
+    auto grid = [](int64_t len) {
+        std::vector<int64_t> g;
+        for(int64_t k = 1; k < len; k = k < 64 ? k + 1 : k + k / 4)
+            g.push_back(k);
+        g.push_back(len);
+        return g;
+    };
+    for(int64_t m : grid(M))
+        for(int64_t n : grid(N))
+            ASSERT_LE(size(m, n), w_size) << "m=" << m << " n=" << n;
+#endif
+}
+
 template <typename Ti, typename Tex = Ti, typename To = Tex>
 void testing_gemv_batched(const Arguments& arg)
 {
