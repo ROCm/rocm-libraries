@@ -18,6 +18,7 @@
 
 #include "../include/hipblaslt_random.hpp"
 #include "../include/unit.hpp"
+#include "device_vector.hpp"
 #include "hipblaslt_arguments.hpp"
 
 namespace
@@ -291,6 +292,7 @@ void AMaxTest(hipDataType type, hipDataType dtype, std::size_t m, std::size_t n)
     hipStream_t stream{};
     hipErr            = hipStreamCreate(&stream);
     auto hipblasltErr = hipblasltExtAMax(type, dtype, gpuOutput, gpuInput, m, n, stream);
+    EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_SUCCESS);
 
     hipErr = hipMemcpyDtoH(cpuOutput.data(), gpuOutput, outNumBytes);
 
@@ -356,8 +358,19 @@ TEST(ExtOpTest, layernormFailureInvalidValue)
 
 TEST_P(ExtOpAMaxUnsupportedDatatypeTest, amaxFailureUnsupportedDatatype)
 {
-    auto hipblasltErr = hipblasltExtAMax(GetParam(), GetParam(), nullptr, nullptr, 0, 0, nullptr);
+    auto hipblasltErr = hipblasltExtAMax(GetParam(), HIP_R_32F, nullptr, nullptr, 0, 0, nullptr);
     EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_NOT_SUPPORTED);
+}
+
+TEST_P(ExtOpAMaxUnsupportedDatatypeTest, amaxFailureUnsupportedOutputDatatype)
+{
+    device_vector<float>  input(1);
+    device_vector<double> output(1);
+    ASSERT_EQ(input.memcheck(), hipSuccess);
+    ASSERT_EQ(output.memcheck(), hipSuccess);
+
+    EXPECT_EQ(hipblasltExtAMax(HIP_R_32F, GetParam(), output, input, 1, 1, nullptr),
+              HIPBLAS_STATUS_NOT_SUPPORTED);
 }
 
 TEST(ExtOpTest, amaxFailureInvalidValue)
@@ -395,4 +408,4 @@ INSTANTIATE_TEST_SUITE_P(
                                   AMaxTestData{HIP_R_16F, HIP_R_16F, 1335, 666}));
 INSTANTIATE_TEST_SUITE_P(ExtOpTest,
                          ExtOpAMaxUnsupportedDatatypeTest,
-                         testing::Values<hipDataType>(HIP_R_16BF));
+                         testing::Values<hipDataType>(HIP_R_16BF, HIP_R_64F, HIP_R_8I, HIP_R_32I));

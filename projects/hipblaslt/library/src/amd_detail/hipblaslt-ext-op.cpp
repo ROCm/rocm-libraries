@@ -423,7 +423,8 @@ hipblasStatus_t hipblasltAMaxRun(const hipDataType datatype,
                                  uint32_t          n,
                                  hipStream_t       stream)
 {
-    if(datatype != HIP_R_32F && datatype != HIP_R_16F)
+    if((datatype != HIP_R_32F && datatype != HIP_R_16F)
+       || (outDatatype != HIP_R_32F && outDatatype != HIP_R_16F))
     {
         return HIPBLAS_STATUS_NOT_SUPPORTED;
     }
@@ -447,6 +448,9 @@ hipblasStatus_t hipblasltAMaxRun(const hipDataType datatype,
         hipblaslt_ext::AMaxProblem(
             len, hipDataType_to_tensile_type(datatype), hipDataType_to_tensile_type(outDatatype)),
         *gpu);
+    if(!sol)
+        return HIPBLAS_STATUS_NOT_SUPPORTED;
+
     const auto kernelName = sol->name();
     err                   = adapter->initKernel(kernelName);
 
