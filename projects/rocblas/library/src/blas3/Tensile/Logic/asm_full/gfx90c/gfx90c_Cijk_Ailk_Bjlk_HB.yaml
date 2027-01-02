@@ -7263,7 +7263,7 @@
       TransposeB: true
       UseBeta: true
       UseInitialStrides: false
-    SolutionIndex: 0
+    SolutionIndex: 48
     SolutionNameMin: Cijk_Ailk_Bjlk_HB_MT256x064x08_GSU01_PGR1_PLR1_TT16_08_WG16_08_01_WGM01
     SubGroup0: 16
     SubGroup1: 8
@@ -7406,7 +7406,7 @@
       TransposeB: true
       UseBeta: true
       UseInitialStrides: false
-    SolutionIndex: 1
+    SolutionIndex: 49
     SolutionNameMin: Cijk_Ailk_Bjlk_HB_MT064x256x08_GSU01_PGR1_PLR1_TT08_08_WG08_32_01_WGM01
     SubGroup0: 8
     SubGroup1: 32
@@ -7549,7 +7549,7 @@
       TransposeB: true
       UseBeta: true
       UseInitialStrides: false
-    SolutionIndex: 2
+    SolutionIndex: 50
     SolutionNameMin: Cijk_Ailk_Bjlk_HB_MT256x064x08_GSU01_PGR1_PLR1_TT08_08_WG32_08_01_WGM08
     SubGroup0: 32
     SubGroup1: 8
@@ -7692,7 +7692,7 @@
       TransposeB: true
       UseBeta: true
       UseInitialStrides: false
-    SolutionIndex: 3
+    SolutionIndex: 51
     SolutionNameMin: Cijk_Ailk_Bjlk_HB_MT256x064x08_GSU01_PGR1_PLR1_TT08_08_WG32_08_01_WGM64
     SubGroup0: 32
     SubGroup1: 8
@@ -7835,7 +7835,7 @@
       TransposeB: true
       UseBeta: true
       UseInitialStrides: false
-    SolutionIndex: 4
+    SolutionIndex: 52
     SolutionNameMin: Cijk_Ailk_Bjlk_HB_MT128x128x16_GSU01_PGR1_PLR1_TT08_08_WG16_16_01_WGM01
     SubGroup0: 16
     SubGroup1: 16
@@ -7978,7 +7978,7 @@
       TransposeB: true
       UseBeta: true
       UseInitialStrides: false
-    SolutionIndex: 5
+    SolutionIndex: 53
     SolutionNameMin: Cijk_Ailk_Bjlk_HB_MT256x064x16_GSU01_PGR1_PLR1_TT08_08_WG32_08_01_WGM01
     SubGroup0: 32
     SubGroup1: 8
@@ -8121,7 +8121,7 @@
       TransposeB: true
       UseBeta: true
       UseInitialStrides: false
-    SolutionIndex: 6
+    SolutionIndex: 54
     SolutionNameMin: Cijk_Ailk_Bjlk_HB_MT256x064x16_GSU01_PGR1_PLR1_TT08_08_WG32_08_01_WGM64
     SubGroup0: 32
     SubGroup1: 8
@@ -8143,6 +8143,40 @@
     WorkGroupMappingType: B
     fractionalPerpOverhangA: 0
     fractionalPerpOverhangB: 0
+  - Architecture: gfx90c
+    ContractionPattern: Ailk_Bjlk
+    DataType: H
+    DepthU: 16
+    EdgeType: ShiftPtr
+    FamilyLabel: HH
+    GlobalLoadVectorWidthA: 4
+    GlobalLoadVectorWidthB: 4
+    GlobalSplitU: 1
+    KernelLanguage: Assembly
+    MacroTile: [32, 64]
+    ProblemType: derive
+    ScheduleName: isa
+    SolutionIndex: 55
+    ThreadTile: [4, 4]
+    VectorWidth: 4
+    WorkGroup: [8, 16, 1]
+  - Architecture: gfx90c
+    ContractionPattern: Ailk_Bjlk
+    DataType: H
+    DepthU: 16
+    EdgeType: ShiftPtr
+    FamilyLabel: HH
+    GlobalLoadVectorWidthA: 8
+    GlobalLoadVectorWidthB: 8
+    GlobalSplitU: 1
+    KernelLanguage: Assembly
+    MacroTile: [128, 128]
+    ProblemType: derive
+    ScheduleName: isa
+    SolutionIndex: 56
+    ThreadTile: [8, 8]
+    VectorWidth: 8
+    WorkGroup: [16, 16, 1]
 - [2, 3, 0, 1]
 - - - [1024, 1024, 1, 3328]
     - [39, 18598.1]
@@ -8829,7 +8863,7 @@
   - - [1856, 5888, 1, 256]
     - [35, 20993.0]
   - - [256, 256, 1, 256]
-    - [12, 2311.07]
+    - [55, 763.4]
   - - [4288, 4288, 1, 3328]
     - [8, 19964.8]
   - - [4288, 1408, 1, 1280]
@@ -9351,7 +9385,7 @@
   - - [6784, 2368, 1, 256]
     - [8, 21165.5]
   - - [1024, 1024, 1, 1024]
-    - [36, 16584.8]
+    - [56, 2581.9]
   - - [2944, 64, 1, 3328]
     - [23, 7639.81]
   - - [4288, 1856, 1, 256]
@@ -9544,4 +9578,10 @@
     - [50, 8892.29]
   - - [3136, 256, 128, 64]
     - [53, 15006.8]
+  - - [512, 512, 1, 512]
+    - [56, 1700.6]
+  - - [2048, 2048, 1, 2048]
+    - [56, 2790.1]
+  - - [4096, 4096, 1, 4096]
+    - [56, 2831.5]
 - null

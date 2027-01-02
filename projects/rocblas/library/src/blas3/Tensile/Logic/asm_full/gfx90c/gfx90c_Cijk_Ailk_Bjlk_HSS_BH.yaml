@@ -27131,6 +27131,74 @@
     _VectorStore: 1
     _WorkspaceSizePerElemC: 28
     _staggerStrideShift: 3
+  - Architecture: gfx90c
+    ContractionPattern: Ailk_Bjlk
+    DataType: H
+    DepthU: 8
+    EdgeType: ShiftPtr
+    FamilyLabel: HS_HPA
+    GlobalLoadVectorWidthA: 4
+    GlobalLoadVectorWidthB: 4
+    GlobalSplitU: 1
+    KernelLanguage: Assembly
+    MacroTile: [128, 128]
+    ProblemType: derive
+    ScheduleName: isa
+    SolutionIndex: 127
+    ThreadTile: [8, 8]
+    VectorWidth: 4
+    WorkGroup: [16, 16, 1]
+  - Architecture: gfx90c
+    ContractionPattern: Ailk_Bjlk
+    DataType: H
+    DepthU: 16
+    EdgeType: ShiftPtr
+    FamilyLabel: HS_HPA
+    GlobalLoadVectorWidthA: 4
+    GlobalLoadVectorWidthB: 4
+    GlobalSplitU: 1
+    KernelLanguage: Assembly
+    MacroTile: [128, 64]
+    ProblemType: derive
+    ScheduleName: isa
+    SolutionIndex: 128
+    ThreadTile: [8, 4]
+    VectorWidth: 4
+    WorkGroup: [16, 16, 1]
+  - Architecture: gfx90c
+    ContractionPattern: Ailk_Bjlk
+    DataType: H
+    DepthU: 16
+    EdgeType: ShiftPtr
+    FamilyLabel: HS_HPA
+    GlobalLoadVectorWidthA: 4
+    GlobalLoadVectorWidthB: 4
+    GlobalSplitU: 1
+    KernelLanguage: Assembly
+    MacroTile: [64, 128]
+    ProblemType: derive
+    ScheduleName: isa
+    SolutionIndex: 129
+    ThreadTile: [4, 8]
+    VectorWidth: 4
+    WorkGroup: [16, 16, 1]
+  - Architecture: gfx90c
+    ContractionPattern: Ailk_Bjlk
+    DataType: H
+    DepthU: 16
+    EdgeType: ShiftPtr
+    FamilyLabel: HS_HPA
+    GlobalLoadVectorWidthA: 4
+    GlobalLoadVectorWidthB: 4
+    GlobalSplitU: 1
+    KernelLanguage: Assembly
+    MacroTile: [64, 64]
+    ProblemType: derive
+    ScheduleName: isa
+    SolutionIndex: 130
+    ThreadTile: [4, 4]
+    VectorWidth: 4
+    WorkGroup: [16, 16, 1]
 - [2, 3, 0, 1]
 - - - [64, 64, 1, 256, 64, 64, 64, 64]
     - [52, 95.0]
@@ -28491,7 +28559,7 @@
   - - [6784, 6784, 1, 3328, 6784, 6784, 6784, 6784]
     - [50, 7265.0]
   - - [1024, 1024, 1, 1024, 1024, 1024, 1024, 1024]
-    - [45, 4415.0]
+    - [128, 1429.7]
   - - [1760, 7133, 1, 1760, 1760, 1760, 1760, 7133]
     - [50, 5766.0]
   - - [2048, 7133, 1, 2048, 2048, 2048, 2048, 7133]
@@ -29900,4 +29968,10 @@
     - [87, 1.0]
   - - [6784, 1, 1, 1, 6784, 6784, 6784, 1]
     - [86, 1.0]
+  - - [512, 512, 1, 512, 512, 512, 512, 512]
+    - [127, 820.4]
+  - - [2048, 2048, 1, 2048, 2048, 2048, 2048, 2048]
+    - [129, 1449.8]
+  - - [4096, 4096, 1, 4096, 4096, 4096, 4096, 4096]
+    - [130, 1441.2]
 - null
