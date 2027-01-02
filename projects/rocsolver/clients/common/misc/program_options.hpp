@@ -1,5 +1,5 @@
 /* **************************************************************************
- * Copyright (C) 2020-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -164,6 +164,13 @@ public:
     bool defaulted() const
     {
         return m_val.get() && !m_val->has_actual() && m_val->has_default();
+    }
+
+    // Whether the value is stored with type T
+    template <typename T>
+    bool is() const
+    {
+        return dynamic_cast<value<T>*>(m_val.get()) != nullptr;
     }
 
     template <typename T>

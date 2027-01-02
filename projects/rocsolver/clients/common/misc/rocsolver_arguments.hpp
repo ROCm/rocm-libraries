@@ -27,7 +27,11 @@
 
 #pragma once
 
+#include <cstdint>
+#include <map>
 #include <set>
+#include <string>
+#include <type_traits>
 
 #include <fmt/format.h>
 #include <fmt/ostream.h>
@@ -45,6 +49,19 @@ class Arguments : private std::map<std::string, variable_value>
 
     // names of arguments that have not yet been used by tests
     std::set<std::string> to_consume;
+
+    // The sizes given on the command line of rocsolver-bench are 32-bit integers, but the tests of
+    // the _64 functions read them as int64_t
+    template <typename T>
+    static T convert(const variable_value& val)
+    {
+        if constexpr(std::is_same_v<T, int64_t>)
+        {
+            if(val.is<int32_t>())
+                return val.as<int32_t>();
+        }
+        return val.as<T>();
+    }
 
 public:
     // test options
@@ -72,23 +89,23 @@ public:
     }
 
     template <typename T>
-    const T& get(const std::string& name)
+    T get(const std::string& name)
     {
         to_consume.erase(name);
         auto val = find(name);
         if(val != end() && !val->second.empty())
-            return val->second.as<T>();
+            return convert<T>(val->second);
         else
             throw std::invalid_argument("No value provided for " + name);
     }
 
     template <typename T>
-    const T get(const std::string& name, const T& default_value)
+    T get(const std::string& name, const T& default_value)
     {
         to_consume.erase(name);
         auto val = find(name);
         if(val != end() && !val->second.empty() && !val->second.defaulted())
-            return val->second.as<T>();
+            return convert<T>(val->second);
         else
             return default_value;
     }
