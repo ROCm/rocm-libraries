@@ -45,13 +45,14 @@ compile time constant:
 #ifndef MIOPEN_HIP_RUNTIME_COMPILE
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
-#include <hip/hip_bf16.h>
 #endif
+
+#include "miopen_bfloat16.hpp"
 
 #if MIOPEN_USE_FP16
 using IO_DTYPE = __half;
 #else
-using IO_DTYPE = __hip_bfloat16;
+using IO_DTYPE = MIOpenBfloat16;
 #endif
 
 __device__ inline float to_float(IO_DTYPE value)
@@ -59,7 +60,7 @@ __device__ inline float to_float(IO_DTYPE value)
 #if MIOPEN_USE_FP16
     return static_cast<float>(value);
 #else
-    return __bfloat162float(value);
+    return static_cast<float>(value);
 #endif
 }
 
@@ -68,7 +69,7 @@ __device__ inline IO_DTYPE from_float(float value)
 #if MIOPEN_USE_FP16
     return static_cast<IO_DTYPE>(value);
 #else
-    return __float2bfloat16(value);
+    return MIOpenBfloat16(value);
 #endif
 }
 

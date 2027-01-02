@@ -153,7 +153,7 @@ ConvDirectDepthwiseFwd2D::GetSolution(const ExecutionContext&,
     if(problem.IsFp16())
         dtype = "__half";
     else if(problem.IsBfp16())
-        dtype = "__hip_bfloat16";
+        dtype = "MIOpenBfloat16";
 
     kernel.comp_options = std::string(" -DIO_DTYPE=") + dtype +
                           " -DFILTER_H=" + std::to_string(problem.GetWeightsHeight()) +

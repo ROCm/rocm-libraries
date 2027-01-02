@@ -26,8 +26,9 @@
 #ifndef MIOPEN_HIP_RUNTIME_COMPILE
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
-#include <hip/hip_bf16.h>
 #endif
+
+#include "miopen_bfloat16.hpp"
 
 #define MIOPEN_ENABLE_F8_DEVICE_CODE 1
 #include "hip_float8.hpp"
@@ -70,7 +71,7 @@ __device__ float to_float(T value)
 }
 
 // HIP 6.1 exposes the raw BF16 struct without C++ conversion operators.
-__device__ float to_float(__hip_bfloat16 value) { return __bfloat162float(value); }
+__device__ float to_float(MIOpenBfloat16 value) { return static_cast<float>(value); }
 
 template <typename T, typename U>
 __device__ void
@@ -144,8 +145,8 @@ extern "C" __global__ void check_numerics_bf16(const void* __restrict__ C_d,
                                                CheckNumericsResult* __restrict__ abnormal,
                                                bool computeStats)
 {
-    check_numerics<__hip_bfloat16, float>(
-        reinterpret_cast<const __hip_bfloat16*>(C_d), sz, abnormal, computeStats);
+    check_numerics<MIOpenBfloat16, float>(
+        reinterpret_cast<const MIOpenBfloat16*>(C_d), sz, abnormal, computeStats);
 }
 
 extern "C" __global__ void check_numerics_fp8(const void* __restrict__ C_d,

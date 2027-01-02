@@ -55,8 +55,9 @@
 #ifndef MIOPEN_HIP_RUNTIME_COMPILE
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
-#include <hip/hip_bf16.h>
 #endif
+
+#include "miopen_bfloat16.hpp"
 
 namespace {
 
@@ -87,11 +88,11 @@ constexpr bool kRowsReusable = (kStrideH % kDilationH) == 0;
 constexpr int kRowShift      = kRowsReusable ? kStrideH / kDilationH : kFilterH;
 
 __device__ inline float to_float(__half v) { return __half2float(v); }
-__device__ inline float to_float(__hip_bfloat16 v) { return __bfloat162float(v); }
+__device__ inline float to_float(MIOpenBfloat16 v) { return static_cast<float>(v); }
 __device__ inline float to_float(float v) { return v; }
 
 __device__ inline void from_float(float v, __half& d) { d = __float2half(v); }
-__device__ inline void from_float(float v, __hip_bfloat16& d) { d = __float2bfloat16(v); }
+__device__ inline void from_float(float v, MIOpenBfloat16& d) { d = MIOpenBfloat16(v); }
 __device__ inline void from_float(float v, float& d) { d = v; }
 
 } // namespace
