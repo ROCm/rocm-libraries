@@ -233,7 +233,7 @@ Tests:
   use_ext_setproblem: true
   algo_method: 1
   unit_check: 1
-  gpu_arch: '9(42|50)|1250'
+  gpu_arch: '9(42|50)|120[01]|1250'
 
 # Same extension setup for complex fp16/bf16 (gfx1251 kernels only).
 - name: matmul_ext_complex_lowp_support_smoke
