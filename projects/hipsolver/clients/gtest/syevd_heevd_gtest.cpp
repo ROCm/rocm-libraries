@@ -96,6 +96,40 @@ protected:
     }
 };
 
+#if defined(__HIP_PLATFORM_HCC__) || defined(__HIP_PLATFORM_AMD__)
+// Without a workspace, a new handle must get enough memory for the array E and for rocSOLVER.
+// This size needs about 250 MB, which is more than the default device memory of a rocBLAS handle.
+TEST(SYEVD_WORKSPACE, larger_than_default__double)
+{
+    const int              n = 3072;
+    hipsolver_local_handle handle;
+
+    device_strided_batch_vector<double> dA(size_t(n) * n, 1, size_t(n) * n, 1);
+    device_strided_batch_vector<double> dD(n, 1, n, 1);
+    device_strided_batch_vector<int>    dinfo(1, 1, 1, 1);
+    CHECK_HIP_ERROR(dA.memcheck());
+    CHECK_HIP_ERROR(dD.memcheck());
+    CHECK_HIP_ERROR(dinfo.memcheck());
+    CHECK_HIP_ERROR(hipMemset(dA.data(), 0, sizeof(double) * n * n));
+
+    EXPECT_ROCBLAS_STATUS(hipsolverDsyevd(handle,
+                                          HIPSOLVER_EIG_MODE_VECTOR,
+                                          HIPSOLVER_FILL_MODE_LOWER,
+                                          n,
+                                          dA.data(),
+                                          n,
+                                          dD.data(),
+                                          nullptr,
+                                          0,
+                                          dinfo.data()),
+                          HIPSOLVER_STATUS_SUCCESS);
+
+    host_strided_batch_vector<int> hinfo(1, 1, 1, 1);
+    CHECK_HIP_ERROR(hinfo.transfer_from(dinfo));
+    EXPECT_EQ(hinfo[0][0], 0);
+}
+#endif
+
 class SYEVD : public SYEVD_HEEVD<API_NORMAL>
 {
 };

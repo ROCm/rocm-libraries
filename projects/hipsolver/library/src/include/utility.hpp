@@ -28,10 +28,10 @@
 #include "rocblas/rocblas.h"
 #include "rocsolver/rocsolver.h"
 
-inline rocblas_status hipsolverManageWorkspace(rocblas_handle handle, size_t new_size)
+inline rocblas_status hipsolverManageWorkspace(rocblas_handle handle)
 {
-    if(new_size < 0)
-        return rocblas_status_memory_error;
+    if(!handle)
+        return rocblas_status_invalid_handle;
 
     if(!rocblas_is_managing_device_memory(handle))
         return rocblas_set_workspace(handle, nullptr, 0);
@@ -46,6 +46,8 @@ inline rocblas_status
         return rocblas_status_invalid_handle;
     if(!devInfo)
         return rocblas_status_invalid_pointer;
+    if(batch_count < 0)
+        return rocblas_status_invalid_size;
 
     hipStream_t stream;
     rocblas_get_stream(handle, &stream);

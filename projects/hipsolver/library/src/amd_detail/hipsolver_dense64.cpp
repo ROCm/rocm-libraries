@@ -732,19 +732,7 @@ try
             rocblas_set_workspace((rocblas_handle)handle, workOnDevice, lworkOnDevice));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXgeqrf_bufferSize((rocblas_handle)handle,
-                                                           params,
-                                                           m,
-                                                           n,
-                                                           dataTypeA,
-                                                           A,
-                                                           lda,
-                                                           dataTypeTau,
-                                                           tau,
-                                                           computeType,
-                                                           &lworkOnDevice,
-                                                           &lworkOnHost));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lworkOnDevice));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -881,17 +869,7 @@ try
             rocblas_set_workspace((rocblas_handle)handle, workOnDevice, lworkOnDevice));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXgetrf_bufferSize((rocblas_handle)handle,
-                                                           params,
-                                                           m,
-                                                           n,
-                                                           dataTypeA,
-                                                           A,
-                                                           lda,
-                                                           computeType,
-                                                           &lworkOnDevice,
-                                                           &lworkOnHost));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lworkOnDevice));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -951,137 +929,6 @@ catch(...)
 }
 
 /******************** GETRS ********************/
-hipsolverStatus_t hipsolverInternalXgetrs_bufferSize(hipsolverHandle_t    handle,
-                                                     hipsolverDnParams_t  params,
-                                                     hipsolverOperation_t trans,
-                                                     int64_t              n,
-                                                     int64_t              nrhs,
-                                                     hipDataType          dataTypeA,
-                                                     const void*          A,
-                                                     int64_t              lda,
-                                                     const int64_t*       devIpiv,
-                                                     hipDataType          dataTypeB,
-                                                     void*                B,
-                                                     int64_t              ldb,
-                                                     size_t*              lwork)
-try
-{
-    if(!handle)
-        return HIPSOLVER_STATUS_NOT_INITIALIZED;
-    if(!params)
-        return HIPSOLVER_STATUS_INVALID_VALUE;
-    if(!lwork)
-        return HIPSOLVER_STATUS_INVALID_VALUE;
-
-    *lwork = 0;
-
-    rocblas_start_device_memory_size_query((rocblas_handle)handle);
-    hipsolverStatus_t status, npvt_status;
-    if(dataTypeA == HIP_R_32F && dataTypeB == HIP_R_32F)
-    {
-        status = hipsolver::rocblas2hip_status(
-            rocsolver_sgetrs_64((rocblas_handle)handle,
-                                hipsolver::hip2rocblas_operation(trans),
-                                n,
-                                nrhs,
-                                nullptr,
-                                lda,
-                                nullptr,
-                                nullptr,
-                                ldb));
-        npvt_status = hipsolver::rocblas2hip_status(
-            rocsolver_sgetrs_npvt_64((rocblas_handle)handle,
-                                     hipsolver::hip2rocblas_operation(trans),
-                                     n,
-                                     nrhs,
-                                     nullptr,
-                                     lda,
-                                     nullptr,
-                                     ldb));
-    }
-    else if(dataTypeA == HIP_R_64F && dataTypeB == HIP_R_64F)
-    {
-        status = hipsolver::rocblas2hip_status(
-            rocsolver_dgetrs_64((rocblas_handle)handle,
-                                hipsolver::hip2rocblas_operation(trans),
-                                n,
-                                nrhs,
-                                nullptr,
-                                lda,
-                                nullptr,
-                                nullptr,
-                                ldb));
-        npvt_status = hipsolver::rocblas2hip_status(
-            rocsolver_dgetrs_npvt_64((rocblas_handle)handle,
-                                     hipsolver::hip2rocblas_operation(trans),
-                                     n,
-                                     nrhs,
-                                     nullptr,
-                                     lda,
-                                     nullptr,
-                                     ldb));
-    }
-    else if(dataTypeA == HIP_C_32F && dataTypeB == HIP_C_32F)
-    {
-        status = hipsolver::rocblas2hip_status(
-            rocsolver_cgetrs_64((rocblas_handle)handle,
-                                hipsolver::hip2rocblas_operation(trans),
-                                n,
-                                nrhs,
-                                nullptr,
-                                lda,
-                                nullptr,
-                                nullptr,
-                                ldb));
-        npvt_status = hipsolver::rocblas2hip_status(
-            rocsolver_cgetrs_npvt_64((rocblas_handle)handle,
-                                     hipsolver::hip2rocblas_operation(trans),
-                                     n,
-                                     nrhs,
-                                     nullptr,
-                                     lda,
-                                     nullptr,
-                                     ldb));
-    }
-    else if(dataTypeA == HIP_C_64F && dataTypeB == HIP_C_64F)
-    {
-        status = hipsolver::rocblas2hip_status(
-            rocsolver_zgetrs_64((rocblas_handle)handle,
-                                hipsolver::hip2rocblas_operation(trans),
-                                n,
-                                nrhs,
-                                nullptr,
-                                lda,
-                                nullptr,
-                                nullptr,
-                                ldb));
-        npvt_status = hipsolver::rocblas2hip_status(
-            rocsolver_zgetrs_npvt_64((rocblas_handle)handle,
-                                     hipsolver::hip2rocblas_operation(trans),
-                                     n,
-                                     nrhs,
-                                     nullptr,
-                                     lda,
-                                     nullptr,
-                                     ldb));
-    }
-    else
-    {
-        rocblas_stop_device_memory_size_query((rocblas_handle)handle, lwork);
-        return HIPSOLVER_STATUS_INVALID_ENUM;
-    }
-
-    rocblas_stop_device_memory_size_query((rocblas_handle)handle, lwork);
-
-    if(status != HIPSOLVER_STATUS_SUCCESS)
-        return status;
-    return npvt_status;
-}
-catch(...)
-{
-    return hipsolver::exception2hip_status();
-}
-
 hipsolverStatus_t hipsolverDnXgetrs(hipsolverDnHandle_t  handle,
                                     hipsolverDnParams_t  params,
                                     hipsolverOperation_t trans,
@@ -1097,21 +944,12 @@ hipsolverStatus_t hipsolverDnXgetrs(hipsolverDnHandle_t  handle,
                                     int*                 devInfo)
 try
 {
-    size_t lwork;
-    CHECK_HIPSOLVER_ERROR(hipsolverInternalXgetrs_bufferSize((rocblas_handle)handle,
-                                                             params,
-                                                             trans,
-                                                             n,
-                                                             nrhs,
-                                                             dataTypeA,
-                                                             A,
-                                                             lda,
-                                                             devIpiv,
-                                                             dataTypeB,
-                                                             B,
-                                                             ldb,
-                                                             &lwork));
-    CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+    if(!handle)
+        return HIPSOLVER_STATUS_NOT_INITIALIZED;
+    if(!params)
+        return HIPSOLVER_STATUS_INVALID_VALUE;
+
+    CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
 
@@ -1374,26 +1212,7 @@ try
             rocblas_set_workspace((rocblas_handle)handle, workOnDevice, lworkOnDevice));
     else
     {
-        size_t lwork_device, lwork_host;
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXlarft_bufferSize(handle,
-                                                           params,
-                                                           direct,
-                                                           storev,
-                                                           n,
-                                                           k,
-                                                           dataTypeV,
-                                                           V,
-                                                           ldv,
-                                                           dataTypeTau,
-                                                           tau,
-                                                           dataTypeT,
-                                                           T,
-                                                           ldt,
-                                                           computeType,
-                                                           &lwork_device,
-                                                           &lwork_host));
-        if(lwork_device > 0)
-            CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork_device));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(dataTypeV == HIP_R_32F && dataTypeTau == HIP_R_32F && dataTypeT == HIP_R_32F
@@ -1554,17 +1373,7 @@ try
             rocblas_set_workspace((rocblas_handle)handle, workOnDevice, lworkOnDevice));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXpotrf_bufferSize((rocblas_handle)handle,
-                                                           params,
-                                                           uplo,
-                                                           n,
-                                                           dataTypeA,
-                                                           A,
-                                                           lda,
-                                                           computeType,
-                                                           &lworkOnDevice,
-                                                           &lworkOnHost));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lworkOnDevice));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(dataTypeA == HIP_R_32F && computeType == HIP_R_32F)
@@ -1881,21 +1690,7 @@ try
     }
     else
     {
-        size_t lwork_device, lwork_host;
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXsyevd_bufferSize(handle,
-                                                           params,
-                                                           jobz,
-                                                           uplo,
-                                                           n,
-                                                           dataTypeA,
-                                                           A,
-                                                           lda,
-                                                           dataTypeW,
-                                                           W,
-                                                           computeType,
-                                                           &lwork_device,
-                                                           &lwork_host));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork_device));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
 
         mem = rocblas_device_malloc((rocblas_handle)handle, realTypeSize * n);
         if(!mem)
@@ -2151,21 +1946,10 @@ try
     }
     else
     {
-        size_t lwork_device, lwork_host;
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXsyevd_bufferSize(handle,
-                                                           params,
-                                                           jobz,
-                                                           uplo,
-                                                           n,
-                                                           dataTypeA,
-                                                           A,
-                                                           lda,
-                                                           dataTypeW,
-                                                           W,
-                                                           computeType,
-                                                           &lwork_device,
-                                                           &lwork_host));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork_device));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(n < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle, realTypeSize * n);
         if(!mem)
@@ -2429,23 +2213,8 @@ try
     }
     else
     {
-        // No user workspace: query required size, use managed workspace for rocSOLVER, device_malloc for E
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXsyevBatched_bufferSize(handle,
-                                                                 params,
-                                                                 jobz,
-                                                                 uplo,
-                                                                 n,
-                                                                 dataTypeA,
-                                                                 A,
-                                                                 lda,
-                                                                 dataTypeW,
-                                                                 W,
-                                                                 computeType,
-                                                                 &lworkOnDevice,
-                                                                 &lworkOnHost,
-                                                                 batchSize));
-
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lworkOnDevice));
+        // No user workspace: use managed workspace for rocSOLVER, device_malloc for E
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
 
         mem = rocblas_device_malloc((rocblas_handle)handle, e_workspace_size);
         if(!mem)
@@ -2721,6 +2490,8 @@ try
     // rocSOLVER does not yet have 64-bit syev_strided_batched; validate args fit in 32-bit
     if(n > INT_MAX || lda > INT_MAX || batchSize > INT_MAX || int64_t(lda) * n > INT_MAX)
         return HIPSOLVER_STATUS_INTERNAL_ERROR;
+    if(n < 0 || batchSize < 0)
+        return HIPSOLVER_STATUS_INVALID_VALUE;
 
     // Calculate E workspace size (E has same type as W -- real eigenvalues)
     size_t e_workspace_size = 0;
@@ -2746,23 +2517,8 @@ try
     }
     else
     {
-        // No user workspace: query required size, use managed workspace for rocSOLVER, device_malloc for E
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXsyevBatched_bufferSize(handle,
-                                                                 params,
-                                                                 jobz,
-                                                                 uplo,
-                                                                 n,
-                                                                 dataTypeA,
-                                                                 A,
-                                                                 lda,
-                                                                 dataTypeW,
-                                                                 W,
-                                                                 computeType,
-                                                                 &lworkOnDevice,
-                                                                 &lworkOnHost,
-                                                                 batchSize));
-
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lworkOnDevice));
+        // No user workspace: use managed workspace for rocSOLVER, device_malloc for E
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
 
         mem = rocblas_device_malloc((rocblas_handle)handle, e_workspace_size);
         if(!mem)
@@ -2979,20 +2735,7 @@ try
             rocblas_set_workspace((rocblas_handle)handle, workOnDevice, lworkOnDevice));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXsytrs_bufferSize((rocblas_handle)handle,
-                                                           uplo,
-                                                           n,
-                                                           nrhs,
-                                                           dataTypeA,
-                                                           A,
-                                                           lda,
-                                                           devIpiv,
-                                                           dataTypeB,
-                                                           B,
-                                                           ldb,
-                                                           &lworkOnDevice,
-                                                           &lworkOnHost));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lworkOnDevice));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -3167,11 +2910,7 @@ try
             rocblas_set_workspace((rocblas_handle)handle, workOnDevice, lworkOnDevice));
     else
     {
-        size_t lwork_device, lwork_host;
-        CHECK_HIPSOLVER_ERROR(hipsolverDnXtrtri_bufferSize(
-            handle, uplo, diag, n, dataTypeA, A, lda, &lwork_device, &lwork_host));
-        if(lwork_device > 0)
-            CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork_device));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     // TODO: Update to call 64-bit versions once rocSOLVER adds rocsolver_*trtri_64
