@@ -87,6 +87,7 @@ hardware_t::hardware_t(architecture_t arch,
   if (is_cdna5()) {
     this->L2_capacity = std::max<size_t>(L2_capacity / num_l2_domains(), 96ull << 20);
   }
+  operand_stream_bw = constants.operand_stream_bw_fraction * mem3_perf_ratio;
 }
 
 hardware_t::hardware_t(hipDeviceProp_t properties, std::optional<int> pci_chip_id)
@@ -107,7 +108,8 @@ hardware_t::hardware_t(const hardware_t& other)
     , parallel_mi_cu(other.parallel_mi_cu)
     , mem_bw_per_wg_coefficients(other.mem_bw_per_wg_coefficients)
     , NUM_XCD(other.NUM_XCD)
-    , pci_chip_id(other.pci_chip_id) {}
+    , pci_chip_id(other.pci_chip_id)
+    , operand_stream_bw(other.operand_stream_bw) {}
 
 namespace {
 // On RDNA, HIP runs in WGP (Work Group Processor) mode by default. In that mode CLR halves
@@ -277,6 +279,7 @@ void hardware_t::print() const {
   } else {
     std::cout << "PCI chip ID               : (not set)\n";
   }
+  std::cout << "operand_stream_bw         : " << operand_stream_bw << "\n";
   std::cout << "mem_bw_per_wg_coefficients: " << std::get<0>(mem_bw_per_wg_coefficients) << ", "
             << std::get<1>(mem_bw_per_wg_coefficients) << ", "
             << std::get<2>(mem_bw_per_wg_coefficients) << "\n\n";

@@ -3624,3 +3624,111 @@ TEST_CASE("GEMM: latency terms are the stock latencies' own", "[gemm][intermedia
   REQUIRE(one_lds > 0);
   REQUIRE(tf32 > 0);
 }
+
+namespace {
+
+// gfx950 id75a0 as Origami derives it from the device: 256 CUs, 4 MiB L2, 2.4 GHz.
+origami::hardware_t gfx950_device(std::optional<int> pci_chip_id = std::nullopt) {
+  return origami::hardware_t::get_hardware_for_arch(origami::hardware_t::architecture_t::gfx950,
+                                                    256,
+                                                    65536,
+                                                    524288,
+                                                    4194304,
+                                                    2400000,
+                                                    pci_chip_id);
+}
+
+origami::problem_t fp8_problem(size_t m, size_t n, size_t k) {
+  auto p    = make_problem(m, n, k, origami::transpose_t::T, origami::transpose_t::N);
+  p.a_dtype = p.b_dtype = p.mi_dtype = origami::data_type_t::Float8;
+  p.c_dtype = p.d_dtype = origami::data_type_t::BFloat16;
+  return p;
+}
+
+}  // namespace
+
+TEST_CASE("GEMM: operand stream floor is a gfx950 id75a0 constant",
+          "[gemm][operand_stream_floor]") {
+  using arch_t = origami::hardware_t::architecture_t;
+  const auto hw = gfx950_device();
+  REQUIRE(hw.operand_stream_bw == 0.86 * hw.mem3_perf_ratio);
+  REQUIRE(hw.operand_stream_bw > 0.0);
+  REQUIRE(origami::hardware_t(hw).operand_stream_bw == hw.operand_stream_bw);
+
+  // No other architecture, nor the gfx950 row that was not measured, has a floor.
+  REQUIRE(gfx950_device(std::make_optional(0x75a8)).operand_stream_bw == 0.0);
+  for (int i = 0; i < static_cast<int>(arch_t::Count); ++i) {
+    const auto arch = static_cast<arch_t>(i);
+    if (arch == arch_t::gfx950) continue;
+    REQUIRE(origami::hardware_t::get_arch_constants(arch).operand_stream_bw_fraction == 0.0);
+    REQUIRE(origami::hardware_t::get_arch_constants(arch, std::nullopt, 96)
+                .operand_stream_bw_fraction == 0.0);
+    REQUIRE(origami::hardware_t::get_hardware_for_arch(arch, 256, 65536, 524288, 4194304, 2400000)
+                .operand_stream_bw == 0.0);
+  }
+  // A hardware_t built from explicit parameters has none either.
+  for (int gpu_arch : test_architectures) REQUIRE(make_hardware(gpu_arch).operand_stream_bw == 0.0);
+}
+
+TEST_CASE("GEMM: a split-K tile is not predicted faster than its operands can be read",
+          "[gemm][operand_stream_floor]") {
+  const auto hw = gfx950_device();
+  auto no_floor = hw;
+  no_floor.operand_stream_bw = 0.0;
+
+  // 128x128 output, K = 849152: one 128x128 tile whose K is split over the 256 CUs.  Every
+  // workgroup reads a K range of A and B that no other workgroup reads.
+  const auto problem  = fp8_problem(128, 128, 849152);
+  const auto one_tile = make_config(128, 128, 128, 16, 16, 128, false, 1, 1, 0, 0, 3);
+  const origami::gemm::context_t ctx(problem, hw, one_tile);
+  REQUIRE(ctx.num_output_tiles == 1);
+  REQUIRE(ctx.splitting_factor == 256);
+
+  // (M + N) * K bytes of fp8 over the bandwidth of the active CUs.
+  const double floor = origami::gemm::compute_operand_stream_floor(problem, hw, ctx);
+  REQUIRE(floor == Approx(256.0 * 849152.0 / (hw.operand_stream_bw * ctx.mem_bw_limited)));
+  REQUIRE(origami::gemm::compute_operand_stream_floor(problem, no_floor, ctx) == 0.0);
+
+  // The tile rounds alone were predicted below the floor; with it the total is the floor plus
+  // the launch and the parallel reduction.
+  const double rounds =
+      origami::gemm::compute_timestep_latency(problem, hw, one_tile, ctx) * ctx.num_timesteps;
+  REQUIRE(rounds < floor);
+  const double outside =
+      origami::heuristic_defaults_t::KERNEL_LAUNCH_OVERHEAD +
+      origami::gemm::compute_parallel_reduction_latency(problem, hw, one_tile, ctx);
+  REQUIRE(origami::gemm::compute_total_latency(problem, no_floor, one_tile) ==
+          Approx(rounds + outside));
+  REQUIRE(origami::gemm::compute_total_latency(problem, hw, one_tile) == Approx(floor + outside));
+
+  // Two 64x128 tiles read B twice and are predicted above the floor: unchanged.
+  const auto two_tiles = make_config(64, 128, 128, 16, 16, 128, false, 1, 1, 0, 0, 3);
+  REQUIRE(origami::gemm::compute_total_latency(problem, hw, two_tiles) ==
+          origami::gemm::compute_total_latency(problem, no_floor, two_tiles));
+}
+
+TEST_CASE("GEMM: operand stream floor leaves predictions above it unchanged",
+          "[gemm][operand_stream_floor]") {
+  const auto hw = gfx950_device();
+  auto no_floor = hw;
+  no_floor.operand_stream_bw = 0.0;
+
+  // Compute-bound and cache-reusing problems: many output tiles share each row of A and B.
+  size_t n = 0;
+  for (size_t m : {512, 4096, 16384})
+    for (size_t nn : {512, 4096, 16384})
+      for (size_t k : {256, 4096, 65536})
+        for (auto mt : {origami::dim3_t{64, 64, 256}, origami::dim3_t{128, 128, 128},
+                        origami::dim3_t{256, 256, 128}}) {
+          const auto problem = fp8_problem(m, nn, k);
+          const auto config  = make_config(mt.m, mt.n, mt.k, 16, 16, 128, false, 1, 1, 0, 0, 3);
+          const origami::gemm::context_t ctx(problem, hw, config);
+          const double rounds =
+              origami::gemm::compute_timestep_latency(problem, hw, config, ctx) * ctx.num_timesteps;
+          REQUIRE(rounds > origami::gemm::compute_operand_stream_floor(problem, hw, ctx));
+          REQUIRE(origami::gemm::compute_total_latency(problem, hw, config) ==
+                  origami::gemm::compute_total_latency(problem, no_floor, config));
+          ++n;
+        }
+  REQUIRE(n == 81);
+}
