@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kernels.common.attention_dense_spec import AttentionDenseSpec
 
-__all__ = ["validate_varlen_offsets"]
+__all__ = ["check_bottom_right_lengths", "sequence_lengths", "validate_varlen_offsets"]
 
 
 def _offsets_failure(detail: str) -> ValueError:
@@ -80,35 +80,72 @@ def _packed_lengths(
             raise _offsets_failure(
                 f"{name}.strides={info.strides}, expected a contiguous array"
             )
-        offsets = host_values(offsets_array).tolist()
-        if offsets[0] != 0:
-            raise _offsets_failure(f"{name}[0]={offsets[0]}, expected 0")
-        if offsets[-1] != tokens:
-            raise _offsets_failure(
-                f"{name}[{spec.batch}]={offsets[-1]}, expected the packed tensor's "
-                f"token count {tokens}"
+        lengths.append(
+            sequence_lengths(
+                name,
+                host_values(offsets_array).tolist(),
+                tokens,
+                maximum=maximum,
+                maximum_name=maximum_name,
+                tile=tile,
+                tile_name=tile_name,
             )
-        sequence_lengths = []
-        for index, (start, stop) in enumerate(itertools.pairwise(offsets)):
-            length = stop - start
-            if length < 0:
-                raise _offsets_failure(
-                    f"{name}[{index + 1}]={stop}, expected at least "
-                    f"{name}[{index}]={start} (non-decreasing offsets)"
-                )
-            if length > maximum:
-                raise _offsets_failure(
-                    f"{name} lengths[{index}]={length}, expected at most "
-                    f"{maximum_name}={maximum}"
-                )
-            if length % tile:
-                raise _offsets_failure(
-                    f"{name} lengths[{index}]={length}, expected a multiple of "
-                    f"{tile_name}={tile} (the packed body has no per-sequence tail)"
-                )
-            sequence_lengths.append(length)
-        lengths.append(sequence_lengths)
+        )
     return lengths[0], lengths[1]
+
+
+def sequence_lengths(
+    name: str,
+    offsets: list[int],
+    tokens: int,
+    *,
+    maximum: int,
+    maximum_name: str,
+    tile: int = 1,
+    tile_name: str = "",
+) -> list[int]:
+    """Per-sequence lengths of the host offsets ``name`` of a packed tensor of
+    ``tokens`` rows: the offsets start at 0, never decrease and end at
+    ``tokens``, and each length is at most ``maximum`` and a multiple of
+    ``tile``. Raises ``ValueError`` naming the entry and the rule it breaks."""
+    if offsets[0] != 0:
+        raise _offsets_failure(f"{name}[0]={offsets[0]}, expected 0")
+    if offsets[-1] != tokens:
+        raise _offsets_failure(
+            f"{name}[{len(offsets) - 1}]={offsets[-1]}, expected the packed tensor's "
+            f"token count {tokens}"
+        )
+    lengths = []
+    for index, (start, stop) in enumerate(itertools.pairwise(offsets)):
+        length = stop - start
+        if length < 0:
+            raise _offsets_failure(
+                f"{name}[{index + 1}]={stop}, expected at least "
+                f"{name}[{index}]={start} (non-decreasing offsets)"
+            )
+        if length > maximum:
+            raise _offsets_failure(
+                f"{name} lengths[{index}]={length}, expected at most "
+                f"{maximum_name}={maximum}"
+            )
+        if length % tile:
+            raise _offsets_failure(
+                f"{name} lengths[{index}]={length}, expected a multiple of "
+                f"{tile_name}={tile} (the packed body has no per-sequence tail)"
+            )
+        lengths.append(length)
+    return lengths
+
+
+def check_bottom_right_lengths(q_lengths: list[int], kv_lengths: list[int]) -> None:
+    """Bottom-right causal shifts each sequence's diagonal by its own
+    ``kv_len - q_len``, and the varlen bodies take only a non-negative shift."""
+    for index, (q_len, kv_len) in enumerate(zip(q_lengths, kv_lengths)):
+        if q_len > kv_len:
+            raise _offsets_failure(
+                f"varlen sequence {index}: q_len={q_len} > kv_len={kv_len}; "
+                "bottom-right causal needs q_len <= kv_len per sequence"
+            )
 
 
 def validate_varlen_offsets(
@@ -139,7 +176,13 @@ def validate_varlen_offsets(
     (``q_len - kv_len >= window``) is a ``NotImplementedError`` too: only the
     LSE and bias epilogues zero such a row; the plain one stores the mean of V.
     Both ``NotImplementedError`` refusals are implementation shortcuts of the
-    packed body, not hardware limits. The spec has no sinks with varlen.
+    packed body, not hardware limits. With sinks and without LSE neither is
+    refused: the sink seeds every row's softmax (``m`` = sink logit, ``l`` = 1),
+    so a keyless row comes out as 0, the reference value. Under
+    ``causal_bottom_right`` each sequence shifts its diagonal by its own
+    ``kv_len - q_len``, and the varlen bodies take only a non-negative shift:
+    ``q_len > kv_len`` raises ``ValueError``.
+
     Copies both offset arrays to the host (a device->host sync).
     """
     q_lengths, kv_lengths = _packed_lengths(
@@ -154,9 +197,12 @@ def validate_varlen_offsets(
     # The additive bias is a field of the arch specs (gfx942, gfx950), not of the
     # shared AttentionDenseSpec.
     biased = getattr(spec, "use_additive_bias", False)
-    check_window = window and not spec.emit_lse and not biased
+    sinks_cover = spec.use_sinks and not spec.emit_lse
+    check_window = window and not spec.emit_lse and not spec.use_sinks and not biased
     for index, (q_len, kv_len) in enumerate(zip(q_lengths, kv_lengths)):
         if q_len > 0 and kv_len == 0:
+            if sinks_cover:
+                continue
             if spec.emit_lse:
                 raise _offsets_failure(
                     f"cu_seqlens_kv lengths[{index}]=0, expected a nonempty KV "
@@ -172,3 +218,5 @@ def validate_varlen_offsets(
                 f"q_len={q_len}, kv_len={kv_len} leaves query rows with no key; "
                 "use emit_lse"
             )
+    if spec.causal_bottom_right:
+        check_bottom_right_lengths(q_lengths, kv_lengths)

@@ -296,6 +296,7 @@ C++ dense selector yet.
 | What's missing | Where |
 |---|---|
 | Opt-in gfx942 `qk_lookahead=True` C++ builder body | `library/cpp/instances/gfx942/attention_dense_body.cpp` (spec validation, LDS budget, and tuning tags are mirrored in `platform/cpp/instances/gfx942/attention_dense_spec.cpp`; the C++ builder refuses `qk_lookahead=True` with `NOT_YET_IMPLEMENTED`, guarded host-only by `rocke_gfx942_attention_dense_builder_host`, while the shared C++ lowerer gates its Python-built IR in `test_attention_ir_cpp_parity.py`) |
+| Launch validation of paged varlen specs | `rocke_attention_dense_validate_paged_launch` (`platform/cpp/instances/common/attention_dense_spec.cpp`) refuses `varlen=True` with `NOT_YET_IMPLEMENTED`: its launch struct carries no packed-query extent or `cu_seqlens_q`. The Python launcher validates them |
 | A C selector / spec builder | `cpp/instances/common/attention_unified_selectors.cpp` covers the unified tiled path only; dense has no selector to mirror into |
 
 **Why deferred (`qk_lookahead=True` C++ builder body):** the opt-in
@@ -329,10 +330,11 @@ follow-up).
 **Scope recorded:** 2026-12-15. Selector sign-off requires the decision parity
 check above; builder parity alone does not close this gap.
 
-**Matched support-extension backlog:** gfx942 varlen and ragged partial tiles,
+**Matched support-extension backlog:** gfx942 contiguous varlen and ragged
+partial tiles,
 gfx942 bottom-right causal with a sliding window, bias with paging or KV splitting
 on either architecture, gfx942 bias with the KDB/VPF pipeline, and forced CFVST on
-D64 or paged KV are not implemented in either engine. Their `NOT_YET_IMPLEMENTED`
+D64 are not implemented in either engine. Their `NOT_YET_IMPLEMENTED`
 refusals are matched support limits, not missing C++ parity. Extending them requires
 both builders and refusal/emitter coverage together; this mirror does not relax
 their admission.

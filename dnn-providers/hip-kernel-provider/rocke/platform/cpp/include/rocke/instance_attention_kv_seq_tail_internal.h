@@ -27,7 +27,9 @@ static inline rocke_value_t* rocke_kv_rows_in_sequence(rocke_ir_builder_t* b,
     return rocke_b_sub(b, seq_len, tile_first);
 }
 
-/* buffer_offset_in_sequence: voff for row < rows, an out-of-range offset past it. */
+/* buffer_offset_in_sequence: voff for row < rows, an out-of-range offset past it. row and
+ * rows share one origin: a tile-local row and the tile's rows in the sequence, or a key and
+ * the sequence's length. */
 static inline rocke_value_t* rocke_kv_buffer_offset_in_sequence(rocke_ir_builder_t* b,
                                                                 rocke_value_t* voff,
                                                                 rocke_value_t* row,

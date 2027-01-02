@@ -33,6 +33,9 @@ struct Grid
     LdsDmaDwords DMA_DWORDS;
     bool runtime_shape, causal, RAGGED, varlen, KV_FP8, WINDOW_EMPTY, EMPTY_ROWS;
     bool RAG_KBOUND, use_sinks, PV_FENCE, LAZY_RESCALE, USE_BIAS, STRIDED;
+    // Varlen bottom-right (per-sequence diagonal shift), paged varlen, its top-left
+    // causal KV-tail clamp, and the i64 page resources.
+    bool BR_RUNTIME, PAGED_VARLEN, KV_CLAMP, PAGED_I64;
     double LAZY_THRESHOLD;
     Type dtype, kv_dtype;
 
@@ -41,9 +44,10 @@ struct Grid
     V sinks = nullptr, cu_q = nullptr, cu_kv = nullptr;
     V block_tables = nullptr, kv_lens = nullptr, bt_stride = nullptr, lse = nullptr;
     V hq_p = nullptr, hkv_p = nullptr, gqa_p = nullptr, stride_q_p = nullptr, stride_k_p = nullptr;
+    V num_kv_blocks_p = nullptr;
     V tid, wave, lane, lane_m, lane_h, d_base, qk_scale, neg_inf, rcp_ln2, one_f;
     V qb, hq, bt, hkv, seg, q_tok0, q_base, k_base;
-    V q_seq0, kv_seq1, seqlen_q_b, seqlen_kv_b;
+    V q_seq0, kv_seq1, seqlen_q_b, seqlen_kv_b, diag_off_rt = nullptr;
     std::array<V, 3> workspace;
     rocke_additive_bias_params_t additive_bias{};
     rocke_dense_stride_params_t stride_args{};
@@ -59,10 +63,18 @@ struct Grid
 
     // Staged K/V, lane-local Q fragments, and loop bounds.
     V K_lds, V_lds, k_lane_grp, k_sub_col, k_rsrc, v_rsrc, k_num_records, v_num_records;
-    V zero_soff, K_lds_addr, V_lds_addr, pg_seq_base, pg_n_pages;
+    V zero_soff, K_lds_addr, V_lds_addr;
+    PagedSeq paged_seq{};
+    PageBounds page_bounds{};
     std::array<V, max_head_size / 16> q_packs;
     int K_BYTES_PER_BUF, K_GROUP_BYTES, V_BYTES_PER_BUF, V_GROUP_BYTES, ROWS_PER_WAVE;
     V start_tile, n_upper, seg_lo1, seg_hi;
+    // Python's _below_kv_tail: keeps the partial last KV tile of top-left paged varlen out of
+    // the phases without the causal mask (paged_kv_tail_tile).
+    V below_kv_tail(V tile)
+    {
+        return KV_CLAMP ? paged_kv_tail_tile(b, tile, seqlen_kv_b, BN) : tile;
+    }
     // Strided bodies: each wave's first DMA-group byte offset in a K / V buffer (an
     // SGPR value; V shares K's when the group sizes match) and the per-lane parts of
     // the K / V tile loads.

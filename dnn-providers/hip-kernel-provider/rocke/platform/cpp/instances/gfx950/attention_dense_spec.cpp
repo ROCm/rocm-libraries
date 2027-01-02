@@ -39,7 +39,7 @@ rocke_dense_detail::abi_t abi_of(const rocke_gfx950_attention_dense_spec_t& s)
     abi.lookahead = s.right_bound != 0;
     abi.baked_shape_fallback = true;
     abi.fp8_kv_dtype = fp8_kv(s) ? s.kv_storage_dtype : NULL;
-    abi.varlen_ptrs = true;
+    abi.reads_strides = rocke_gfx950_attention_dense_reads_strides(&s);
     abi.emit_lse = s.emit_lse;
     abi.kv_segments = s.kv_segments;
     abi.use_additive_bias = s.use_additive_bias;
@@ -65,6 +65,9 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         cap,
                         "kv_storage_dtype must be None or one of ['fp8e4m3'], got %s",
                         s->kv_storage_dtype);
+    if(s->emit_lse && b.paged && b.varlen)
+        ROCKE_SPEC_FAIL(
+            reason, cap, "NOT_YET_IMPLEMENTED: emit_lse is not yet supported with paged varlen");
     if(s->lds_v_row_pad < 0 || s->lds_v_row_pad % 8 != 0)
         ROCKE_SPEC_FAIL(
             reason,
@@ -219,8 +222,6 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
         if(b.sliding_window > 0)
             ROCKE_SPEC_FAIL(
                 reason, cap, "causal_bottom_right is not supported with sliding_window>0");
-        if(b.varlen)
-            ROCKE_SPEC_FAIL(reason, cap, "causal_bottom_right is not supported with varlen=True");
     }
     if(s->wide_lds_dma)
     {
@@ -228,9 +229,16 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
             ROCKE_SPEC_FAIL(reason, cap, "wide_lds_dma requires persistent=True");
         if(b.head_size != 128 || b.block_n != 64)
             ROCKE_SPEC_FAIL(reason, cap, "wide_lds_dma requires head_size=128 and block_n=64");
-        if(b.ragged || b.varlen || b.paged)
+        if(b.ragged || b.varlen)
             ROCKE_SPEC_FAIL(
-                reason, cap, "wide_lds_dma is validated only for aligned contiguous K/V");
+                reason, cap, "wide_lds_dma is validated only for aligned single-sequence K/V");
+        if(b.paged && b.block_size < b.block_n)
+            ROCKE_SPEC_FAIL(
+                reason,
+                cap,
+                "wide_lds_dma with paged K/V requires block_size >= block_n (%d), got %d",
+                b.block_n,
+                b.block_size);
         if(b.lds_k_group_pad != 8 || s->lds_k_row_pad != 8 || s->lds_v_row_pad != 32)
             ROCKE_SPEC_FAIL(reason, cap, "wide_lds_dma requires K/V slab padding of 8/32 elements");
     }
@@ -253,6 +261,11 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                             "scalar_dma_offset is not supported with kv_storage_dtype='fp8e4m3': "
                             "fp8 KV uses the sync-dequant loader instead of async DMA");
     }
+    if(s->scalar_mask_key && b.paged && b.varlen && b.causal && !b.causal_bottom_right)
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "scalar_mask_key is not supported with top-left causal paged varlen: "
+                        "its mask has no kv_len - 1 clamp on the causal bound");
     clear_reason(reason, cap);
     return true;
 }
@@ -490,6 +503,21 @@ const char* rocke_gfx950_attention_dense_resolved_pv_loop_order(
                                       : "d_major";
 }
 
+bool rocke_gfx950_attention_dense_reads_strides(const rocke_gfx950_attention_dense_spec_t* s)
+{
+    // fp8 K/V reads K and V through plain packed pointers in its dequant loader;
+    // the additive-bias bodies sit at the 256-VGPR budget and keep packed
+    // addressing. scalar_dma_offset does not decide it: a strided body rebases its
+    // per-wave K/V descriptors per slab.
+    if(s->kv_storage_dtype != nullptr || s->use_additive_bias)
+        return false;
+    if(s->base.paged)
+        return false;
+    if(s->base.persistent)
+        return rocke_gfx950_attention_dense_runtime_shape(s);
+    return !(s->base.ragged || s->base.varlen);
+}
+
 bool rocke_gfx950_attention_dense_runtime_shape(const rocke_gfx950_attention_dense_spec_t* s)
 {
     if(s == NULL)
@@ -503,8 +531,9 @@ bool rocke_gfx950_attention_dense_runtime_shape(const rocke_gfx950_attention_den
            || count == 0)
             return false;
     }
-    return !(s->base.ragged || s->base.varlen || s->base.paged
-             || (s->base.causal_bottom_right && s->base.seqlen_q != s->base.seqlen_kv));
+    return !(s->base.ragged || (s->base.varlen && !s->base.paged)
+             || (s->base.causal_bottom_right && !s->base.varlen
+                 && s->base.seqlen_q != s->base.seqlen_kv));
 }
 
 rocke_status_t

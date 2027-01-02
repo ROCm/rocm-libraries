@@ -189,8 +189,13 @@ extern "C" {
  * 24: rocke_gfx950_dense_fields_t, rocke_gfx950_dense_runtime_arg_t and
  *     rocke_gfx950_dense_runtime_args_t are renamed to the corresponding
  *     rocke_attention_dense_* types; ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS
- *     is renamed ROCKE_DENSE_MAX_RUNTIME_FIELDS. Clean cutover, no aliases. */
-#define ROCKE_ABI_VERSION 24
+ *     is renamed ROCKE_DENSE_MAX_RUNTIME_FIELDS. Clean cutover, no aliases.
+ * 25: rocke_attention_dense_spec_t gained use_i64_kv_addr before
+ *     chiplet_num_xcds, which moves that field's offset (the size does not
+ *     change), and rocke_attention_dense_fields_t and
+ *     rocke_attention_dense_runtime_args_t hold 24 items (num_kv_blocks is a
+ *     runtime field of paged K/V), which changes their sizes. */
+#define ROCKE_ABI_VERSION 25
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

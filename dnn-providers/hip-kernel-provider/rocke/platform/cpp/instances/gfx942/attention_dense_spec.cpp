@@ -75,6 +75,9 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         cap,
                         "kv_storage_dtype must be None or one of ['fp8e4m3'], got %s",
                         s->kv_storage_dtype);
+    if(s->emit_lse && s->base.paged && s->base.varlen)
+        ROCKE_SPEC_FAIL(
+            reason, cap, "NOT_YET_IMPLEMENTED: emit_lse is not yet supported with paged varlen");
     if(s->has_use_bias_x4 && !s->use_additive_bias)
         ROCKE_SPEC_FAIL(reason, cap, "use_bias_x4 applies only with use_additive_bias=True");
     if(fp8_kv(*s))
@@ -110,21 +113,17 @@ std::string tuning_name_tags(const rocke_gfx942_attention_dense_spec_t& s)
         push(buf);
     }
     const int64_t vp = rocke_gfx942_attention_dense_resolved_v_row_pad(&s);
-    if(vp
-       != rocke_gfx942_dense_v_row_pad(
-           s.base.head_size, s.base.dtype, s.base.block_n, s.base.paged))
+    if(vp != rocke_gfx942_dense_v_row_pad(s.base.head_size, s.base.dtype, s.base.block_n))
     {
         snprintf(buf, sizeof(buf), "vrowpad%lld", static_cast<long long>(vp));
         push(buf);
     }
     const bool cfvst = rocke_gfx942_attention_dense_resolved_use_cfvst(&s);
-    const bool def_cfvst
-        = rocke_gfx942_dense_default_use_cfvst(s.base.head_size, s.base.dtype, s.base.paged);
+    const bool def_cfvst = rocke_gfx942_dense_default_use_cfvst(s.base.head_size, s.base.dtype);
     if(cfvst != def_cfvst)
         push(cfvst ? "cfvst1" : "cfvst0");
     const bool swz = rocke_gfx942_attention_dense_resolved_use_v_swizzle(&s);
-    if(swz
-       != (cfvst && rocke_gfx942_dense_use_v_swizzle(s.base.head_size, s.base.dtype, s.base.paged)))
+    if(swz != (cfvst && rocke_gfx942_dense_use_v_swizzle(s.base.head_size, s.base.dtype)))
         push(swz ? "vswz1" : "vswz0");
     const bool e2f = rocke_gfx942_attention_dense_resolved_use_exp2_fast(&s);
     if(e2f
@@ -188,6 +187,7 @@ rocke_dense_detail::abi_t abi_of(const rocke_gfx942_attention_dense_spec_t& s)
     abi.emit_lse = s.emit_lse;
     abi.kv_segments = s.kv_segments;
     abi.use_additive_bias = s.use_additive_bias;
+    abi.reads_strides = rocke_gfx942_dense_reads_strides(&s);
     return abi;
 }
 } // namespace
@@ -256,10 +256,10 @@ bool rocke_gfx942_dense_default_use_exp2_fast(int head_size, const char* dtype, 
     return true;
 }
 
-bool rocke_gfx942_dense_default_use_cfvst(int head_size, const char* dtype, bool paged)
+bool rocke_gfx942_dense_default_use_cfvst(int head_size, const char* dtype)
 {
     (void)dtype;
-    return rocke_gfx942_dense_rows_per_instr(head_size) == 1 && !paged;
+    return rocke_gfx942_dense_rows_per_instr(head_size) == 1;
 }
 
 int64_t rocke_gfx942_dense_v_swizzle_width(int block_n)
@@ -272,14 +272,14 @@ int64_t rocke_gfx942_dense_v_swizzle_width(int block_n)
     return pow2 > 64 ? pow2 : 64;
 }
 
-bool rocke_gfx942_dense_use_v_swizzle(int head_size, const char* dtype, bool paged)
+bool rocke_gfx942_dense_use_v_swizzle(int head_size, const char* dtype)
 {
-    return rocke_gfx942_dense_default_use_cfvst(head_size, dtype, paged);
+    return rocke_gfx942_dense_default_use_cfvst(head_size, dtype);
 }
 
-int64_t rocke_gfx942_dense_v_row_pad(int head_size, const char* dtype, int block_n, bool paged)
+int64_t rocke_gfx942_dense_v_row_pad(int head_size, const char* dtype, int block_n)
 {
-    if(!rocke_gfx942_dense_default_use_cfvst(head_size, dtype, paged))
+    if(!rocke_gfx942_dense_default_use_cfvst(head_size, dtype))
         return 8;
     return rocke_gfx942_dense_v_swizzle_width(block_n) - block_n;
 }
@@ -349,8 +349,8 @@ int64_t rocke_gfx942_dense_v_row_stride(const rocke_gfx942_attention_dense_spec_
 
 bool rocke_gfx942_dense_reads_strides(const rocke_gfx942_attention_dense_spec_t* s)
 {
-    return s != NULL && rocke_gfx942_attention_dense_runtime_shape(s) && !s->use_additive_bias
-           && s->kv_storage_dtype == NULL && !uses_pipeline(*s);
+    return s != NULL && rocke_gfx942_attention_dense_runtime_shape(s) && !s->base.paged
+           && !s->use_additive_bias && s->kv_storage_dtype == NULL && !uses_pipeline(*s);
 }
 
 rocke_status_t rocke_gfx942_dense_lds_bytes(const rocke_gfx942_attention_dense_spec_t* s,
@@ -411,7 +411,7 @@ bool rocke_gfx942_attention_dense_resolved_use_cfvst(const rocke_gfx942_attentio
         return false;
     if(s->has_use_cfvst)
         return s->use_cfvst;
-    return rocke_gfx942_dense_default_use_cfvst(s->base.head_size, s->base.dtype, s->base.paged);
+    return rocke_gfx942_dense_default_use_cfvst(s->base.head_size, s->base.dtype);
 }
 
 int64_t
@@ -421,8 +421,7 @@ int64_t
         return 0;
     if(s->has_v_row_pad)
         return s->v_row_pad;
-    return rocke_gfx942_dense_v_row_pad(
-        s->base.head_size, s->base.dtype, s->base.block_n, s->base.paged);
+    return rocke_gfx942_dense_v_row_pad(s->base.head_size, s->base.dtype, s->base.block_n);
 }
 
 bool rocke_gfx942_attention_dense_resolved_use_v_swizzle(
@@ -432,7 +431,7 @@ bool rocke_gfx942_attention_dense_resolved_use_v_swizzle(
         return false;
     if(s->has_use_v_swizzle)
         return s->use_v_swizzle;
-    return rocke_gfx942_dense_use_v_swizzle(s->base.head_size, s->base.dtype, s->base.paged);
+    return rocke_gfx942_dense_use_v_swizzle(s->base.head_size, s->base.dtype);
 }
 
 bool rocke_gfx942_attention_dense_resolved_use_exp2_fast(
@@ -464,7 +463,7 @@ bool rocke_gfx942_attention_dense_runtime_shape(const rocke_gfx942_attention_den
 {
     if(s == NULL)
         return false;
-    return !(s->base.ragged || s->base.varlen || s->base.paged);
+    return !(s->base.ragged || (s->base.varlen && !s->base.paged));
 }
 
 rocke_status_t
@@ -566,9 +565,11 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
                                       cap))
         return false;
 
-    if(b.varlen)
-        ROCKE_SPEC_FAIL(
-            reason, cap, "NOT_YET_IMPLEMENTED: gfx942 attention_dense: varlen not yet supported");
+    if(b.varlen && !b.paged)
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "NOT_YET_IMPLEMENTED: gfx942 attention_dense: varlen is only supported "
+                        "with paged K/V");
     if(b.ragged)
     {
         const std::string detail = rocke_dense_detail::partial_tile_reason(&b);
@@ -615,7 +616,7 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
             "block_m=%d needs a %lld-thread CTA, past the 1024-thread workgroup maximum",
             b.block_m,
             static_cast<long long>(cta_threads));
-    if(b.seqlen_q % b.block_m != 0)
+    if(b.seqlen_q % b.block_m != 0 && !b.varlen)
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "seqlen_q=%d must be a multiple of block_m=%d: the last query tile would "
@@ -645,21 +646,14 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
         ROCKE_SPEC_FAIL(reason, cap, "waves_per_eu must be positive, got %d", wpe);
 
     const bool cfvst = rocke_gfx942_attention_dense_resolved_use_cfvst(s);
-    const bool def_cfvst = rocke_gfx942_dense_default_use_cfvst(b.head_size, b.dtype, b.paged);
+    const bool def_cfvst = rocke_gfx942_dense_default_use_cfvst(b.head_size, b.dtype);
     if(cfvst && !def_cfvst)
-    {
-        if(b.paged)
-            ROCKE_SPEC_FAIL(reason,
-                            cap,
-                            "NOT_YET_IMPLEMENTED: use_cfvst=True is rejected with paged K/V: "
-                            "the conflict-free-V loader has no block-table lookup");
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "NOT_YET_IMPLEMENTED: use_cfvst=True is rejected at D%d/%s: the "
                         "conflict-free-V store is only tile-exact on the rows-per-DMA==1 path",
                         b.head_size,
                         b.dtype);
-    }
 
     if(s->has_use_v_swizzle && s->use_v_swizzle && !cfvst)
         ROCKE_SPEC_FAIL(reason,

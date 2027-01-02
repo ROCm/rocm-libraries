@@ -448,6 +448,92 @@ _CONFIGS = (
         emit_lse=True,
         kv_storage_dtype="fp8e4m3",
     ),  # 174: fp8 KV D128 fp16 bottom-right + LSE
+    # --- 175..194: paged KV with multi-sequence, i64 page and persistent forms ---
+    dict(_PAGED, varlen=True, batch=2),  # 175: paged varlen SWA256 D128 bf16 (CFVST)
+    dict(
+        _PAGED, varlen=True, batch=2, sliding_window=0
+    ),  # 176: paged varlen top-left causal
+    dict(
+        _PAGED, varlen=True, batch=2, pv_loop_order="k_major", o_store_width=2
+    ),  # 177: paged varlen k_major, 2-wide O store
+    dict(
+        _PAGED,
+        varlen=True,
+        batch=2,
+        sliding_window=0,
+        causal_bottom_right=True,
+        head_size=64,
+        dtype="fp16",
+    ),  # 178: paged varlen bottom-right D64 fp16
+    dict(
+        _PAGED,
+        varlen=True,
+        batch=2,
+        sliding_window=0,
+        causal_bottom_right=True,
+        causal_diag_split=True,
+        seqlen_kv=1024,
+    ),  # 179: paged varlen bottom-right + dsplit, Sq < Skv
+    dict(
+        _PAGED, varlen=True, batch=2, sliding_window=0, causal_diag_split=True
+    ),  # 180: paged varlen top-left + dsplit
+    dict(
+        _PAGED, varlen=True, batch=2, head_size=64, dtype="fp16"
+    ),  # 181: paged varlen SWA256 D64 fp16, padded K
+    dict(
+        _PAGED, varlen=True, batch=2, head_size=64, lds_k_group_pad=0
+    ),  # 182: paged varlen SWA256 D64 bf16, unpadded K
+    dict(
+        _PAGED, varlen=True, batch=2, use_cfvst=False
+    ),  # 183: paged varlen D128 without CFVST
+    dict(
+        _PAGED,
+        varlen=True,
+        batch=2,
+        sliding_window=128,
+        block_m=128,
+        block_n=32,
+        window_wave_skip=True,
+    ),  # 184: paged varlen SWA128 BM128 BN32 wskip
+    dict(
+        _PAGED, varlen=True, batch=2, use_sinks=True
+    ),  # 185: paged varlen SWA256 + sinks
+    dict(
+        _PAGED, use_i64_kv_addr=True, num_kv_blocks=1 << 20
+    ),  # 186: paged i64 D128 bf16 (CFVST)
+    dict(
+        _PAGED,
+        use_i64_kv_addr=True,
+        num_kv_blocks=1 << 20,
+        varlen=True,
+        batch=2,
+        head_size=64,
+        dtype="fp16",
+        sliding_window=0,
+    ),  # 187: paged i64 varlen D64 fp16 causal
+    dict(_PAGED, sliding_window=0, **_PERSIST),  # 188: paged persistent causal
+    dict(_PAGED, use_sinks=True, **_PERSIST),  # 189: paged persistent SWA256 + sinks
+    dict(
+        _PAGED,
+        sliding_window=0,
+        use_i64_kv_addr=True,
+        head_size=64,
+        dtype="fp16",
+        **_PERSIST,
+    ),  # 190: paged persistent i64 D64 fp16
+    dict(_PAGED, use_sinks=True),  # 191: paged SWA256 + sinks
+    dict(
+        _PAGED,
+        varlen=True,
+        batch=2,
+        sliding_window=0,
+        causal_bottom_right=True,
+        use_i64_kv_addr=True,
+    ),  # 192: paged varlen bottom-right i64
+    dict(_PAGED, head_size=64, sliding_window=0),  # 193: paged D64 bf16 causal
+    dict(
+        _PAGED, varlen=True, batch=3, seqlen_q=1000, seqlen_kv=1000
+    ),  # 194: paged varlen, partial tiles
 )
 
 

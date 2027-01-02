@@ -170,6 +170,7 @@ struct SpecReader
         field("block_size", b.block_size);
         field("num_kv_blocks", b.num_kv_blocks);
         field("use_sinks", b.use_sinks);
+        field("use_i64_kv_addr", b.use_i64_kv_addr);
         field("causal_bottom_right", b.causal_bottom_right);
         field("chiplet_num_xcds", b.chiplet_num_xcds);
     }

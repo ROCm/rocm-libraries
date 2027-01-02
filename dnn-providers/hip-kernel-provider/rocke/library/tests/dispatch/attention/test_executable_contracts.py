@@ -20,6 +20,7 @@ from kernels.common.attention_dense_spec import AttentionDenseSpec
 from rocke.tests.bool_flags import bool_flag_refusal
 from rocke.tests.host_arrays import HostArray
 
+from ..._dense_paged_stand_ins import int32_table
 from ._fake_paged_tensors import paged_arrays as _paged_tensors
 from ._fake_paged_tensors import stand_in as _array
 
@@ -313,6 +314,27 @@ class TestRegistrySplit(unittest.TestCase):
                 tensors = dict(valid)
                 tensors["cu_seqlens_q"] = _array((3,), "i32", offsets)
                 attention_bindings.validate_tuning_attention_tensors(problem, tensors)
+
+    def test_explicit_binding_refuses_a_table_past_the_i32_index(self):
+        """The kernels index the table as ``seq * row_stride + page`` in i32: the
+        last row must start inside that range, with or without content checks."""
+        tensors = _paged_tensors()
+        for rows, row_stride, error in (
+            (3, 1 << 30, "last entry index .* does not fit int32"),
+            # Fits: the table passes, and the next check (cu_seqlens_q) refuses.
+            (3, (1 << 30) - 64, "cu_seqlens_q must have shape"),
+            # One row: the stride itself is an i32 kernel argument.
+            (1, 1 << 31, "row stride .* does not fit int32"),
+        ):
+            problem = replace(attention_problem(_req()), num_seqs=rows)
+            tensors["block_table"] = int32_table(
+                [[0] * 64] * rows, row_stride=row_stride
+            )
+            with self.subTest(rows=rows, row_stride=row_stride):
+                with self.assertRaisesRegex(ValueError, error):
+                    attention_bindings.validate_tuning_attention_tensors(
+                        problem, tensors, validate_contents=False
+                    )
 
     def test_explicit_binding_can_skip_only_metadata_content_sync(self):
         problem = attention_problem(_req())
