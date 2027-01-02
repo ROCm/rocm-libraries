@@ -20,6 +20,7 @@ Run:
 from __future__ import annotations
 
 import ctypes
+from dataclasses import replace
 import unittest
 
 import numpy as np
@@ -159,7 +160,7 @@ class TestDepthwiseDgradSpecs(unittest.TestCase):
 
     def test_wmma_kernels_refuse_per_axis_padding(self):
         # The WMMA convolutions offset columns by PAD, except the forwards
-        # checked at the end.
+        # and the stride-1 dgrad checked at the end.
         from kernels.common.conv_direct_dgrad_wmma import (
             DirectDgradWmmaSpec,
             dgrad_wmma_reason,
@@ -180,10 +181,7 @@ class TestDepthwiseDgradSpecs(unittest.TestCase):
                 N=2, H=H, W=W, groups=1, cpg=C, kpg=K, dtype="bf16", pad_w=pad_w
             )
 
-        cases = (
-            (DirectDgradWmmaSpec, dgrad_wmma_reason, {}),
-            (FwdSmallcWmmaSpec, fwd_smallc_reason, dict(H=32, W=48, C=3, K=64)),
-        )
+        cases = ((FwdSmallcWmmaSpec, fwd_smallc_reason, dict(H=32, W=48, C=3, K=64)),)
         for cls, reason, shape in cases:
             with self.subTest(kernel=cls.__name__):
                 self.assertIsNone(reason(cls(problem=dense(-1, **shape))))
@@ -200,6 +198,16 @@ class TestDepthwiseDgradSpecs(unittest.TestCase):
         )
         self.assertIn(
             "pad_w", fwd_smallk_reason(FwdSmallkWmmaSpec(problem=dense(-2, **shape)))
+        )
+        # The WMMA dgrad offsets columns by PAD_W at stride 1 only.
+        self.assertIsNone(dgrad_wmma_reason(DirectDgradWmmaSpec(problem=dense(0))))
+        self.assertIn(
+            "pad_w", dgrad_wmma_reason(DirectDgradWmmaSpec(problem=dense(-2)))
+        )
+        strided = replace(dense(0), stride=2)
+        self.assertEqual(
+            dgrad_wmma_reason(DirectDgradWmmaSpec(problem=strided, tiles_c=2)),
+            "a column padding of its own serves stride 1 only",
         )
 
     def test_stem_wmma_kernels_refuse_per_axis_padding(self):
@@ -364,6 +372,21 @@ _CASES = (
         dict(block_w=8, block_h=2),
     ),
     (dict(H=10, W=11, KH=3, PAD=0), "tiled", dict(block_w=4, block_h=1)),
+    # Spatial kernel (groups below the wave), whole image and grid-y row tiles.
+    (dict(H=21, W=30, KH=5, PAD=2, C=3), "spatial", dict(block_waves=2)),
+    (dict(H=21, W=30, KH=5, PAD=2, C=3), "spatial", dict(block_waves=2, row_tile=4)),
+    (
+        dict(N=1, H=40, W=19, KH=11, PAD=5, C=3, dtype="fp16"),
+        "spatial",
+        dict(block_waves=1, row_tile=16),
+    ),
+    # dot2 weight preload with the dgrad rotation (gfx950 only; skipped elsewhere).
+    (dict(H=21, W=30, KH=5, PAD=2, C=3), "spatial", dict(block_waves=1, dot2=True)),
+    (
+        dict(H=21, W=30, KH=5, PAD=2, C=3, dtype="fp16"),
+        "spatial",
+        dict(block_waves=2, dot2=True, row_tile=4),
+    ),
 )
 
 
@@ -416,6 +439,15 @@ class TestDepthwiseDgradGpu(unittest.TestCase):
             spec = dc.DirectDepthwiseDgradStreamSpec(problem=p, wave_size=wave, **knobs)
             ok, why = dc.is_valid_depthwise_dgrad_stream_spec(spec, GPU_ARCH)
             build = dc.build_direct_depthwise_dgrad_streaming
+        elif kind == "spatial":
+            spec = dc.DirectDepthwiseSpatialSpec(
+                problem=p, wave_size=wave, dgrad=True, **knobs
+            )
+            ok, why = dc.is_valid_depthwise_spatial_spec(spec, GPU_ARCH)
+
+            def build(spec, arch):
+                return dc.build_direct_depthwise_spatial(spec, arch=arch)
+
         else:
             spec = dc.DirectDepthwiseTiledSpec(
                 problem=p, wave_size=wave, dgrad=True, **knobs

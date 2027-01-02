@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "8463c115-a1b2-5365-a84e-b9e354a16eaa",
+  "name": "Gfx942ConvWgradAot native NCHW stem_ts dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv_wgrad_aot.nchw_stem_ts_dispatch"
+}

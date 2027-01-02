@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "52f68d36-cc4f-516f-be32-6bdbf3be4331",
+  "name": "Gfx950ConvDgradAot flex rtc dispatch (transpose + conv)",
+  "dispatch_symbol": "hipkernel.gfx950_conv_dgrad_aot.flex_rtc_dispatch"
+}

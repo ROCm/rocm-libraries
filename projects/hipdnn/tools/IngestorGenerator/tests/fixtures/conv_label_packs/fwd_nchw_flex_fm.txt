@@ -1,0 +1,2 @@
+# make_conv_flex_kdp.py --labels of gfx950_conv_fwd_aot _nchw_flex_fm
+fwd-direct_fwd_flex_mfma-fp16-2d-f3x3-p4x4-s1x1-d4x4-c0k0-bk=256-bx=128-cs=2-split_c=1-wave64-gfx950-llvm24

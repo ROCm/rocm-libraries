@@ -71,16 +71,17 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx1250"
-constexpr std::array<const char*, 7> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 8> ARCH0_PACK_NAMES = {
     "hipkernel:gfx1250_conv_dgrad_aot_bf16_direct",
     "hipkernel:gfx1250_conv_dgrad_aot_bf16_mem",
     "hipkernel:gfx1250_conv_dgrad_aot_bf16_wavelet",
     "hipkernel:gfx1250_conv_dgrad_aot_fp16_direct",
     "hipkernel:gfx1250_conv_dgrad_aot_fp16_mem",
     "hipkernel:gfx1250_conv_dgrad_aot_fp16_wavelet",
+    "hipkernel:gfx1250_conv_dgrad_aot_nchw_transpose",
     "hipkernel:gfx1250_conv_dgrad_aot_table_upload",
 };
-constexpr std::array<const char*, 219> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 231> ARCH0_KERNEL_NAMES = {
     "gfx1250_conv_dgrad_aot_bf16_0922b411d26332cd09c33ee2307f5b5e67f96be4",
     "gfx1250_conv_dgrad_aot_bf16_24ebf91062711acbf54f6161fa99202b29dbe5a5",
     "gfx1250_conv_dgrad_aot_bf16_2d1b0434bbc5056bfb8fb7ba2e1a657fc08af818",
@@ -179,6 +180,18 @@ constexpr std::array<const char*, 219> ARCH0_KERNEL_NAMES = {
     "gfx1250_conv_dgrad_aot_fp16_d2c425bfccce0f7b59e935590e61fad5b94bc079",
     "gfx1250_conv_dgrad_aot_fp16_db6ade89213f3ef78cade7e1c67192f898e4fc31",
     "gfx1250_conv_dgrad_aot_fp16_f0f24b84d99b505da11dbab7d60f0c8f5d2a47e9",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_cols_v1",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_cols_v2",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_cols_v4",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_cols_v8",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_rows_v1",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_rows_v2",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_rows_v4",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_rows_v8",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_v1",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_v2",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_v4",
+    "gfx1250_conv_dgrad_aot_nchw_transpose_v8",
     "gfx1250_conv_dgrad_aot_patch_wmma_bf16_9a13c3a2b61f87f002bb6432b8c028ecacdd8907",
     "gfx1250_conv_dgrad_aot_patch_wmma_bf16_a0ab9c8332aace9ca8c56d984bce714d118e4e86",
     "gfx1250_conv_dgrad_aot_patch_wmma_bf16_dc192d5deba8529b7ba8b9ae1f63290732dbdfe4",

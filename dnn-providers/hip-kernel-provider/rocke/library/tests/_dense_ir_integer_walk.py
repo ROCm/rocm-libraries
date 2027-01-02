@@ -56,6 +56,8 @@ _INT_OPS = {
     "arith.lshr": lambda a, b: (a & _U32) >> b,
     "arith.umul_hi_i32": lambda a, b: ((a & _U32) * (b & _U32)) >> 32,
     "arith.smax": max,
+    "arith.smin": min,
+    "arith.xor": operator.xor,
 }
 _PREDICATES = {
     "lt": operator.lt,

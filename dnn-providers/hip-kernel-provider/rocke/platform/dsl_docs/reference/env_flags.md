@@ -35,7 +35,33 @@ For setup and the most common flags in context, see
 
 | Variable | Values (default) | Purpose |
 |---|---|---|
-| `ROCKE_CONV_SPLIT_K` | `auto` \| `off` \| `<n>` (**auto**) | Read by `library/benchmarks/common/benchmark_implicit_gemm_conv.py` only: forces the split-K degree of implicit-GEMM conv wgrad/dgrad combos that ask for auto (`--split-k -1`, and the resolver's degree in a sweep). The benchmark passes it to `kernels.common.conv_split_k.resolve_conv_split_k` as the explicit `override` argument; the resolver, dispatch and the kernel builders read no environment. `auto` uses the split-K cost model (`library/kernels/conv/split_k_planner.py`) on arches that have one and the CK-formula heuristic (`select_split_k_wgrad`, same module as the resolver) elsewhere. `off` (or `0`/`1`) forces no split. `<n>` (>= 2) forces that degree, held to what the kernel can build (gridDim.z budget, reduction availability, and at most 128 for the packed bf16/fp16 atomic -- wgrad moves above that to the f32 workspace when it can); any other value is an error. An explicit `--split-k` degree is never overridden. Forward conv has no split-K path. |
+| `ROCKE_CONV_SPLIT_K` | `auto` \| `off` \| `<n>` (**auto**) | Read by `library/benchmarks/common/benchmark_implicit_gemm_conv.py` only: forces the split-K degree of implicit-GEMM conv wgrad/dgrad combos that ask for auto (`--split-k -1`, and the resolver's degree in a sweep). The benchmark passes it to `kernels.common.conv_split_k.resolve_conv_split_k` as the explicit `override` argument; the resolver, dispatch and the kernel builders read no environment. `auto` uses the split-K cost model (`library/kernels/conv/split_k_planner.py`) on arches that have one and the CK-formula heuristic (`select_split_k_wgrad`, same module as the resolver) elsewhere. `off` (or `0`/`1`) forces no split. `<n>` (>= 2) forces that degree, held to what the kernel can build (gridDim.z budget, reduction availability, and at most 128 for the packed bf16/fp16 atomic, 64 for gfx950 wgrad -- wgrad moves above that to the f32 workspace when it can); any other value is an error. An explicit `--split-k` degree is never overridden. Forward conv has no split-K path. |
+
+### Direct conv sweep (benchmark-only, WIP): command-line flags, not variables
+
+The conv benchmarks read no environment toggles. The switches that once were
+`ROCKE_*` variables are command-line flags of the benchmark scripts; the
+serving-rule ones set fields of `PlanOptions`
+(`library/benchmarks/common/direct_kernel_sweep.py`), which `direct_plans()`
+takes. Only the benchmark reads them: the real dispatch path
+(`library/dispatch/`) reads none, so they change what the *benchmark*
+serves/measures, not what a deployed kernel serves.
+
+| Former variable | Replaced by |
+|---|---|
+| `ROCKE_WGRAD_FOLD_N=0` | `benchmark_direct_conv.py --no-wgrad-fold-n` (`PlanOptions.wgrad_fold_n`, default on) |
+| `ROCKE_FOLD_1D=0` | `benchmark_direct_conv.py --no-fold-1d` (`PlanOptions.fold_1d`, default on) |
+| `ROCKE_WGRAD_EXCHANGE_HW=0` | `benchmark_direct_conv.py --no-wgrad-exchange-hw` (`PlanOptions.wgrad_exchange_hw`, default on) |
+| `ROCKE_DGRAD_VIA_FWD=0` | `benchmark_direct_conv.py --no-dgrad-via-fwd` (`PlanOptions.dgrad_via_fwd`, default on) |
+| `ROCKE_TILED_TRANSPOSE=0` | `benchmark_direct_conv.py --no-tiled-transpose` (`PlanOptions.tiled_transpose`, default on) |
+| `ROCKE_RR_WFMT_DG=0` | `benchmark_direct_conv.py --no-rr-wfmt-dg` (`PlanOptions.rr_wfmt_dg`, default on) |
+| `ROCKE_VERIFY_POISON=<byte>` | `benchmark_direct_conv.py --verify-poison BYTE` |
+| `ROCKE_POISON_OUT=1` | `benchmark_implicit_gemm_conv.py --poison-out` |
+| `ROCKE_ONE_LAUNCH=1` | `benchmark_direct_conv.py --one-launch` |
+| `ROCKE_WGRAD_HONEST=1` | `benchmark_direct_conv.py --wgrad-honest` (also sets `PlanOptions.wgrad_fold16`) |
+| `ROCKE_WGRAD_HONEST_SKIP=zero,cast` | `benchmark_direct_conv.py --wgrad-honest-skip zero,cast` |
+| `ROCKE_RUNNERS_UP=<n>` | `--runners-up N` (`case_results.add_results_arg`; `benchmark_conv_compare.py` forwards it) |
+| `ROCKE_FILL_NORMAL=<sigma>` | `--fill-normal SIGMA` (`conv_fill.add_argument`; drivers forward it to the sweeps they spawn) |
 
 ## hipDNN provider
 

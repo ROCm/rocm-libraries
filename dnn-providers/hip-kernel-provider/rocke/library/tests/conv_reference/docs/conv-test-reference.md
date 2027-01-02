@@ -35,7 +35,8 @@ tuple, so editing one processor's cases changes only its cohort.
 Inputs are NHWC, weights KYXC with C/groups channels, and outputs NHWK.
 
 The gfx942 current adapter uses an explicit 64x64x64 implicit-GEMM configuration;
-there is no registered production forward instance list for that processor.
+it is not enrolled in that processor's production forward instance list
+(`gfx942_fwd.json`).
 The gfx950 adapter requests `algorithm="implicit_gemm"` from production dispatch,
 builds the selected instance, and uses its production launch plan. This keeps
 implicit-GEMM coverage even when default dispatch prefers a direct depthwise
@@ -59,8 +60,11 @@ The separate gradient suite runs the dgrad and wgrad cases in
 grouped/strided/dilated geometry and odd channels. gfx950 dgrad uses production
 implicit-GEMM selection except for its K=33 cases, which, like all gfx942 dgrad
 cases, are explicitly configured. All wgrad cases are explicit
-configurations because no wgrad instance lists are registered. They cover atomic
-split-K, two-stage workspace reduction, and gfx950 merged groups. Each execution
+configurations: gfx942 and gfx950 register wgrad instance lists
+(`gfx942_wgrad.json`, the packaged gfx942 wgrad engine's catalog, and
+`gfx950_wgrad.json`), but these cases pin their kernels rather than take the
+dispatcher's pick, so they keep covering atomic split-K, two-stage workspace
+reduction, and gfx950 merged groups whatever those lists select. Each execution
 is checked against a live float64 NumPy oracle at a normalized max-error limit
 of 0.05, with three repetitions, immutable-buffer checks, and state reset. Their
 `implementations/implicit_gemm_dgrad.py` and `implicit_gemm_wgrad.py` modules

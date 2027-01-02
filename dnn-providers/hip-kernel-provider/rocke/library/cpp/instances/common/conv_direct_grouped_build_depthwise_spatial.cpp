@@ -62,6 +62,13 @@ static int sp_wo(const rocke_direct_conv_problem_t* p)
     return (p->W + 2 * rocke_direct_conv_problem_pad_w(p) - p->KW) / s + 1;
 }
 
+/* Padded input row of the tile-local step y (Python: abs_row); y itself
+ * without a row tile (y_base NULL). */
+static rocke_value_t* sp_abs_row(rocke_ir_builder_t* bld, rocke_value_t* y_base, rocke_value_t* y)
+{
+    return y_base ? rocke_b_add(bld, y_base, y) : y;
+}
+
 /* Raw input values of row y, one per filter column (Python: load_row).
  * The per-lane column offsets come precomputed (OOB sentinel where the tap
  * falls outside the image or the lane is idle); the wave-uniform row offset
@@ -79,6 +86,7 @@ static void sp_load_row(rocke_ir_builder_t* bld,
                         rocke_value_t* oob_sentinel,
                         rocke_value_t* c0,
                         const char* dtype,
+                        rocke_value_t* y0,
                         rocke_value_t** out)
 {
     rocke_value_t* hi;
@@ -86,6 +94,9 @@ static void sp_load_row(rocke_ir_builder_t* bld,
     rocke_value_t* row_off;
     int s_const;
 
+    /* Row tile (row_tile): the tile-local row y is image streaming row y0 + y. */
+    if(y0 != NULL)
+        y = rocke_b_add(bld, y0, y);
     {
         rocke_value_t* c_pad = rocke_b_const_i32(bld, -PAD);
         hi = rocke_b_add(bld, y, c_pad);
@@ -144,6 +155,9 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
     rocke_value_t* w_in_wave;
     rocke_value_t* bx;
     rocke_value_t* n;
+    /* First padded input row of the block's row tile (block_h only). */
+    rocke_value_t* y_base = NULL;
+    int BH;
     rocke_value_t* n_w;
     rocke_value_t* q_out;
     rocke_value_t* w_valid;
@@ -156,8 +170,9 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
     const rocke_tensor_descriptor_t* b_desc_v;
     const rocke_tensor_descriptor_t* d_desc;
 
-    /* KH x KW preloaded weights (f32), each guarded by w_valid */
+    /* KH x KW preloaded weights (f32), or packed 16-bit tap pairs for dot2. */
     rocke_value_t* weights_f32[ROCKE_DCONV_DW_MAX_KH][ROCKE_DCONV_DW_MAX_KW];
+    rocke_value_t* weights_pk[ROCKE_DCONV_DW_MAX_KH][(ROCKE_DCONV_DW_MAX_KW + 1) / 2];
 
     char reason[ROCKE_ERR_MSG_CAP];
 
@@ -210,13 +225,26 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
 
     rocke_attr_set_int(bld, &bld->kernel->attrs, "max_workgroup_size", THREADS);
     /* Two waves per SIMD: the KH x KW weights and the prefetch window push
-     * larger filters just over the one-wave threshold; two waves are faster. */
-    rocke_attr_set_int(bld, &bld->kernel->attrs, "waves_per_eu", 2);
+     * larger filters just over the one-wave threshold; two waves are faster.
+     * A row-tiled block of the large filters takes one wave per SIMD: its
+     * tile count fills the device and the weights stay out of scratch. */
+    BH = spec->block_h;
+    rocke_attr_set_int(
+        bld, &bld->kernel->attrs, "waves_per_eu", (BH && p->KH * p->KW > 64) ? 1 : 2);
 
     /* ---- parameters ---- */
     {
         /* The AOT kernarg block, in conv_abi order. */
-        rocke_dconv_emit_params(bld, &params, "fwd", rocke_dconv_io_type(bld, dtype));
+        if(spec->dgrad)
+        {
+            /* Read dY, write dX: the forward roles of the extents swap. The
+             * dgrad block already binds the dY strides to the A slot. */
+            rocke_dconv_emit_dgrad_as_forward_params(bld, &params, rocke_dconv_io_type(bld, dtype));
+        }
+        else
+        {
+            rocke_dconv_emit_params(bld, &params, "fwd", rocke_dconv_io_type(bld, dtype));
+        }
         A = params.A;
         Bp = params.Bp;
         D = params.D;
@@ -243,9 +271,24 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
     ch = rocke_b_mod(bld, t_in_wave, params.p_groups);
     w_in_wave = rocke_b_div(bld, t_in_wave, params.p_groups);
 
-    /* Grid: bx=W-tile, bz=batch */
+    /* Grid: bx=W-tile, bz=batch (* row tiles + row tile with block_h) */
     bx = rocke_b_block_id_x(bld);
-    n = rocke_b_block_id_z(bld);
+    if(BH)
+    {
+        /* h_tiles = (p_Ho + BH - 1) / BH; n = bz / h_tiles;
+         * y_base = (bz % h_tiles) * (BH * stride). Python's operand order. */
+        rocke_value_t* bz = rocke_b_block_id_z(bld);
+        rocke_value_t* ho_up = rocke_b_add(bld, params.p_Ho, rocke_b_const_i32(bld, BH - 1));
+        rocke_value_t* h_tiles = rocke_b_div(bld, ho_up, rocke_b_const_i32(bld, BH));
+        rocke_value_t* tile;
+        n = rocke_b_div(bld, bz, h_tiles);
+        tile = rocke_b_mod(bld, bz, h_tiles);
+        y_base = rocke_b_mul(bld, tile, rocke_b_const_i32(bld, BH * c_stride_dw));
+    }
+    else
+    {
+        n = rocke_b_block_id_z(bld);
+    }
 
     /* AOT: groups is a kernarg, so the W positions per wave (and with them the
      * block's W tile) are derived at run time; the host sizes the grid with
@@ -283,6 +326,8 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
         b_desc_v = rocke_tensor_descriptor_naive(bld, "B", b_lengths, 4, NULL, b_coords, 4);
     }
 
+    d_desc = NULL;
+    if(!spec->dgrad)
     {
         /* d_desc = D[N, Ho, Wo, total_k] with runtime extents. */
         rocke_dynamic_tensor_descriptor_t* d_dyn = rocke_dconv_d_descriptor_dynamic(bld, &params);
@@ -291,7 +336,49 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
         d_desc = &d_dyn->base;
     }
 
-    /* ---- Preload weights: KH * KW f32 per thread, guarded by w_valid ---- */
+    /* ---- Preload weights: KH * KW f32 per thread, or packed 16-bit pairs for dot2 ---- */
+    const rocke_type_t* io_type = rocke_dconv_io_type(bld, dtype);
+    const bool is_bf16 = (strcmp(dtype, "bf16") == 0);
+    const int n_pairs = (p->KW + 1) / 2;
+    if(spec->dot2)
+    {
+        rocke_value_t* raw_w[ROCKE_DCONV_DW_MAX_KH][ROCKE_DCONV_DW_MAX_KW];
+        int r_const, s_const;
+        for(r_const = 0; r_const < p->KH; ++r_const)
+        {
+            for(s_const = 0; s_const < p->KW; ++s_const)
+            {
+                rocke_value_t* w_off = NULL;
+                rocke_value_t* w_valid_desc;
+                rocke_value_t* safe_w;
+                const char* bn[4] = {"k", "r", "s", "c"};
+                rocke_value_t* bv[4];
+
+                bv[0] = ch;
+                /* The dgrad mode reads tap (r, s) from the rotated position
+                 * (KH-1-r, KW-1-s). */
+                bv[1] = rocke_b_const_i32(bld, spec->dgrad ? p->KH - 1 - r_const : r_const);
+                bv[2] = rocke_b_const_i32(bld, spec->dgrad ? p->KW - 1 - s_const : s_const);
+                bv[3] = c0;
+                rocke_transforms_descriptor_offset(bld, b_desc_v, bn, bv, 4, &w_off, &w_valid_desc);
+
+                safe_w = rocke_b_select(
+                    bld, w_valid, rocke_b_mul(bld, w_off, c_half_bytes), oob_sentinel);
+                raw_w[r_const][s_const] = rocke_dconv_scalar_load(bld, dtype, b_rsrc, safe_w, c0);
+            }
+        }
+        rocke_dconv_pack_dot2_weights(bld,
+                                      is_bf16,
+                                      io_type,
+                                      &raw_w[0][0],
+                                      ROCKE_DCONV_DW_MAX_KW,
+                                      p->KH,
+                                      p->KW,
+                                      zero_f32,
+                                      &weights_pk[0][0],
+                                      (ROCKE_DCONV_DW_MAX_KW + 1) / 2);
+    }
+    else
     {
         int r_const, s_const;
         for(r_const = 0; r_const < p->KH; ++r_const)
@@ -306,8 +393,10 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
                 rocke_value_t* bv[4];
 
                 bv[0] = ch;
-                bv[1] = rocke_b_const_i32(bld, r_const);
-                bv[2] = rocke_b_const_i32(bld, s_const);
+                /* The dgrad mode reads tap (r, s) from the rotated position
+                 * (KH-1-r, KW-1-s). */
+                bv[1] = rocke_b_const_i32(bld, spec->dgrad ? p->KH - 1 - r_const : r_const);
+                bv[2] = rocke_b_const_i32(bld, spec->dgrad ? p->KW - 1 - s_const : s_const);
                 bv[3] = c0;
                 rocke_transforms_descriptor_offset(bld, b_desc_v, bn, bv, 4, &w_off, &w_valid_desc);
 
@@ -346,6 +435,8 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
         rocke_value_t* c_stride_rv;
         rocke_value_t* n_iters_v;
         rocke_value_t* n_groups_v;
+        rocke_value_t* y0 = NULL;
+        const int RT = spec->row_tile;
         int j;
 
         window = (rocke_value_t**)alloca((size_t)(PF + 1) * KW * sizeof(rocke_value_t*));
@@ -353,10 +444,35 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
         c1 = rocke_b_const_i32(bld, 1);
         c_KH = rocke_b_const_i32(bld, KH);
         c_stride_rv = rocke_b_const_i32(bld, c_stride_dw);
-        /* n_iters = Hi + KH - 1 rows; the loop walks them KH at a time. */
-        n_iters_v = rocke_b_add(bld, params.p_Hi, rocke_b_const_i32(bld, KH - 1));
-        n_groups_v
-            = rocke_b_div(bld, rocke_b_add(bld, n_iters_v, rocke_b_const_i32(bld, KH - 1)), c_KH);
+        if(BH)
+        {
+            /* A row tile walks (BH - 1) * stride + KH padded input rows. */
+            int n_iters_c = (BH - 1) * c_stride_dw + KH;
+            n_iters_v = rocke_b_const_i32(bld, n_iters_c);
+            n_groups_v = rocke_b_const_i32(bld, (n_iters_c + KH - 1) / KH);
+        }
+        else
+        {
+            /* n_iters = Hi + KH - 1 rows; the loop walks them KH at a time. */
+            n_iters_v = rocke_b_add(bld, params.p_Hi, rocke_b_const_i32(bld, KH - 1));
+            if(RT)
+            {
+                /* Row tile by: output rows [by * RT, by * RT + RT) are the
+                 * streaming rows [y0, y0 + (RT - 1) * stride + KH), clipped to
+                 * the image. The loop counts tile-local rows from 0 (Python:
+                 * y0, y_end). */
+                rocke_value_t* by = rocke_b_block_id_y(bld);
+                rocke_value_t* c_rt = rocke_b_const_i32(bld, RT);
+                rocke_value_t* y_end;
+                rocke_value_t* c_span;
+                y0 = rocke_b_mul(bld, rocke_b_mul(bld, by, c_rt), c_stride_rv);
+                c_span = rocke_b_const_i32(bld, (RT - 1) * c_stride_dw + KH);
+                y_end = rocke_b_smin(bld, n_iters_v, rocke_b_add(bld, y0, c_span));
+                n_iters_v = rocke_b_sub(bld, y_end, y0);
+            }
+            n_groups_v = rocke_b_div(
+                bld, rocke_b_add(bld, n_iters_v, rocke_b_const_i32(bld, KH - 1)), c_KH);
+        }
 
         /* Per-lane column offsets, hoisted out of the loop (Python: col_offs). */
         {
@@ -402,7 +518,7 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
             for(k = 0; k < PF; ++k)
             {
                 sp_load_row(bld,
-                            rocke_b_const_i32(bld, k),
+                            sp_abs_row(bld, y_base, rocke_b_const_i32(bld, k)),
                             p->PAD,
                             KW,
                             &params,
@@ -413,6 +529,7 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
                             oob_sentinel,
                             c0,
                             dtype,
+                            y0,
                             window + k * KW);
                 for(s_const = 0; s_const < KW; ++s_const)
                 {
@@ -475,7 +592,7 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
             {
                 rocke_value_t* cpf = rocke_b_const_i32(bld, PF);
                 sp_load_row(bld,
-                            rocke_b_add(bld, y_j, cpf),
+                            sp_abs_row(bld, y_base, rocke_b_add(bld, y_j, cpf)),
                             p->PAD,
                             KW,
                             &params,
@@ -486,26 +603,62 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
                             oob_sentinel,
                             c0,
                             dtype,
+                            y0,
                             window + PF * KW);
             }
-            for(s_const = 0; s_const < KW; ++s_const)
-                a_row[s_const] = rocke_b_cast_to_f32(bld, window[s_const]);
-            memmove(window, window + KW, (size_t)PF * KW * sizeof(rocke_value_t*));
-
-            for(s_const = 0; s_const < KW; ++s_const)
+            if(spec->dot2)
             {
-                rocke_value_t* a_f32 = a_row[s_const];
-
-                for(r_const = 0; r_const < KH; ++r_const)
+                rocke_value_t* raw_row[ROCKE_DCONV_DW_MAX_KW];
+                int k_order[(ROCKE_DCONV_DW_MAX_KW + 1) / 2];
+                int ki, k;
+                for(s_const = 0; s_const < KW; ++s_const)
+                    raw_row[s_const] = window[s_const];
+                memmove(window, window + KW, (size_t)PF * KW * sizeof(rocke_value_t*));
+                rocke_dconv_dot2_pair_order(KW, k_order);
+                for(ki = 0; ki < n_pairs; ++ki)
                 {
-                    int p_idx = ((j - r_const + KH) % KH); /* STATIC */
-                    new_accs[p_idx]
-                        = rocke_b_fma(bld, weights_f32[r_const][s_const], a_f32, new_accs[p_idx]);
+                    rocke_value_t* a_pk;
+                    k = k_order[ki];
+                    if(2 * k + 1 == KW)
+                    {
+                        a_pk = rocke_dconv_dot2_tail_pair(bld, io_type, raw_row[2 * k]);
+                    }
+                    else
+                    {
+                        rocke_value_t* comps[2] = {raw_row[2 * k], raw_row[2 * k + 1]};
+                        a_pk = rocke_b_vec_pack(bld, comps, 2, io_type);
+                    }
+                    for(r_const = 0; r_const < KH; ++r_const)
+                    {
+                        int p_idx = ((j - r_const + KH) % KH); /* STATIC */
+                        new_accs[p_idx]
+                            = rocke_b_fdot2(bld, weights_pk[r_const][k], a_pk, new_accs[p_idx]);
+                    }
+                }
+            }
+            else
+            {
+                for(s_const = 0; s_const < KW; ++s_const)
+                    a_row[s_const] = rocke_b_cast_to_f32(bld, window[s_const]);
+                memmove(window, window + KW, (size_t)PF * KW * sizeof(rocke_value_t*));
+
+                for(s_const = 0; s_const < KW; ++s_const)
+                {
+                    rocke_value_t* a_f32 = a_row[s_const];
+
+                    for(r_const = 0; r_const < KH; ++r_const)
+                    {
+                        int p_idx = ((j - r_const + KH) % KH); /* STATIC */
+                        new_accs[p_idx] = rocke_b_fma(
+                            bld, weights_f32[r_const][s_const], a_f32, new_accs[p_idx]);
+                    }
                 }
             }
 
             /* Flush / store */
             p_flush_rv = rocke_b_add(bld, y_j, rocke_b_const_i32(bld, -(KH - 1)));
+            if(RT)
+                p_flush_rv = rocke_b_add(bld, y0, p_flush_rv);
 
             if(j >= KH - 1)
             {
@@ -527,21 +680,44 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
                 should_flush = rocke_b_land(bld, flush_ge, flush_stride);
             }
 
-            ho_row_j = rocke_b_div(bld, p_flush_rv, c_stride_rv);
+            ho_row_j = rocke_b_div(bld, sp_abs_row(bld, y_base, p_flush_rv), c_stride_rv);
             store_ok = rocke_b_land(bld, q_ok, should_flush);
+            if(BH)
+            {
+                /* The row tile's stores: a window flushes only once its start
+                 * p_flush_rv is >= 0 (flush_ge), so a window that began above
+                 * y_base (a partial sum) is never stored; j_valid keeps
+                 * p_flush_rv <= (BH - 1) * stride, the local row below BH, and
+                 * masks the n_groups * KH - n_iters overshoot. The last row
+                 * tile may still run past Ho. */
+                store_ok = rocke_b_land(bld, store_ok, rocke_b_cmp_lt(bld, ho_row_j, params.p_Ho));
+            }
             acc_val = new_accs[P_FLUSH_j];
 
             d_off = NULL;
             d_valid = NULL;
-            dn[0] = "n";
-            dv[0] = n;
-            dn[1] = "h";
-            dv[1] = ho_row_j;
-            dn[2] = "w";
-            dv[2] = q_out;
-            dn[3] = "k";
-            dv[3] = ch;
-            rocke_transforms_descriptor_offset(bld, d_desc, dn, dv, 4, &d_off, &d_valid);
+            if(spec->dgrad)
+            {
+                /* dX[n, ho, wo, ch] through the dgrad block's dX strides. */
+                rocke_value_t* m_n = rocke_b_mul(bld, n, params.p_D_stride_n);
+                rocke_value_t* m_h = rocke_b_mul(bld, ho_row_j, params.p_D_stride_ho);
+                rocke_value_t* nh = rocke_b_add(bld, m_n, m_h);
+                rocke_value_t* m_w = rocke_b_mul(bld, q_out, params.p_D_stride_wo);
+                rocke_value_t* wc = rocke_b_add(bld, m_w, ch);
+                d_off = rocke_b_add(bld, nh, wc);
+            }
+            else
+            {
+                dn[0] = "n";
+                dv[0] = n;
+                dn[1] = "h";
+                dv[1] = ho_row_j;
+                dn[2] = "w";
+                dv[2] = q_out;
+                dn[3] = "k";
+                dv[3] = ch;
+                rocke_transforms_descriptor_offset(bld, d_desc, dn, dv, 4, &d_off, &d_valid);
+            }
 
             safe_d = rocke_b_select(
                 bld, store_ok, rocke_b_mul(bld, d_off, c_half_bytes), oob_sentinel);
@@ -549,6 +725,8 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
 
             /* Unconditional static reset */
             new_accs[P_FLUSH_j] = zero_f32;
+            if(spec->dot2)
+                rocke_b_sched_barrier(bld, 0);
         }
 
         /* An empty asm on each accumulator keeps LLVM's SLP vectorizer from

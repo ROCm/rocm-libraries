@@ -1,0 +1,7 @@
+outs:
+- md5: 8e8c4923254e9305c614f526791a642d.dir
+  size: 655150
+  nfiles: 4
+  hash: md5
+  path: heuristics
+  remote: ingestor

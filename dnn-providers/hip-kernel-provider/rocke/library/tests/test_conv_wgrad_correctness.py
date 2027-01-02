@@ -859,8 +859,9 @@ class TestConvWgradCorrectness(unittest.TestCase):
     def test_wide_tile_spec_at_degree_cap_gfx1250(self):
         """Run gfx1250 split-K wgrad the way the AOT cache serves it.
 
-        wgrad has no dispatcher instance list; as on gfx950 it is served from
-        the AOT cache. So the kernel here is taken from the cache grid
+        gfx1250 wgrad has no dispatcher instance list (gfx950 registers
+        gfx950_wgrad.json; gfx942 and gfx1250 have none), so it is served from
+        the AOT cache. The kernel here is taken from the cache grid
         (:mod:`kernels.conv.aot_jobs`, the one split-K binary per geometry,
         filtered by the same validity and problem-support checks the cache
         build and lookup apply), and its degree from the launch-time resolver

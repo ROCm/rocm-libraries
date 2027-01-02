@@ -1935,8 +1935,10 @@ the one named here.")
         "LLVM IR flavor the rocKE producer lowers to (llvm20, llvm22, llvm23, llvm24), \
 forwarded into ROCKE_LLVM_FLAVOR for the pack step. Leave it empty to let rocke derive \
 it from the LLVM of the COMGR it loads. Set it to lower exactly as a catalog was swept: \
-the gfx950 conv AOT catalogs were measured as llvm22 on a COMGR of LLVM 22 or newer. An \
-unrecognized value is only rejected when the pack step actually runs, not at configure.")
+the gfx950 forward and dgrad conv AOT catalogs were measured as llvm22, the gfx950 wgrad \
+and gfx1250 dgrad catalogs as llvm24. A catalog refuses an older flavor than its own, so \
+a build that packs gfx950 wgrad pins llvm24 (or leaves it derived from an LLVM 24 COMGR). \
+An unrecognized value is only rejected when the pack step actually runs, not at configure.")
 
     # Runs before the copy below and before the probe, so the derived value is
     # what both of them see. An explicitly-set value is left alone.

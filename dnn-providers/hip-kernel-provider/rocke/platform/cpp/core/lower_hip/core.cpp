@@ -48,6 +48,7 @@
 #include "rocke/vec.h"
 
 #include <exception>
+#include <mutex>
 #include <new>
 
 /* ============================== prologue ============================== */
@@ -912,7 +913,6 @@ const char* rocke_h_smem_storage(rocke_h_lowerer_t* lw, const rocke_value_t* sme
  * registration array. Buckets export rocke_h_handlers_*(); a NULL-handler /
  * ROCKE_OP_INVALID terminator ends each table. */
 static rocke_h_handler_fn g_dispatch[ROCKE_OP__COUNT];
-static int g_dispatch_ready;
 
 static void h_install(const rocke_h_handler_entry_t* table)
 {
@@ -929,12 +929,8 @@ static void h_install(const rocke_h_handler_entry_t* table)
     }
 }
 
-static void h_build_dispatch(void)
+static void h_build_dispatch_impl(void)
 {
-    if(g_dispatch_ready)
-    {
-        return;
-    }
     memset(g_dispatch, 0, sizeof(g_dispatch));
     /* core/arith + math bucket (lower_hip_ops.c) */
     h_install(rocke_h_handlers_arith());
@@ -944,7 +940,14 @@ static void h_build_dispatch(void)
     h_install(rocke_h_handlers_mem());
     /* mma / cross-lane / barriers / vector / control flow */
     h_install(rocke_h_handlers_mma());
-    g_dispatch_ready = 1;
+}
+
+/* Once per process: the table is global, and threads that lower concurrently
+ * must not see it while it is refilled. */
+static void h_build_dispatch(void)
+{
+    static std::once_flag once;
+    std::call_once(once, h_build_dispatch_impl);
 }
 
 rocke_h_handler_fn rocke_h_dispatch(rocke_opcode_t opcode)

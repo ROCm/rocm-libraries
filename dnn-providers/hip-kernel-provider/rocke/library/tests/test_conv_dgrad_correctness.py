@@ -29,7 +29,9 @@ Run, from rocke/library:
 
 from __future__ import annotations
 
+import dataclasses
 import multiprocessing
+import os
 import re
 import time
 import unittest
@@ -38,6 +40,7 @@ from concurrent.futures import (
     ProcessPoolExecutor,
     ThreadPoolExecutor,
 )
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -314,6 +317,48 @@ class TestConvDgradCorrectness(unittest.TestCase):
                 N=2, Hi=16, Wi=16, C=32, K=32, Y=3, X=3, pH=1, pW=1, sH=2, sW=2
             ),
             split_k=1,
+        )
+
+    # ---- 1x1 stride 2: the kernel zeroes dX's odd residues ------------------
+
+    def _verify_dx_zero_fill(self, dtype: str, problem=None) -> None:
+        """A 1x1 filter at stride 2 writes only the even (hi, wi) pixels of dX;
+        the kernel stores the zeros of the three odd residues of its own tile
+        itself (dgrad_fuses_dx_zero_fill: no memset in the plan). dX is
+        poisoned, so a residue the kernel leaves unwritten fails (and one it
+        stores past an odd Hi / Wi lands in the next row or image)."""
+        if ARCH not in _MFMA_ARCHES:
+            self.skipTest(
+                f"the dX zero fill is the non-wavelet MFMA dgrad's; on {ARCH}"
+            )
+        from kernels.common.conv_implicit_gemm_dgrad import dgrad_fuses_dx_zero_fill
+
+        if problem is None:
+            problem = ConvProblem(N=2, Hi=16, Wi=14, C=32, K=48, Y=1, X=1, sH=2, sW=2)
+        assert dgrad_fuses_dx_zero_fill(problem, dtype_d=dtype)
+        self._verify(dtype, problem, split_k=1)
+
+    @pytest.mark.rocke_shard_cost(1)
+    def test_fp16_1x1_stride2_zero_fill(self):
+        self._verify_dx_zero_fill("fp16")
+
+    @pytest.mark.rocke_shard_cost(1)
+    def test_bf16_1x1_stride2_zero_fill(self):
+        self._verify_dx_zero_fill("bf16")
+
+    @pytest.mark.rocke_shard_cost(1)
+    def test_bf16_1x1_stride2_zero_fill_odd_extent(self):
+        # Odd Hi and Wi: the last row's and column's odd residues are past dX.
+        self._verify_dx_zero_fill(
+            "bf16",
+            ConvProblem(N=3, Hi=15, Wi=13, C=32, K=48, Y=1, X=1, sH=2, sW=2),
+        )
+
+    @pytest.mark.rocke_shard_cost(1)
+    def test_fp16_1x1_stride2_zero_fill_grouped(self):
+        self._verify_dx_zero_fill(
+            "fp16",
+            ConvProblem(N=2, Hi=14, Wi=11, C=64, K=96, Y=1, X=1, sH=2, sW=2, groups=2),
         )
 
     @pytest.mark.rocke_shard_cost(4)
@@ -713,7 +758,9 @@ def _dgrad_inputs(problem, dtype, seed=0):
     return dy, w
 
 
-def _dgrad_run_inprocess(spec, dtype, seed=0, poison=False, problem=None):
+def _dgrad_run_inprocess(
+    spec, dtype, seed=0, poison=False, problem=None, guard_bytes=0
+):
     """Build, compile and launch one dgrad kernel (:func:`_dgrad_launch`) on
     the inputs :func:`_dgrad_inputs` draws from ``seed`` for the launched
     problem, and return dX (NHWC) as float32."""
@@ -731,11 +778,21 @@ def _dgrad_run_inprocess(spec, dtype, seed=0, poison=False, problem=None):
         kernel_name=artifact.kernel_name,
         poison=poison,
         problem=problem,
+        guard_bytes=guard_bytes,
     )
 
 
 def _dgrad_launch(
-    spec, dtype, grad_output, weights, *, hsaco, kernel_name, poison=False, problem=None
+    spec,
+    dtype,
+    grad_output,
+    weights,
+    *,
+    hsaco,
+    kernel_name,
+    poison=False,
+    problem=None,
+    guard_bytes=0,
 ):
     """Launch the compiled dgrad kernel of ``spec`` on the stored ``dtype``
     inputs ``grad_output`` (dY) and ``weights`` (W) and return dX (NHWC): the float32 values of the
@@ -747,6 +804,9 @@ def _dgrad_launch(
     launched problem. ``poison=True`` pre-fills dX with 0xFF bytes (NaN in
     every stored dtype) when the kernel stores rather than accumulates, so an
     output the kernel never writes shows up as NaN instead of passing as zero.
+    ``guard_bytes`` follows dY and W on the device with that many 0xFF bytes
+    (NaN) outside the buffer ranges the kernel is given: the hardware range
+    check zeroes a read past them, so a NaN in dX is a read that bypassed it.
     """
     import ctypes
     from dataclasses import replace as dc_replace
@@ -763,10 +823,13 @@ def _dgrad_launch(
 
     rt = Runtime()
     dY_d, W_d, dX_d = (
-        rt.alloc(grad_output.nbytes),
-        rt.alloc(weights.nbytes),
+        rt.alloc(grad_output.nbytes + guard_bytes),
+        rt.alloc(weights.nbytes + guard_bytes),
         rt.alloc(dX.nbytes),
     )
+    if guard_bytes:
+        rt.memset(dY_d, 0xFF, grad_output.nbytes + guard_bytes)
+        rt.memset(W_d, 0xFF, weights.nbytes + guard_bytes)
     rt.memcpy_h2d(dY_d, as_u8_buffer(grad_output), grad_output.nbytes)
     rt.memcpy_h2d(W_d, as_u8_buffer(weights), weights.nbytes)
     # split-K atomic-add needs a zeroed dX.
@@ -815,6 +878,71 @@ def _dgrad_reference(problem, dtype, seed=0, *, tf32=False):
     if tf32:
         dy, w = tf32_reference_inputs(dy, ARCH), tf32_reference_inputs(w, ARCH)
     return conv_dgrad_reference(dy, w, problem)
+
+
+def _dgrad_run_dispatched(req, artifacts, seed=0):
+    """Dispatch the implicit-GEMM dgrad request ``req`` and launch its plan
+    (``launch_plan_for``) as a caller of the dispatcher does: the record
+    table uploaded, dX cleared where the plan names it in ``zero_outputs``
+    and 0xFF bytes (NaN in every stored dtype) otherwise, so an element that
+    neither the kernel nor the plan writes shows up as NaN. Returns ``(dX as
+    float32, the float64 reference, the plan)``. ``artifacts`` keeps each
+    instance's compiled kernel (one binary serves every shape)."""
+    from dispatch import grouped_convolution as gc
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.host_buffers import as_u8_buffer
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    result = gc.dispatch_conv_grouped(req)
+    plan = gc.launch_plan_for(req, result.spec)
+    (step,) = plan.steps
+    if result.spec.name not in artifacts:
+        # Built and lowered at the LLVM flavor the instance is registered for.
+        flavor = {"ROCKE_LLVM_FLAVOR": result.spec.identity.llvm_flavor}
+        with mock.patch.dict(os.environ, flavor):
+            artifacts[result.spec.name] = compile_kernel(result.build(), arch=ARCH)
+    artifact = artifacts[result.spec.name]
+    p = ConvProblem(
+        N=req.N,
+        Hi=req.Hi,
+        Wi=req.Wi,
+        C=req.C,
+        K=req.K,
+        Y=req.Y,
+        X=req.X,
+        sH=req.stride_h,
+        sW=req.stride_w,
+        pH=req.pad_h,
+        pW=req.pad_w,
+        dH=req.dilation_h,
+        dW=req.dilation_w,
+        groups=req.G,
+    )
+    dy, w = _dgrad_inputs(p, req.dtype, seed)
+    dX = np.zeros((p.N, p.Hi, p.Wi, p.C), dtype=dy.dtype)
+    table = np.asarray(plan.sub_gemm_table, dtype=np.int32)
+    sizes = {"dy": dy.nbytes, "w": w.nbytes, "dx": dX.nbytes}
+    sizes["sub_gemms"] = table.nbytes
+    rt = Runtime()
+    ptrs = {name: rt.alloc(nbytes) for name, nbytes in sizes.items()}
+    try:
+        rt.memcpy_h2d(ptrs["dy"], as_u8_buffer(dy), dy.nbytes)
+        rt.memcpy_h2d(ptrs["w"], as_u8_buffer(w), w.nbytes)
+        rt.memcpy_h2d(ptrs["sub_gemms"], table.ctypes.data, table.nbytes)
+        rt.memset(ptrs["dx"], 0 if "dx" in plan.zero_outputs else 0xFF, dX.nbytes)
+        KernelLauncher(
+            hsaco=artifact.hsaco,
+            kernel_name=artifact.kernel_name,
+            signature=list(step.signature),
+        )(
+            plan.values(step, ptrs, sizes),
+            config=LaunchConfig(grid=step.grid, block=step.block, fence=True),
+        )
+        rt.memcpy_d2h(as_u8_buffer(dX), ptrs["dx"], dX.nbytes)
+    finally:
+        for ptr in ptrs.values():
+            rt.free(ptr)
+    return storage.decode(dX, req.dtype), _dgrad_reference(p, req.dtype, seed), plan
 
 
 # ---------------------------------------------------------------------------
@@ -1011,6 +1139,9 @@ class TestConvDgradUniformKDecode(unittest.TestCase):
         kouter=True,
         epilogue="cshuffle",
         split_k=1,
+        pgr=False,
+        lds_k_pad=None,
+        guard_bytes=0,
     ):
         from kernels.common.conv_implicit_gemm import ConvDataSpec
         from kernels.common.conv_implicit_gemm_dgrad import (
@@ -1048,6 +1179,8 @@ class TestConvDgradUniformKDecode(unittest.TestCase):
             split_k=split_k,
             lds_k_outer=kouter and ARCH == "gfx950",
             uniform_k_decode=ukd,
+            prefetch_global_regs=pgr,
+            lds_k_pad=lds_k_pad,
         )
         ok, reason = is_valid_dgrad_spec(spec, ARCH)
         if not ok:
@@ -1063,7 +1196,9 @@ class TestConvDgradUniformKDecode(unittest.TestCase):
                 )
             )
         spec.validate()
-        return _dgrad_run_inprocess(spec, dtype)
+        return _dgrad_run_inprocess(
+            spec, dtype, poison=guard_bytes > 0, guard_bytes=guard_bytes
+        )
 
     def _assert_exact(self, dtype="bf16", **kw):
         ref = self._run(dtype, ukd=False, **kw)
@@ -1141,6 +1276,64 @@ class TestConvDgradUniformKDecode(unittest.TestCase):
         self.assertLess(delta / float(np.abs(ref).max()), 2e-2)
 
 
+class TestConvDgradPrefetchGlobalRegs(TestConvDgradUniformKDecode):
+    """``DgradConvSpec.prefetch_global_regs`` reorders no work either.
+
+    The register-prefetch loop runs on the ``uniform_k_decode`` loop and its
+    last iteration reads a tile past the reduction. Every case of the parent
+    class reruns with the flag off (reference) and on, both with
+    ``uniform_k_decode``: dX must match bit for bit (split-K: within
+    tolerance, the atomics' order is free), with dY and W followed by a NaN
+    guard outside their buffer ranges and a NaN-poisoned dX, so a read that
+    bypasses the range check or an unwritten output shows up. The tile the
+    last iteration prefetches past the reduction is range-checked to zero
+    here, so these cases do not show whether it is consumed; that needs ranges
+    over the guard (the forward test's ``guard`` arm). Two more cases take the
+    axes the gfx950 dgrad grid adds next to it: tile_k 128 and the 16-element
+    A row pad.
+    """
+
+    def _run(self, dtype, *, ukd, **kw):
+        kw.setdefault("guard_bytes", 64 * 1024)
+        return super()._run(dtype, ukd=True, pgr=ukd, **kw)
+
+    def test_tile_k_128(self):
+        self._assert_exact(K=128, C=128, tile_k=128)
+
+    def test_ragged_tile_k_128(self):
+        # kpg = 192: the last of two tiles per tap is half outside the slice.
+        self._assert_exact(K=192, C=64, tile_k=128)
+
+    def test_a_row_pad_16(self):
+        self._assert_exact(lds_k_pad=16)
+
+    def test_a_row_pad_16_against_the_unpadded_loop(self):
+        # The pad moves the LDS row stride only: the padded register-prefetch
+        # loop must store the bits of the unpadded plain loop (both guarded).
+        if ARCH != "gfx950":
+            self.skipTest(
+                arch_skip_reason(
+                    ("gfx950",), "the 16-element A row pad is a gfx950 dgrad axis"
+                )
+            )
+        for kw in (dict(), dict(K=192, C=64, tile_k=128)):
+            with self.subTest(**kw):
+                ref = TestConvDgradUniformKDecode._run(
+                    self, "bf16", ukd=True, guard_bytes=64 * 1024, **kw
+                )
+                got = TestConvDgradUniformKDecode._run(
+                    self,
+                    "bf16",
+                    ukd=True,
+                    pgr=True,
+                    lds_k_pad=16,
+                    guard_bytes=64 * 1024,
+                    **kw,
+                )
+                self.assertFalse(np.isnan(got).any(), "dX contains NaN")
+                self.assertTrue(np.array_equal(ref, got))
+
+
 @unittest.skipUnless(ARCH in _MFMA_ARCHES, f"needs one of {_MFMA_ARCHES}")
 class TestConvDgradPatch(unittest.TestCase):
     """The patch-embedding dgrad (``DgradConvSpec.patch``) against the reference.
@@ -1164,6 +1357,7 @@ class TestConvDgradPatch(unittest.TestCase):
         tile_n=64,
         tile_k=64,
         dtype="bf16",
+        chiplet_swizzle=False,
     ):
         from kernels.common.conv_implicit_gemm import ConvDataSpec
         from kernels.common.conv_implicit_gemm_dgrad import (
@@ -1199,6 +1393,7 @@ class TestConvDgradPatch(unittest.TestCase):
             vector_size_b=vec_bc,
             vector_size_c=vec_bc if epilogue == "cshuffle" else None,
             patch=True,
+            chiplet_swizzle=chiplet_swizzle,
         )
         ok, reason = is_valid_dgrad_spec(spec, ARCH)
         self.assertTrue(ok, reason)
@@ -1219,6 +1414,7 @@ class TestConvDgradPatch(unittest.TestCase):
         uncovered = ref == 0
         if uncovered.any():
             self.assertEqual(float(np.abs(got[uncovered]).max()), 0.0)
+        return got
 
     @staticmethod
     def _problem(**kw):
@@ -1287,6 +1483,35 @@ class TestConvDgradPatch(unittest.TestCase):
             vec_bc=8,
         )
 
+    def test_chiplet_swizzle_stores_the_same_bits(self):
+        # The XCD-grouped tile order (the gfx950 dgrad sweep's patch twins)
+        # moves which block runs a tile, not what a tile computes: dX must
+        # match the plain order bit for bit, over several M and N tiles with
+        # partial edge tiles and a K tail.
+        for label, problem, kw in (
+            (
+                "stride_gaps",
+                self._problem(N=2, Hi=31, Wi=30, C=4, K=32, Y=2, X=2, sH=3, sW=3),
+                dict(vec_bc=8, tile_k=32),
+            ),
+            (
+                "k_tail",
+                self._problem(N=2, Hi=34, Wi=35, C=3, K=72, Y=4, X=4, sH=4, sW=4),
+                dict(vec_bc=4),
+            ),
+            (
+                "folded_vit_stem",
+                self._problem(
+                    N=2, Hi=224, Wi=224, C=3, K=768, Y=16, X=16, sH=16, sW=16
+                ),
+                dict(fold=True, tile_n=128, vec_bc=8),
+            ),
+        ):
+            with self.subTest(case=label):
+                off = self._check(problem, **kw)
+                on = self._check(problem, chiplet_swizzle=True, **kw)
+                self.assertTrue(np.array_equal(off, on), label)
+
     def test_folded_partial_fold(self):
         # 14x14/s14 at 196: Wi/14 = 14, so the fold is the full 14; and a
         # K tail (K = 200).
@@ -1295,6 +1520,73 @@ class TestConvDgradPatch(unittest.TestCase):
             fold=True,
             vec_bc=2,
         )
+
+    def test_dispatched_plan_writes_the_pixels_the_records_skip(self):
+        # The cases above clear dX themselves (the kernel's contract). A
+        # caller of the dispatcher clears what the plan names and nothing
+        # else, so here dX starts as NaN unless the plan has it zeroed: a
+        # shipped patch instance on an odd extent (the last row and column
+        # lie past every patch) and on a stride past the filter (gaps), a
+        # shipped tilde instance on a 1x1 filter at stride 3 (two residues in
+        # three take no tap), and the patch instance where its patches tile
+        # dX, which no one may have to clear.
+        from dispatch import grouped_convolution as gc
+        from rocke.tests.gpu import current_device_arch_in
+
+        arch = current_device_arch_in(
+            ("gfx942", "gfx950"), subject="the registered patch dgrad instances"
+        )
+        patch2 = dict(Y=2, X=2, stride_h=2, stride_w=2)
+        cases = (
+            ("patch_odd_extent", True, True, dict(Hi=9, Wi=17, **patch2)),
+            ("patch_tiles", True, False, dict(Hi=8, Wi=16, **patch2)),
+            (
+                "patch_stride_gaps",
+                True,
+                True,
+                dict(Hi=9, Wi=12, Y=2, X=2, stride_h=3, stride_w=3),
+            ),
+            (
+                "pointwise_stride3",
+                False,
+                True,
+                dict(Hi=8, Wi=9, Y=1, X=1, stride_h=3, stride_w=3),
+            ),
+        )
+        artifacts = {}
+        for dtype in ("bf16", "fp16"):
+            for label, patch, cleared, geometry in cases:
+                with self.subTest(case=label, dtype=dtype):
+                    req = gc.ConvGroupedRequest(
+                        N=2,
+                        C=8,
+                        K=32,
+                        arch=arch,
+                        dtype=dtype,
+                        direction="dgrad",
+                        **geometry,
+                    )
+                    # The first instance of the form by label: one binary per
+                    # form and dtype serves every case here.
+                    name = min(
+                        r.spec.name
+                        for r in gc.dispatch_conv_grouped_all(req)
+                        if not r.spec.identity.is_direct
+                        and r.spec.identity.patch == patch
+                    )
+                    got, ref, plan = _dgrad_run_dispatched(
+                        dataclasses.replace(req, spec_id=name), artifacts
+                    )
+                    self.assertFalse(
+                        np.isnan(got).any(),
+                        f"{name} left {int(np.isnan(got).sum())} of {got.size} "
+                        "dX elements unwritten",
+                    )
+                    delta = float(np.abs(got - ref).max())
+                    self.assertLess(delta / float(np.abs(ref).max()), 2e-2, name)
+                    self.assertEqual(float(np.abs(got[ref == 0]).max(initial=0.0)), 0.0)
+                    # Cleared only where the records leave part of dX out.
+                    self.assertEqual(plan.zero_outputs, ("dx",) if cleared else ())
 
 
 # Stride-1 binaries (DgradConvSpec.folds_sub_gemm_record, and the tap-outer
@@ -2000,6 +2292,192 @@ class TestConvDgradSplitKCshuffle(unittest.TestCase):
     def test_fp16_width8_split16(self):
         # Four packed pairs per lane; tiles past the channel run are masked.
         self._check("fp16", split_k=16, vec_c=8, C=72, tile_m=64, tile_n=64)
+
+
+@unittest.skipUnless(ARCH in _MFMA_ARCHES, f"needs one of {_MFMA_ARCHES}")
+class TestConvDgradRegKnobs(unittest.TestCase):
+    """``lds_frag_window`` and ``stage_ab_sequential`` register-reduction knobs.
+
+    Neither knob changes the MFMA reduction order, so each knob-on kernel must
+    match the knob-off baseline bit for bit and match the float64 reference on
+    a NaN-poisoned dX buffer.
+    """
+
+    def _check(
+        self,
+        dtype: str,
+        *,
+        Hi: int = 16,
+        Wi: int = 16,
+        C: int = 64,
+        K: int = 64,
+        stride: int = 1,
+        tile_m: int = 64,
+        tile_n: int = 64,
+        tile_k: int = 64,
+        warp_m: int = 2,
+        warp_n: int = 2,
+        pipeline: str = "compv3",
+        lds_k_outer: bool = True,
+        uniform_k_decode: bool = False,
+        tap_outer_k: bool = False,
+        lds_frag_window: int = 1,
+        stage_ab_sequential: bool = True,
+    ) -> None:
+        from rocke.core.arch import ArchTarget
+
+        from kernels.common._conv_implicit_gemm_common import (
+            ConvDataSpec,
+            ConvProblem,
+        )
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            DgradConvSpec,
+            is_valid_dgrad_spec,
+        )
+
+        problem = ConvProblem(
+            N=2,
+            Hi=Hi,
+            Wi=Wi,
+            C=C,
+            K=K,
+            Y=3,
+            X=3,
+            sH=stride,
+            sW=stride,
+            pH=1,
+            pW=1,
+            dH=1,
+            dW=1,
+            groups=1,
+        )
+        atom = ArchTarget.from_gfx(ARCH).mma.select_largest_k(
+            family="mma",
+            a_dtype=dtype,
+            b_dtype=dtype,
+            c_dtype="fp32",
+            m=32,
+            n=32,
+            k_max=tile_k,
+        )
+        self.assertIsNotNone(atom, f"no 32x32 MMA atom for {dtype} on {ARCH}")
+        common = dict(
+            problem=problem,
+            name="rocke_test_dgrad_reg_knobs",
+            data=ConvDataSpec(dtype_a=dtype, dtype_b=dtype, dtype_d=dtype),
+            tile_m=tile_m,
+            tile_n=tile_n,
+            tile_k=tile_k,
+            warp_m=warp_m,
+            warp_n=warp_n,
+            warp_tile_m=32,
+            warp_tile_n=32,
+            warp_tile_k=atom.k,
+            wave_size=64,
+            pipeline=pipeline,
+            epilogue="cshuffle",
+            lds_k_outer=lds_k_outer and ARCH == "gfx950",
+            vector_size_a=8,
+            vector_size_b=8,
+            vector_size_c=8,
+            uniform_k_decode=uniform_k_decode,
+            tap_outer_k=tap_outer_k,
+        )
+        base_spec = DgradConvSpec(**common)
+        knob_spec = DgradConvSpec(
+            **common,
+            lds_frag_window=lds_frag_window,
+            stage_ab_sequential=stage_ab_sequential,
+        )
+        for spec in (base_spec, knob_spec):
+            ok, reason = is_valid_dgrad_spec(spec, ARCH)
+            self.assertTrue(ok, reason)
+            spec.validate()
+
+        base_out = _dgrad_run_inprocess(base_spec, dtype, poison=True)
+        knob_out = _dgrad_run_inprocess(knob_spec, dtype, poison=True)
+        ref = _dgrad_reference(problem, dtype)
+        self.assertFalse(np.isnan(knob_out).any(), "dX contains NaN")
+        self.assertTrue(
+            np.array_equal(base_out, knob_out),
+            "lds_frag_window / stage_ab_sequential must match knob-off baseline "
+            f"bit for bit; max |diff| = {float(np.abs(base_out - knob_out).max())}",
+        )
+        delta = float(np.abs(knob_out - ref).max())
+        scale = float(np.abs(ref).max())
+        self.assertLess(delta / max(scale, 1e-6), 2e-2)
+
+    def test_compv3_bf16_stride2_lfw1_seqab(self):
+        # Motivating 128x128x64 compv3 stride-2 stem tile on gfx950 (64x64x64 on
+        # smaller-LDS MFMA arches).
+        if ARCH == "gfx950":
+            tile_kw = dict(tile_m=128, tile_n=128, warp_m=1, warp_n=4)
+        else:
+            tile_kw = dict(tile_m=64, tile_n=64, warp_m=2, warp_n=2)
+        self._check(
+            "bf16",
+            Hi=16,
+            Wi=16,
+            C=32,
+            K=64,
+            stride=2,
+            pipeline="compv3",
+            lds_k_outer=True,
+            uniform_k_decode=True,
+            lds_frag_window=1,
+            stage_ab_sequential=True,
+            **tile_kw,
+        )
+
+    def test_compv3_fp16_stride1_lfw1_seqab(self):
+        # Plain K loop (uniform_k_decode=False) with non-aligned Hi/Wi/K.
+        self._check(
+            "fp16",
+            Hi=13,
+            Wi=15,
+            C=64,
+            K=48,
+            stride=1,
+            pipeline="compv3",
+            lds_k_outer=True,
+            uniform_k_decode=False,
+            lds_frag_window=1,
+            stage_ab_sequential=True,
+        )
+
+    def test_mem_bf16_mouter_lfw1_seqab(self):
+        # mem pipeline + M-outer LDS layout + stride-2 tilde sub-GEMMs.
+        self._check(
+            "bf16",
+            Hi=14,
+            Wi=14,
+            C=64,
+            K=64,
+            stride=2,
+            pipeline="mem",
+            lds_k_outer=False,
+            uniform_k_decode=False,
+            lds_frag_window=1,
+            stage_ab_sequential=True,
+        )
+
+    def test_tap_outer_k_lfw1(self):
+        # lds_frag_window=1 on the tap_outer_k K-loop path (stage_ab_sequential
+        # is refused with tap_outer_k).
+        self._check(
+            "bf16",
+            Hi=14,
+            Wi=14,
+            C=64,
+            K=64,
+            stride=1,
+            pipeline="compv3",
+            lds_k_outer=True,
+            uniform_k_decode=False,
+            tap_outer_k=True,
+            lds_frag_window=1,
+            stage_ab_sequential=False,
+        )
 
 
 def test_the_pinned_sample_is_the_sweeps_draw():

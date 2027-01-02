@@ -10,7 +10,7 @@
   "sort_kernel_catalog": {
     "default": [
       "8c8c5135-8f2c-4b49-9e32-51b333565e3c",
-      "9ab01cdd-c99c-4c22-87ea-9486bc09d17c"
+      "ce67b9a5-f6ed-4486-b5cf-0e0ba83c4668"
     ]
   },
   "knobs": [
@@ -66,7 +66,7 @@
   ],
   "predict_engine": {
     "gfx950": [
-      "e983625d-d063-4a26-8127-ba4203655b63"
+      "6444d34b-ac3a-4c2e-8dd5-1c12ecd8562f"
     ]
   }
 }

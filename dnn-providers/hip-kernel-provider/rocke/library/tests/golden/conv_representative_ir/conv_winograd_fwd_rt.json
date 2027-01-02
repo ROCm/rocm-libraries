@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "54985ec65a3a1312cddeb27d4e0b5619734f50a38653b718ad5b8ef77afb4d40",
+  "fingerprint": "02fbdf129a733a4f0aabd2b2a88bb2d45af8e59a65a401d595ebb83ea51ddbaf",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -33,7 +33,7 @@
           "bytes": 60884,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_filter_f4_fp16_opfp16_v8_fr2",
-          "sha256": "5890781695717d148cc37ca1dfd11c2eacfd7d5a5f21339737b157e827255039",
+          "sha256": "34546181ec1c342631055722cb8ea6316d6360640882473aabb1dd4167d7b57f",
           "status": "ok"
         },
         "conv_winograd_fwd_rt/gfx1250/f4_k2": {
@@ -86,7 +86,7 @@
           "bytes": 60980,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_filter_f4_fp16_opfp16_v8_fr2",
-          "sha256": "9cccd00d36a1d48cff731aed9eee140225ad170789dfa75f41b1854e0f1c54a6",
+          "sha256": "08ef07b3b820e5684499f63a1228a0e6a85175fd578d76dbcb5082a18013bd19",
           "status": "ok"
         },
         "conv_winograd_fwd_rt/gfx1250/f4_k2": {
@@ -139,7 +139,7 @@
           "bytes": 61044,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_filter_f4_fp16_opfp16_v8_fr2",
-          "sha256": "71a54edc15df22d29b82fae3f0686480caa4aa277a09307e40ca5966859a299b",
+          "sha256": "d21b0fd4bf5db61dc9b9484176fd8b4efa6c181ff83efecc11f8fd085825dc2f",
           "status": "ok"
         },
         "conv_winograd_fwd_rt/gfx1250/f4_k2": {
@@ -192,7 +192,7 @@
           "bytes": 61034,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_filter_f4_fp16_opfp16_v8_fr2",
-          "sha256": "fe8600eba58130c29fcb8ecaa90bd76e93f3f73e3ef788f4495e2488aca89251",
+          "sha256": "0e764e340569ea1542d0c2adc44f8013b31c3d31b7e72a8d49df9fdf5cba3d74",
           "status": "ok"
         },
         "conv_winograd_fwd_rt/gfx1250/f4_k2": {

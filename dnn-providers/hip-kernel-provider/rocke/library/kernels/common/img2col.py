@@ -59,6 +59,7 @@ from rocke.helpers.tensor_view import (
 )
 from rocke.helpers.transforms import TensorDescriptor, unmerge_magic
 from kernels.common.conv_implicit_gemm import ConvProblem, make_a_descriptor
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
 
 
 DType = Literal["f16"]
@@ -372,9 +373,6 @@ def img2col_grid(spec: Img2ColSpec) -> Tuple[int, int, int]:
     )
 
 
-_HIP_GRID_AXIS_CAP = 65535
-
-
 def img2col_block_tile_m_for_M(M: int, *, default: int = 8) -> int:
     """Pick a ``block_tile_m`` that keeps ``grid_y`` under the HIP cap (P85).
 
@@ -389,7 +387,7 @@ def img2col_block_tile_m_for_M(M: int, *, default: int = 8) -> int:
     ``TransformConvFwdToGemm::GetSplitImageInfo`` autotune table.
     """
     for cand in (default, 16, 32, 64, 128, 256):
-        if (M + cand - 1) // cand <= _HIP_GRID_AXIS_CAP:
+        if (M + cand - 1) // cand <= HIP_GRID_YZ_MAX:
             return cand
     return 256
 

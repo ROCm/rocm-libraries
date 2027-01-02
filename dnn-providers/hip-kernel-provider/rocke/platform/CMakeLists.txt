@@ -678,6 +678,11 @@ if(ROCKE_INSTALL_TESTS)
       # the *.c exclude above.
       install(FILES "${_ROCKE_LIBRARY_DIR}/tests/parity/attention_bwd_spec_emit.c"
               DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/library/tests/parity")
+      # test_direct_depthwise_fwd_cpl.py (rocke_library_conv_pytest) checks the
+      # grouped conv parity emitter's C config bases and refusal text against
+      # the Python twin, so install that C file too.
+      install(FILES "${_ROCKE_LIBRARY_DIR}/tests/parity/conv_direct_grouped_emit.c"
+              DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/library/tests/parity")
 
     else()
       message(WARNING

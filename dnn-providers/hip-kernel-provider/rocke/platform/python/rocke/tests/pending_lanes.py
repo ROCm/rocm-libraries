@@ -189,11 +189,16 @@ _BACKWARD_EXHAUSTIVE_CASES = (
     "(-m 'not exhaustive'); the comprehensive-tier attention backward entries "
     "run them"
 )
-_BACKWARD_SOURCE_LAYOUT = (
-    "it checks the backward compile cache, whose source roots and source hash "
-    "assume the source tree (platform/python/rocke beside library/kernels): in "
-    "the installed test tree they miss the installed rocke package, so the disk "
-    "cache is always bypassed there; run_all.py runs it"
+_CONV_COMPREHENSIVE = (
+    "registered only in comprehensive-tier conv entries "
+    "(rocke_library_conv_ir_pytest, rocke_library_conv_tf32_pytest, "
+    "rocke_library_conv_tf32_lowering_pytest and the forward AOT-packaging "
+    "entries), which left the standard tier when the conv engines' tests took the "
+    "standard shards past rocKE's 540 s share (TESTING.md S4)"
+)
+_HOST_COMPREHENSIVE = (
+    "registered only in {}, a comprehensive-tier entry since its re-timed tests "
+    "took the standard shards past rocKE's 540 s share again (TESTING.md S4)"
 )
 _BACKWARD_EXHAUSTIVE = (
     "in the exhaustive cohort (library/tests/_affordable_lane.py): too slow for a "
@@ -830,8 +835,6 @@ PENDING: tuple[PendingTest, ...] = (
         _SCHEDULED_TIERS,
         _BACKWARD_EXHAUSTIVE_CASES,
         _LIBRARY,
-        "library/tests/test_attention_bwd_aux.py",
-        "library/tests/test_attention_bwd_mirror.py",
         "library/tests/test_attention_bwd_numeric.py",
         "library/tests/test_attention_dense_bwd_numeric.py",
     ),
@@ -918,9 +921,113 @@ PENDING: tuple[PendingTest, ...] = (
         "its exhaustive cases are deselected in CI (-m 'not exhaustive'); no job runs "
         "the exhaustive cohort yet",
         _LIBRARY,
-        "library/tests/test_convolution_forward_aot_packaging.py",
         "library/tests/test_kernel_label.py",
         "library/tests/test_selector_cpp_parity.py",
+    ),
+    *_waiting(
+        _SCHEDULED_TIERS,
+        _CONV_COMPREHENSIVE,
+        _LIBRARY,
+        "library/tests/test_benchmark_tf32_plumbing.py",
+        "library/tests/test_ceil_div_callers.py",
+        "library/tests/test_conv_dgrad_tf32.py",
+        "library/tests/test_conv_fwd_tf32.py",
+        "library/tests/test_conv_ir_golden.py",
+        "library/tests/test_conv_platform_regressions.py",
+        "library/tests/test_conv_split_k.py",
+        "library/tests/test_conv_split_k_planner.py",
+        "library/tests/test_conv_split_k_wgrad.py",
+        "library/tests/test_conv_tf32_register_guard.py",
+        "library/tests/test_conv_tf32_validate_gate.py",
+        "library/tests/test_conv_wgrad_tf32.py",
+        "library/tests/test_convolution_forward_aot_packaging.py",
+        "library/tests/test_convolution_forward_aot_packaging_gfx942.py",
+        "library/tests/test_direct_tf32_plumbing.py",
+        "library/tests/test_launch_limits.py",
+        "library/tests/test_verify_dsl_docs_conv.py",
+        whole_file=True,
+    ),
+    *_waiting(
+        _SCHEDULED_TIERS,
+        _HOST_COMPREHENSIVE.format("rocke_library_attention_bwd_cpu_pytest"),
+        _LIBRARY,
+        "library/tests/dispatch/attention_bwd/test_dense_tuning_registry.py",
+        "library/tests/dispatch/attention_bwd/test_gfx950_tuning.py",
+        "library/tests/dispatch/attention_bwd/test_known_wrong_knobs.py",
+        "library/tests/dispatch/attention_bwd/test_registry.py",
+        "library/tests/dispatch/attention_bwd/test_serving_policy.py",
+        "library/tests/dispatch/attention_bwd/test_tuned_table_import_check.py",
+        "library/tests/dispatch/attention_bwd/test_tuned_tables.py",
+        "library/tests/dispatch/attention_bwd/test_tuning_registry.py",
+        "library/tests/dispatch/attention_bwd/test_unified_tuning.py",
+        "library/tests/test_attention_bwd.py",
+        "library/tests/test_attention_bwd_addr.py",
+        "library/tests/test_attention_bwd_aux.py",
+        "library/tests/test_attention_bwd_band.py",
+        "library/tests/test_attention_bwd_barrier_merge.py",
+        "library/tests/test_attention_bwd_bench.py",
+        "library/tests/test_attention_bwd_caps.py",
+        "library/tests/test_attention_bwd_comgr.py",
+        "library/tests/test_attention_bwd_compile.py",
+        "library/tests/test_attention_bwd_dispatch.py",
+        "library/tests/test_attention_bwd_frag.py",
+        "library/tests/test_attention_bwd_fwd_chain.py",
+        "library/tests/test_attention_bwd_host_checks.py",
+        "library/tests/test_attention_bwd_kernel_cases.py",
+        "library/tests/test_attention_bwd_lds.py",
+        "library/tests/test_attention_bwd_mirror.py",
+        "library/tests/test_attention_bwd_noatomic.py",
+        "library/tests/test_attention_bwd_paged_guard.py",
+        "library/tests/test_attention_bwd_plan.py",
+        "library/tests/test_attention_bwd_refusals.py",
+        "library/tests/test_attention_bwd_run.py",
+        "library/tests/test_attention_bwd_sched.py",
+        "library/tests/test_attention_bwd_shared_helpers.py",
+        "library/tests/test_attention_bwd_sinks.py",
+        "library/tests/test_attention_bwd_tiles.py",
+        "library/tests/test_attention_bwd_unified_plan.py",
+        "library/tests/test_attention_bwd_unit_ops.py",
+        "library/tests/test_attention_bwd_worklist.py",
+        "library/tests/test_attention_dense_bwd.py",
+        "library/tests/test_attention_dense_bwd_ir.py",
+        "library/tests/test_attention_dense_bwd_split.py",
+        "library/tests/test_lse_store_ir.py",
+        whole_file=True,
+    ),
+    *_waiting(
+        _SCHEDULED_TIERS,
+        _HOST_COMPREHENSIVE.format("rocke_library_gdn_pytest"),
+        _LIBRARY,
+        "library/tests/dispatch/gdn/test_cli_args.py",
+        "library/tests/dispatch/gdn/test_gate_rules.py",
+        "library/tests/dispatch/gdn/test_gfx950_prefill_wiring.py",
+        "library/tests/dispatch/gdn/test_gfx950_registry.py",
+        "library/tests/dispatch/gdn/test_gfx950_wiring.py",
+        "library/tests/dispatch/gdn/test_tuning_contract.py",
+        "library/tests/dispatch/kda/test_gfx942_wiring.py",
+        "library/tests/dispatch/kda/test_gfx950_wiring.py",
+        "library/tests/test_family_lowering.py",
+        "library/tests/test_gdn_decode_defaults_report.py",
+        "library/tests/test_gdn_decode_fused.py",
+        "library/tests/test_gdn_decode_golden.py",
+        "library/tests/test_gdn_decode_i32_span.py",
+        "library/tests/test_gdn_decode_knobs.py",
+        "library/tests/test_gdn_decode_load_order.py",
+        "library/tests/test_gdn_decode_prepare.py",
+        "library/tests/test_gdn_decode_spec.py",
+        "library/tests/test_gdn_decode_table_sweep.py",
+        "library/tests/test_gdn_prefill_decay_guard.py",
+        "library/tests/test_kda_chunkwise_gfx942_spec.py",
+        "library/tests/test_kda_chunkwise_spec.py",
+        "library/tests/test_kda_decode_benchmark.py",
+        "library/tests/test_kda_decode_reference.py",
+        "library/tests/test_kda_decode_resources.py",
+        "library/tests/test_kda_gfx942_golden.py",
+        "library/tests/test_kda_gfx950_golden.py",
+        "library/tests/test_kda_hostpack.py",
+        "library/tests/test_kda_i32_span_gfx942.py",
+        "library/tests/test_kda_launch_guards_gfx950.py",
+        whole_file=True,
     ),
     _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_dgrad_correctness.py",
@@ -941,18 +1048,19 @@ PENDING: tuple[PendingTest, ...] = (
         "TestDirectConvDgradCorrectness::test_dgrad[bf16-dg_asym_cpg16_kpg32_g4]",
         "TestDirectConvDgradCorrectness::test_dgrad[fp16-dg_32c_N2H8W8_g8]",
     ),
-    _TORCH_CASES.waiting(
-        "library/tests/test_attention_bwd_bench.py",
-        "its reference cases compare against torch autograd or build torch tensors, "
-        "and skip without torch",
-        _LIBRARY,
-    ),
     _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_direct_nongrouped_tf32.py",
         "the sweep sampler runs only in rocke_library_conv_sweep_gpu_pytest, a "
         "comprehensive-tier entry",
         _LIBRARY,
         node="TestNongroupedF32Gpu::test_sweep_candidates",
+    ),
+    _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_gfx950_wip_cells_numeric.py",
+        "it builds about 900 conv kernels and needs gfx950: it runs only in "
+        "rocke_library_conv_gfx950_wip_gpu_pytest, a comprehensive-tier entry",
+        _LIBRARY,
+        whole_file=True,
     ),
     _SCHEDULED_TIERS.waiting(
         "library/tests/test_attention_tiled_cache_key.py",
@@ -1024,12 +1132,6 @@ PENDING: tuple[PendingTest, ...] = (
         "its torch cases exercise the runtime's torch interop and skip without torch",
         _PLATFORM,
         "platform/tests/runtime/test_device_array.py",
-    ),
-    _SOURCE_CHECKOUT.waiting(
-        "library/tests/test_attention_bwd_compile.py",
-        f"rocke_library_attention_bwd_cpu_pytest deselects it: {_BACKWARD_SOURCE_LAYOUT}",
-        _LIBRARY,
-        node="test_source_files_cover_the_lowering_and_the_kernels",
     ),
     *_waiting(
         _SOURCE_CHECKOUT,
@@ -1175,7 +1277,6 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_tiled_3d_kv_cache_policy.py",
         "library/tests/test_conv_direct_nongrouped_tf32.py",
         "library/tests/test_conv_direct_tf32_mfma.py",
-        "library/tests/test_conv_fwd_tf32.py",
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,
@@ -1193,6 +1294,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attn_tiled_2d_gfx950_k_lds_read.py",
         "library/tests/test_conv_engine_bridge_sched.py",
         "library/tests/test_conv_fwd_split_k.py",
+        "library/tests/test_conv_implicit_gemm_gfx950_variants.py",
         "library/tests/test_conv_implicit_gemm_vector_width.py",
         "library/tests/test_conv_wgrad_prefetch_global_regs.py",
         "library/tests/test_conv_wgrad_streamk.py",
@@ -1200,7 +1302,9 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_conv_winograd_gen_cpu.py",
         "library/tests/test_direct_dgrad_pp_mfma.py",
         "library/tests/test_direct_fwd_flex_mfma.py",
+        "library/tests/test_direct_fwd_flex_knobs.py",
         "library/tests/test_direct_fwd_pp_mfma.py",
+        "library/tests/test_direct_fwd_rr_tap1d.py",
         "library/tests/test_strided_kv_decode.py",
     ),
     *_waiting(
@@ -1241,6 +1345,7 @@ PENDING: tuple[PendingTest, ...] = (
         "build it",
         _LIBRARY,
         "library/tests/test_attention_dense_gfx950_binding.py",
+        "library/tests/test_dgrad_smallc_mfma.py",
         "library/tests/test_attention_dense_gfx942_binding.py",
         "library/tests/test_attention_dense_paged_launch.py",
         "library/tests/test_dgrad_stem_wmma.py",
@@ -1436,9 +1541,14 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attn_tiled_2d_gfx950_fp8_k_lds_numeric.py",
         "library/tests/test_conv_dgrad_4c.py",
         "library/tests/test_convolution_forward_aot_numeric.py",
+        "library/tests/test_dgrad_smallc_mfma.py",
         "library/tests/test_direct_dgrad_pp_mfma.py",
         "library/tests/test_direct_fwd_flex_mfma.py",
+        "library/tests/test_direct_fwd_flex_knobs.py",
         "library/tests/test_direct_fwd_pp_mfma.py",
+        "library/tests/test_direct_fwd_rr_tap1d.py",
+        "library/tests/test_direct_grouped_dw_gfx950.py",
+        "library/tests/test_direct_wgrad_tiled_gather.py",
         "library/tests/test_dsa_indexer_numeric.py",
         "library/tests/test_dsa_topk_numeric.py",
         "library/tests/test_extended_parity_attention.py",
@@ -1459,6 +1569,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_conv_dgrad_correctness.py",
         "library/tests/test_conv_dgrad_depthwise_windowed.py",
         "library/tests/test_conv_fwd_split_k.py",
+        "library/tests/test_conv_implicit_gemm_gfx950_variants.py",
         "library/tests/test_conv_wgrad_correctness.py",
         "library/tests/test_direct_conv_correctness.py",
     ),
@@ -1672,22 +1783,39 @@ _GDN_DECODE_FUSED = "library/tests/test_gdn_decode_fused.py"
 _GDN_DECODE_SPEC = "library/tests/test_gdn_decode_spec.py"
 _MLA_PREFILL = "library/tests/test_mla_prefill_gfx942.py"
 _COMPILER_20 = "ROCm 7.1 (AMD clang 20.0.0git, roc-7.1.0 25425)"
-# The llvm-project commits of four LLVM 24 compiler builds: the one CI pinned
+# The llvm-project commits of six LLVM 24 compiler builds: the one CI pinned
 # when most records here were measured, the one CI used after its TheRock
-# update to 38faae63e02b, the one CI uses since its TheRock update to
-# ed701ce717a4, and one a ROCm install ships.
+# update to 38faae63e02b, the one the hipDNN superbuild CI uses since its
+# TheRock update to ed701ce717a4, the one the TheRock test jobs of that pin
+# load, the one the TheRock Multi-Arch CI test jobs load at its pin
+# aa242fc2daef (the first that build rocKE, HIPKERNELPROVIDER_ENABLE_ROCKE),
+# and one a ROCm install ships.
 _LLVM_24_CI_COMMIT = "1c9b04d70bd8"
 _LLVM_24_THEROCK_38FAAE6_COMMIT = "d196b6e0be62"
 _LLVM_24_THEROCK_ED701CE_COMMIT = "0b12d57f0b92"
+_LLVM_24_THEROCK_ED701CE_TEST_COMMIT = "79da138facb8"
+_LLVM_24_THEROCK_AA242FC_COMMIT = "a8cc917579af"
 _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
 # The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
 _LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
-# CI's current LLVM 24 build (TheRock ed701ce717a4, a ROCm 10.4 development build).
+# CI's current LLVM 24 builds (TheRock ed701ce717a4, a ROCm 10.4 development
+# build): the superbuild's and the TheRock test jobs'. The kernels the TheRock
+# test jobs report as over their budget spill there the bytes recorded for the
+# superbuild's build.
 _LLVM_24_THEROCK_ED701CE = Compilers(
-    llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_ED701CE_COMMIT,)
+    llvm_major=24,
+    llvm_commits=(
+        _LLVM_24_THEROCK_ED701CE_COMMIT,
+        _LLVM_24_THEROCK_ED701CE_TEST_COMMIT,
+    ),
+)
+# The LLVM 24 build the TheRock Multi-Arch CI test jobs load at its TheRock pin
+# aa242fc2daef, whose gfx94X hipkernelprovider shards run rocKE's library tests.
+_LLVM_24_THEROCK_AA242FC = Compilers(
+    llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_AA242FC_COMMIT,)
 )
 # CI's LLVM 24 builds before its TheRock update to ed701ce717a4.
 _LLVM_24_CI_BEFORE_ED701CE = Compilers(
@@ -1989,6 +2117,69 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
         f"gfx950 fp16 d64 band main kernel on a ring schedule: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e090c50c61", 16),
     ),
+    # The kernels the gfx94X hipkernelprovider shards of the TheRock Multi-Arch
+    # CI find over their budget on its LLVM 24 build, each with the count that
+    # build measures (the shards build their kernels for gfx942 and gfx950).
+    *_measured(
+        _DENSE_BWD_IR,
+        _LLVM_24_THEROCK_AA242FC,
+        "gfx942 bf16 d128 dense backward split dQ kernels of the golden dense "
+        "instances: the TheRock Multi-Arch CI's LLVM 24 build (llvm-project "
+        f"{_LLVM_24_THEROCK_AA242FC_COMMIT}) holds them at 256 arch VGPRs and "
+        "spills this many bytes",
+        ("rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl", 132),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_30433b78db",
+            144,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_b2_bedd9a13a1",
+            132,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_ce08fa13f1",
+            132,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_e1452a710f",
+            128,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_win63x0tl_1db0306f3a",
+            36,
+        ),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        _LLVM_24_THEROCK_AA242FC,
+        "fp16 d32 band mirror-pairing main kernels of the default configuration "
+        "(gfx942, and gfx950 at edge tiles): the TheRock Multi-Arch CI's LLVM 24 "
+        f"build (llvm-project {_LLVM_24_THEROCK_AA242FC_COMMIT}) spills this many "
+        "SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 2),
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_8b161ea010", 2),
+    ),
+    *_measured(
+        _GDN_DECODE_FUSED,
+        _LLVM_24_THEROCK_AA242FC,
+        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv only, "
+        "interleaved columns: the TheRock Multi-Arch CI's LLVM 24 build "
+        f"(llvm-project {_LLVM_24_THEROCK_AA242FC_COMMIT}) spills this many bytes "
+        "more loading the rows first than late (0 B late)",
+        (
+            "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_lhnt_shnt_l2_cv_rn_xcd_sr_ic_co",
+            36,
+        ),
+    ),
+    *_measured(
+        _GDN_DECODE_SPEC,
+        _LLVM_24_THEROCK_AA242FC,
+        "gfx950 unfused decode, f32 state, head_k_dim 192, the tile (1, 2, 2) "
+        "auto dispatch picks there: the TheRock Multi-Arch CI's LLVM 24 build "
+        f"(llvm-project {_LLVM_24_THEROCK_AA242FC_COMMIT}) fills the wave's 512 "
+        "registers and spills this many bytes",
+        ("rocke_gdn_decode_bf16_kh16_vh32_dk192_dv128_w1k2b2_stf32_l2", 60),
+    ),
     *_measured_sgpr_spills(
         _BWD_MIRROR,
         _LLVM_24_THEROCK_ED701CE,
@@ -2118,7 +2309,7 @@ _SGPR_SPLIT_SPILL_STATUS = (
 _SGPR_SPLIT_SPILL_ISSUE = "LCOMPILER-3317"
 # The quarantine of _SGPR_SPLIT_SPILL expires as late as the window allows
 # while the compiler fix has no target date.
-_SGPR_SPLIT_SPILL_EXPIRES = "2026-12-26"
+_SGPR_SPLIT_SPILL_EXPIRES = "2027-01-28"
 
 
 QUARANTINED: tuple[QuarantinedTest, ...] = (

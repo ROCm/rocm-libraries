@@ -12,6 +12,7 @@
 #include "rocke/helper_rocke.helpers.epilogues.h"
 #include "rocke/helper_rocke.helpers.tensor_view.h" /* make_lds_view, rocke_tensor_view_t */
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
+#include <string.h>
 
 /* (1 << 31) - 1, the Python OOB sentinel byte offset. Kept as int64 so the
  * const_i32 argument is exact regardless of int width. */
@@ -346,6 +347,8 @@ rocke_cshuffle_epilogue_t rocke_cshuffle_epilogue_make(const rocke_mfma_atom_t* 
     epi.out_dtype = "f16";
     epi.war_barriers = 1; /* Python default */
     epi.no_alias = false; /* Python default */
+    epi.m_major_vec = 0; /* Python default */
+    epi.m_major_x = 0; /* Python default */
     return epi;
 }
 
@@ -390,10 +393,231 @@ rocke_cshuffle_epilogue_t rocke_cshuffle_epilogue_from_grid_op(const rocke_mmaop
     epi.out_dtype = "f16";
     epi.war_barriers = 1;
     epi.no_alias = false;
+    epi.m_major_vec = 0;
+    epi.m_major_x = 0;
     /* fp32_out cap: caller sets epi.out_dtype after construction; default f16 */
     epi.store_vec = rocke_cshuffle_pick_store_vec(
         grid->tile_m, grid->tile_n, rocke_warp_grid_block_size(grid), max_store_vec, false);
     return epi;
+}
+
+/* CShuffleEpilogue._store_m_major: store() with the tile staged [N][M] and
+ * M-contiguous stores (see m_major_vec / m_major_x). */
+static void cshuffle_epilogue_store_m_major(rocke_ir_builder_t* b,
+                                            const rocke_cshuffle_epilogue_t* epi,
+                                            rocke_value_t* const* accs,
+                                            int num_accs,
+                                            rocke_epilogue_addr_fn addr_fn,
+                                            void* addr_user,
+                                            rocke_value_t* d_rsrc,
+                                            rocke_value_t* bounds_m,
+                                            rocke_value_t* bounds_n)
+{
+    const rocke_mfma_atom_t* atom = epi->atom;
+    const rocke_warp_grid_t* grid = &epi->grid;
+    int mfmas_m, mfmas_n, mi, ni, sv, sx, q, m_vecs, total, threads, vecs_per_thread, e;
+    int row_stride;
+    bool _bf16_out;
+    const rocke_type_t* _lds_dtype;
+    rocke_value_t* warp_m_off;
+    rocke_value_t* warp_n_off;
+    rocke_tensor_view_t c_view;
+    rocke_value_t* c_smem;
+    int lds_shape[2];
+    rocke_value_t* c_threads;
+    rocke_value_t* c_m_vecs;
+    rocke_value_t* c_total;
+    rocke_value_t* c_elem_bytes;
+    rocke_value_t* oob_sentinel;
+
+    if(atom == NULL || epi->mma_op != NULL)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "CShuffleEpilogue: m_major_vec is MFMA-only");
+        return;
+    }
+    _bf16_out = epi->out_dtype != NULL && strcmp(epi->out_dtype, "bf16") == 0;
+    if(epi->out_dtype == NULL
+       || !(strcmp(epi->out_dtype, "f16") == 0 || strcmp(epi->out_dtype, "fp16") == 0 || _bf16_out))
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "CShuffleEpilogue: m_major_vec needs a 16-bit output");
+        return;
+    }
+    sv = epi->m_major_vec;
+    if(!(sv == 1 || sv == 2 || sv == 4 || sv == 8) || (grid->tile_m % sv))
+    {
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "m_major_vec %d does not divide tile_m %d", sv, grid->tile_m);
+        return;
+    }
+    mfmas_m = rocke_warp_grid_mfmas_per_warp_m(b, grid);
+    mfmas_n = rocke_warp_grid_mfmas_per_warp_n(b, grid);
+    if(mfmas_m < 0 || mfmas_n < 0)
+        return;
+    if(num_accs != mfmas_m * mfmas_n)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "CShuffleEpilogue: expected %d accs, got %d",
+                        mfmas_m * mfmas_n,
+                        num_accs);
+        return;
+    }
+    _lds_dtype = _bf16_out ? rocke_bf16() : rocke_f16();
+    warp_m_off = rocke_warp_grid_warp_m_off(b, grid);
+    warp_n_off = rocke_warp_grid_warp_n_off(b, grid);
+    if(warp_m_off == NULL || warp_n_off == NULL)
+        return;
+    row_stride = grid->tile_m + ROCKE_CSHUFFLE_M_MAJOR_LDS_PAD;
+    lds_shape[0] = grid->tile_n;
+    lds_shape[1] = row_stride;
+    if(rocke_make_lds_view_ex(
+           b, &c_view, _lds_dtype, lds_shape, 2, epi->smem_name_hint, NULL, epi->no_alias ? 1 : 0)
+       != ROCKE_OK)
+        return;
+    c_smem = c_view.base;
+    /* c_view.tile([tile_n, row_stride], [b.const_i32(0), b.const_i32(0)]) */
+    (void)rocke_b_const_i32(b, 0);
+    (void)rocke_b_const_i32(b, 0);
+    if(!epi->no_alias)
+    {
+        int wb;
+        for(wb = 0; wb < epi->war_barriers; ++wb)
+            rocke_b_sync(b);
+    }
+    for(mi = 0; mi < mfmas_m; ++mi)
+    {
+        for(ni = 0; ni < mfmas_n; ++ni)
+        {
+            rocke_value_t* acc = accs[mi * mfmas_n + ni];
+            rocke_value_t* acc_staged = _bf16_out ? rocke_b_vec_trunc_f32_to_bf16(b, acc)
+                                                  : rocke_b_vec_trunc_f32_to_f16(b, acc);
+            rocke_value_t* elems[64];
+            rocke_value_t* tile_m_base;
+            rocke_value_t* tile_n_base;
+            int i;
+            for(i = 0; i < atom->c_per_lane; ++i)
+                elems[i] = rocke_b_vec_extract(b, acc_staged, i);
+            tile_m_base = rocke_b_add(b, warp_m_off, rocke_b_const_i32(b, (int64_t)mi * atom->m));
+            tile_n_base = rocke_b_add(b, warp_n_off, rocke_b_const_i32(b, (int64_t)ni * atom->n));
+            for(i = 0; i < atom->c_per_lane; ++i)
+            {
+                rocke_value_t* row_in_atom = NULL;
+                rocke_value_t* col_in_atom = NULL;
+                rocke_value_t* idx[2];
+                rocke_mfma_atom_lane_to_output(b, atom, grid->lane, i, &row_in_atom, &col_in_atom);
+                /* Transposed: LDS row = GEMM-N, column = GEMM-M. */
+                idx[0] = rocke_b_add(b, tile_n_base, col_in_atom);
+                idx[1] = rocke_b_add(b, tile_m_base, row_in_atom);
+                rocke_b_smem_store_vN(b, c_smem, idx, 2, elems[i], 1);
+            }
+        }
+    }
+    rocke_b_sync(b);
+
+    threads = rocke_warp_grid_block_size(grid);
+    sx = epi->m_major_x ? epi->m_major_x : 1;
+    if(sx > 1 && ((sv % sx) || (grid->tile_n % sx)))
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "m_major_x %d must divide m_major_vec %d and tile_n %d",
+                        sx,
+                        sv,
+                        grid->tile_n);
+        return;
+    }
+    q = sv / sx; /* GEMM-M positions per stored vector */
+    if(grid->tile_m % q)
+    {
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "%d positions per vector do not divide tile_m %d", q, grid->tile_m);
+        return;
+    }
+    m_vecs = grid->tile_m / q;
+    total = (grid->tile_n / sx) * m_vecs;
+    vecs_per_thread = (total + threads - 1) / threads;
+    c_threads = rocke_b_const_i32(b, threads);
+    c_m_vecs = rocke_b_const_i32(b, m_vecs);
+    c_total = rocke_b_const_i32(b, total);
+    c_elem_bytes = rocke_b_const_i32(b, 2);
+    oob_sentinel = rocke_b_const_i32(b, ROCKE_EPI_OOB_SENTINEL);
+    for(e = 0; e < vecs_per_thread; ++e)
+    {
+        rocke_value_t* vec_idx
+            = rocke_b_add(b, rocke_b_mul(b, rocke_b_const_i32(b, e), c_threads), grid->tid);
+        rocke_value_t* in_tile = NULL;
+        rocke_value_t* row;
+        rocke_value_t* col_v;
+        rocke_value_t* col;
+        rocke_value_t* m_val;
+        rocke_value_t* n_val;
+        rocke_value_t* ok;
+        rocke_value_t* valid = NULL;
+        rocke_value_t* off_elems;
+        rocke_value_t* off_bytes;
+        rocke_value_t* safe;
+        rocke_value_t* v;
+        if(total % threads)
+        {
+            /* Clamp the LDS index of a thread past the tile's last vector (its
+             * store is masked below) so its read stays inside the tile. */
+            in_tile = rocke_b_cmp_lt(b, vec_idx, c_total);
+            vec_idx = rocke_b_select(b, in_tile, vec_idx, rocke_b_const_i32(b, 0));
+        }
+        row = rocke_b_div(b, vec_idx, c_m_vecs);
+        if(sx > 1)
+            row = rocke_b_mul(b, row, rocke_b_const_i32(b, sx));
+        col_v = rocke_b_mod(b, vec_idx, c_m_vecs);
+        col = (q > 1) ? rocke_b_mul(b, col_v, rocke_b_const_i32(b, q)) : col_v;
+        m_val = rocke_b_add(b, grid->block_m_off, col);
+        n_val = rocke_b_add(b, grid->block_n_off, row);
+        ok = rocke_direct_epilogue_bounds_check(b, m_val, n_val, bounds_m, bounds_n, 1);
+        if(in_tile != NULL)
+            ok = (ok != NULL) ? rocke_b_land(b, ok, in_tile) : in_tile;
+        off_elems = addr_fn(b, m_val, n_val, &valid, addr_user);
+        if(ok != NULL && valid != NULL)
+            ok = rocke_b_land(b, ok, valid);
+        else if(ok == NULL)
+            ok = valid;
+        off_bytes = rocke_b_mul(b, off_elems, c_elem_bytes);
+        safe = (ok != NULL) ? rocke_b_select(b, ok, off_bytes, oob_sentinel) : off_bytes;
+        if(sx > 1)
+        {
+            rocke_value_t* runs[8];
+            rocke_value_t* comps[8];
+            int x, i, nc = 0;
+            for(x = 0; x < sx; ++x)
+            {
+                rocke_value_t* idx[2];
+                idx[0] = rocke_b_add(b, row, rocke_b_const_i32(b, x));
+                idx[1] = col;
+                runs[x] = rocke_b_smem_load_vN(b, c_smem, idx, 2, _lds_dtype, q);
+            }
+            for(i = 0; i < q; ++i)
+                for(x = 0; x < sx; ++x)
+                    comps[nc++] = rocke_b_vec_extract(b, runs[x], i);
+            v = rocke_b_vec_pack(b, comps, nc, _lds_dtype);
+        }
+        else
+        {
+            rocke_value_t* idx[2];
+            idx[0] = row;
+            idx[1] = col;
+            v = rocke_b_smem_load_vN(b, c_smem, idx, 2, _lds_dtype, sv);
+        }
+        if(sv == 1)
+        {
+            rocke_value_t* h = rocke_b_vec_extract(b, v, 0);
+            if(_bf16_out)
+                rocke_b_buffer_store_bf16(b, d_rsrc, safe, rocke_b_const_i32(b, 0), h);
+            else
+                rocke_b_buffer_store_f16(b, d_rsrc, safe, rocke_b_const_i32(b, 0), h);
+        }
+        else if(_bf16_out)
+            rocke_b_buffer_store_vN_bf16(b, d_rsrc, safe, rocke_b_const_i32(b, 0), v, sv / 2);
+        else
+            rocke_b_buffer_store_vN_f16(b, d_rsrc, safe, rocke_b_const_i32(b, 0), v, sv / 2);
+    }
 }
 
 void rocke_cshuffle_epilogue_store(rocke_ir_builder_t* b,
@@ -426,6 +650,18 @@ void rocke_cshuffle_epilogue_store(rocke_ir_builder_t* b,
     if(!rocke_warp_grid_is_bound(grid))
     {
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "CShuffleEpilogue: grid must be bound first");
+        return;
+    }
+    if(epi->atom == NULL && epi->mma_op == NULL)
+    {
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "CShuffleEpilogue: must set either atom (MFMA) or mma_op (WMMA)");
+        return;
+    }
+    if(epi->m_major_vec)
+    {
+        cshuffle_epilogue_store_m_major(
+            b, epi, accs, num_accs, addr_fn, addr_user, d_rsrc, bounds_m, bounds_n);
         return;
     }
 
