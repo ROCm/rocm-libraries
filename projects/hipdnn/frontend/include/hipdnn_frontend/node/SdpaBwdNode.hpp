@@ -340,6 +340,31 @@ public:
                                               "data type"));
         }
 
+        // Rule 12b: a dense Stats is the forward pass's [B, H_q, S_q, 1], or the rank-3
+        // [B, H_q, S_q] form hipDNN also accepts, taken from Q. A ragged Stats may use any
+        // layout its ragged container accepts, so only its presence is checked.
+        const auto& statsDims = stats->get_dim();
+        if(!statsDims.empty() && !stats->has_ragged_offset())
+        {
+            const std::vector<int64_t> expectedStats4D = {qDims[0], qDims[1], qDims[2], 1};
+            const std::vector<int64_t> expectedStats3D = {qDims[0], qDims[1], qDims[2]};
+            if(statsDims != expectedStats4D && statsDims != expectedStats3D)
+            {
+                const auto join = [](const std::vector<int64_t>& dims) {
+                    std::string text = "[";
+                    for(size_t i = 0; i < dims.size(); ++i)
+                    {
+                        text.append(i == 0 ? "" : ", ").append(std::to_string(dims[i]));
+                    }
+                    return text.append("]");
+                };
+                return {ErrorCode::INVALID_VALUE,
+                        "SdpaBwdNode: Stats dims must be [B, H_q, S_q, 1] = "
+                            + join(expectedStats4D) + " or [B, H_q, S_q] = " + join(expectedStats3D)
+                            + " from Q, got " + join(statsDims)};
+            }
+        }
+
         // Rule 13: as in cuDNN, the last dimension of each input is contiguous. Stats is held
         // to it only at rank 4 ([B, H, Sq, 1]): the rank-3 and ragged forms that hipDNN also
         // accepts are left unchecked.
