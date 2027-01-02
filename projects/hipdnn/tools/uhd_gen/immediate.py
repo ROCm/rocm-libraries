@@ -20,6 +20,7 @@ from .correctness import (
 )
 from .features import UnseenCategoryError, evaluate_feature_maps, signature_references
 from .corpus_io import read_corpus_frame
+from .progress import Phase
 from .provenance import (
     FEATURE_SEMANTICS_REVISION,
     compare_provenance,
@@ -853,7 +854,11 @@ def evaluate_immediate(
             _static_engine_rank(int(row["engine"])),
         )
 
-    for key, group in held_out.groupby(list(grouping.columns), sort=True):
+    problems = held_out.groupby(list(grouping.columns), sort=True)
+    # The `evaluate` phase (progress.py): problems scored of those held out.
+    evaluating = Phase("evaluate", problems.ngroups, "problem").start()
+    for done, (key, group) in enumerate(problems):
+        evaluating.advance(done)
         picked = min((row for _, row in group.iterrows()), key=runtime_rank)
         best = float(
             group[label].max() if metric.objective == "max" else group[label].min()
@@ -881,6 +886,7 @@ def evaluate_immediate(
                 "immediate_selection_regret": regret,
             }
         )
+    evaluating.end(problems.ngroups)
     rows_per_engine = held_out.groupby("engine_name")[predicted_column]
     status = (
         "COMPROMISED"
