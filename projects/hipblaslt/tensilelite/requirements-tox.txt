@@ -9,7 +9,7 @@ colorama==0.4.6
     # via tox
 distlib==0.4.3
     # via virtualenv
-filelock==3.25.2
+filelock==4.1.0
     # via
     #   python-discovery
     #   tox
