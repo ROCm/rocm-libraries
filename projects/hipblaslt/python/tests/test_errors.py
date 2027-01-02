@@ -2,61 +2,24 @@
 # SPDX-License-Identifier: MIT
 """Every hipblasStatus_t value becomes a HipblasLtError that names it.
 
-In a source checkout (as in CI) the values come from the checkout's own hipblas-common.h, so a PR
-that adds a status fails here until status.hpp maps it, even when the installed ROCm predates it.
-Otherwise they come from the hipblas-common.h the bindings were built against.
+The statuses are Python's Status, which is bound from the same table that names them in errors.
+tests/test_enums.py checks that table against the header.
 """
-
-import re
-from pathlib import Path
 
 import pytest
 
 import hipblaslt
-from hipblaslt import _build_info
 
-_RELATIVE = Path("hipblas-common") / "hipblas-common.h"
-_IN_TREE = (
-    Path(__file__).resolve().parents[4]
-    / "projects/hipblas-common/library/include"
-    / _RELATIVE
-)
-_HEADER = str(
-    _IN_TREE
-    if _IN_TREE.is_file()
-    else Path(_build_info.HIPBLAS_COMMON_INCLUDE_DIR) / _RELATIVE
-)
-_ENUM = re.compile(r"typedef\s+enum\s*\{(?P<body>[^}]*)\}\s*hipblasStatus_t\s*;", re.S)
-_VALUE = re.compile(r"\b(HIPBLAS_STATUS_\w+)\s*=\s*(\d+)")
+_ERRORS = [s for s in hipblaslt._core.Status if s != hipblaslt._core.Status.SUCCESS]
 
 
-def _statuses() -> list[tuple[str, int]]:
-    with open(_HEADER, encoding="utf-8", errors="replace") as f:
-        m = _ENUM.search(f.read())
-    assert m, f"no hipblasStatus_t enum in {_HEADER}"
-    body = re.sub(r"/\*.*?\*/|//[^\n]*", "", m.group("body"), flags=re.S)
-    return [(name, int(value)) for name, value in _VALUE.findall(body)]
-
-
-STATUSES = _statuses()
-
-
-def test_header_parse_found_the_statuses():
-    # Guards against a parser that finds nothing and makes the parametrized test vacuous.
-    names = {n for n, _ in STATUSES}
-    assert {"HIPBLAS_STATUS_SUCCESS", "HIPBLAS_STATUS_INVALID_VALUE"} <= names
-    assert len(STATUSES) >= 12
-
-
-@pytest.mark.parametrize(
-    "name,value", [s for s in STATUSES if s[1] != 0], ids=lambda s: str(s)
-)
-def test_status_raises_with_its_name(name, value):
+@pytest.mark.parametrize("status", _ERRORS, ids=lambda s: s.name)
+def test_status_raises_with_its_name(status):
     with pytest.raises(hipblaslt.HipblasLtError) as excinfo:
-        hipblaslt._core._raise_test_status(value)
+        hipblaslt._core._raise_test_status(int(status))
     message = str(excinfo.value)
-    assert name in message
-    assert f"({value})" in message
+    assert f"HIPBLAS_STATUS_{status.name}" in message
+    assert f"({int(status)})" in message
     assert "_raise_test_status" in message
 
 

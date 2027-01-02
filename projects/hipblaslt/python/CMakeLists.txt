@@ -117,6 +117,8 @@ if(NOT HIPBLASLT_PY_HIPBLAS_COMMON_INCLUDE_DIR)
     message(FATAL_ERROR "Can't find hipblas-common/hipblas-common.h next to hipBLASLt or in "
                         "${HIPBLASLT_PY_ROCM}/include.")
 endif()
+# hipblaslt.h includes HIP's headers, which can live in yet another prefix.
+set(HIPBLASLT_PY_HIP_INCLUDE_DIRS "$<TARGET_PROPERTY:hip::host,INTERFACE_INCLUDE_DIRECTORIES>")
 if(WIN32)
     set(HIPBLASLT_PY_BUILD_BIN_DIR "${HIPBLASLT_PY_ROCM}/bin")
 else()
@@ -125,6 +127,7 @@ endif()
 
 nanobind_add_module(_core NB_SUPPRESS_WARNINGS
     "${CMAKE_CURRENT_SOURCE_DIR}/csrc/module.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/csrc/enums.cpp"
 )
 # hipBLASLt's headers first: hip::host's include directory may hold an older hipBLASLt.
 target_include_directories(_core BEFORE PRIVATE "${HIPBLASLT_PY_BUILD_INCLUDE_DIR}")
