@@ -24,7 +24,18 @@ Review the :ref:`architecture` and :ref:`backend-architecture` topics for contex
 Plugin types
 ============
 
-Kernel engine plugins provide the actual kernel implementations for operations. They contain the compute kernels that execute on the target hardware (GPUs).
+hipDNN supports two dynamically loaded plugin types plus a declarative kernel-ingestion path:
+
+- **Kernel engine plugins** (``hipdnn_plugins/engines/``): Provide compute kernels and execution plans for hipDNN operations. Engine plugins implement ``EnginePluginApi.h`` (current C ABI version ``1.7.0``) and are discovered from ``hipdnn_plugins/engines/`` or ``HIPDNN_PLUGIN_DIR``.
+- **Heuristic plugins** (``hipdnn_plugins/heuristics/``): Provide custom engine selection and ranking policies for the heuristic outer loop. Heuristic plugins implement ``HeuristicsPluginApi.h`` (current C ABI version ``0.1.0``), are loaded from ``hipdnn_plugins/heuristics/`` by default, and can be redirected with ``HIPDNN_HEURISTIC_PLUGIN_DIR`` or ``hipdnnSetHeuristicPluginPaths_ext()``. Each heuristic plugin must declare a unique policy ID and policy name.
+- **Kernel Ingestor descriptors**: Providers built with ``HIPDNN_ENABLE_KERNEL_INGESTOR`` (such as :ref:`hip-kernel-provider`) can register engines declaratively from JSON descriptor trees without writing per-kernel C++ boilerplate:
+
+  - **UKD** (Universal Kernel Descriptor): Kernel binary/code-object metadata and launch signature.
+  - **UMD** (Universal Mapping Descriptor): Maps graph tensor/attribute inputs to kernel arguments.
+  - **UED** (Universal Engine Descriptor): Declares an engine's identity, graph match (native C++ symbol or declarative ``nodes`` pattern), knobs, and numerical/behavior notes.
+  - **UHD** (Universal Heuristic Descriptor): Trained performance prediction models for ``ModeA`` / ``ModeB`` ranking.
+
+  Descriptor discovery is controlled by ``HIPDNN_DESCRIPTOR_DIR`` (replaces the provider's shipped tree), ``HIPDNN_DESCRIPTOR_RUNTIME_DIR`` and ``HIPDNN_DESCRIPTOR_PATH`` (additive roots), and ``HIPDNN_DISABLE_ENGINES`` (skips named engines). See :ref:`variables` for details.
 
 SDK libraries
 =============
@@ -52,10 +63,10 @@ The FlatBuffers SDK contains the FlatBuffers schemas, generated headers, and gra
 Plugin SDK (``plugin_sdk``)
 ---------------------------
 
-The Plugin SDK contains the plugin API and utilities needed to create a plugin that hipDNN can consume. It includes:
+The Plugin SDK contains the plugin API and utilities needed to create a plugin that hipDNN can consume. See :ref:`plugin-sdk-api` for the full API reference. It includes:
 
-- Plugin interface definitions.
-- Base classes for engine implementation.
+- Plugin interface definitions (``PluginApi.h``, ``EnginePluginApi.h``, ``HeuristicsPluginApi.h``).
+- Base classes for engine implementation and kernel ingestion.
 - Utilities for plugin development.
 
 Test SDK (``test_sdk``)
@@ -244,8 +255,35 @@ Optional prediction exports
 
 hipDNN looks each of the following entry points up when the plugin loads. Every one is optional. Where an entry point accepts ``HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE`` as an answer, that answer is treated exactly like a missing export; what hipDNN then reports differs per entry point, as each item states. The declarations and full contracts are in ``EnginePluginApi.h`` and ``HeuristicsPluginApi.h``.
 
-Engine plugins (engine plugin API 1.5.0)
+Engine plugins (engine plugin API 1.7.0)
 ----------------------------------------
+
+The current Engine Plugin C ABI version is ``1.7.0`` (``HIPDNN_ENGINE_API_VERSION`` in ``hipdnn_plugin_sdk/engine_api_version.h``). Minor versions are backward compatible; hipDNN checks the plugin's reported API version against graph-level feature gates defined in ``PluginVersionConstants.hpp``:
+
+.. list-table::
+   :widths: 1 5
+   :header-rows: 1
+
+   * - Min API version
+     - Gated capability / additive ABI surface
+   * - ``1.0.0``
+     - Baseline Engine Plugin C ABI (``K_ENGINE_PLUGIN_API_VERSION_BASELINE``).
+   * - ``1.1.0``
+     - Runtime override-shape execution (``K_OVERRIDE_EXECUTE_MIN_API_VERSION``).
+   * - ``1.2.0``
+     - Runtime pass-by-value scalar tensors (``K_PASS_BY_VALUE_MIN_API_VERSION``).
+   * - ``1.3.0``
+     - Ragged tensors and non-default tensor byte alignment (``K_RAGGED_TENSOR_MIN_API_VERSION``, ``K_TENSOR_ATTRIBUTE_ALIGNMENT_MIN_VERSION``).
+   * - ``1.4.0``
+     - Non-default ragged offset multiplier (``K_RAGGED_OFFSET_MULTIPLIER_MIN_VERSION``) and plugin-reported engine names (``hipdnnEnginePluginGetEngineName``).
+   * - ``1.5.0``
+     - Optional UHD prediction and candidate enumeration exports (``hipdnnEnginePluginEnumerateCandidates``, ``hipdnnEnginePluginGetPrediction``).
+   * - ``1.6.0``
+     - SDPA forward ``cu_seq_len_q`` / ``cu_seq_len_kv`` support (``K_CU_SEQ_LEN_MIN_API_VERSION``).
+   * - ``1.7.0``
+     - SDPA backward extensions: ``dSink``, RNG dump, and deterministic execution (``K_SDPA_BWD_EXTENSIONS_MIN_API_VERSION``).
+
+The following optional prediction entry points were introduced in engine plugin API ``1.5.0``:
 
 - ``hipdnnEnginePluginEnumerateCandidates`` returns one page of the engine's matched catalog in the ``candidate_page`` of a serialized ``EngineDetails``. Explicit knob settings in the engine config restrict the catalog. ``offset`` is zero-based and must not exceed the total count; ``limit`` must be in ``[1, 10000]``. Candidate IDs are non-empty and unique, and their order is stable across calls and independent of ranking. A page must hold exactly ``min(limit, total_count - offset)`` candidates and echo the requested engine ID and ``offset``; hipDNN rejects any other page with ``HIPDNN_STATUS_PLUGIN_ERROR``. An empty page is therefore a successful answer: at ``offset`` 0 it means the engine has no candidates (``total_count`` is 0), and at ``offset`` equal to ``total_count`` it means the catalog is exhausted. A missing export or ``HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE`` makes the candidate query fail with ``HIPDNN_STATUS_NOT_SUPPORTED`` instead, and any other failure status with ``HIPDNN_STATUS_PLUGIN_ERROR``. Free a successful response with ``hipdnnEnginePluginDestroyEngineDetails``.
 - ``hipdnnEnginePluginGetPrediction`` describes (``evaluate`` = 0) or evaluates (``evaluate`` = 1) a UHD prediction for an engine (``HIPDNN_ENGINE_PREDICTION_ENGINE``, tuning off) or for one exact configuration (``HIPDNN_ENGINE_PREDICTION_CONFIGURATION``, complete knob settings). It must not benchmark, tune, or run GPU work, and a missing prediction never changes applicability. The result's metric is always the engine config's ranking metric (``tflops`` when empty); an engine with no model for that metric reports ``UNAVAILABLE``, and an unregistered metric is ``HIPDNN_PLUGIN_STATUS_BAD_PARAM``. Free the serialized ``EnginePrediction`` with ``hipdnnEnginePluginDestroyEngineDetails``; it is left empty on failure. A missing export or ``HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE`` reaches the caller as an ``UNAVAILABLE`` prediction whose reason says the engine exposes no prediction capability, so the status alone does not tell it apart from an engine with no model for the metric. Any other failure status, and a malformed or inconsistent response, reaches the caller as an ``INVALID`` prediction rather than an error.
@@ -513,8 +551,6 @@ This function uses a two-call pattern:
 
   .. code:: cpp
 
-    hipdnnGetLoadedEnginePluginPaths_ext(handle, &num_plugins, nullptr, &max_len);
-
     std::vector<std::vector<char>> buffers(num_plugins, std::vector<char>(max_len));
     std::vector<char*> ptrs;
     ptrs.reserve(num_plugins);
@@ -585,7 +621,7 @@ The internal integration tests are typically simple tests to ensure that the plu
     - **Smoke**: These tests are designed to test features using the smallest possible shape and run quickly (the combined smoke test run time must be under 5 mins).
     - **Full**: These tests can contain regression shapes, large shapes, or slow shapes.
 
-External integrations tests use an external integration test executable written to load plugins and perform end-to-end verification of graph operations using the plugin. For details on how to use the external integration test harness see `Integration Tests <https://github.com/ROCm/rocm-libraries/blob/develop/dnn-providers/integration-tests/docs/README.md>`_ in the hipDNN repo.
+External integration tests use a cross-provider test executable (``hipdnn_integration_tests``) that loads plugins, runs end-to-end graph bundles, and validates each engine's declared ``.support.json`` support claims. For details on bundles, sweeps, and support claims, see `Integration Tests <https://github.com/ROCm/rocm-libraries/blob/develop/dnn-providers/integration-tests/docs/README.md>`_ in the hipDNN repository.
 
 .. note::
 

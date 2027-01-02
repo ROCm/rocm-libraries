@@ -9,13 +9,13 @@ hipDNN high-level architecture
 ******************************
 
 hipDNN has a plugin-based architecture that allows contributors and users to extend it without modifying the core library.
-hipDNN supports engine plugins, which provide kernels to solve graphs.
+hipDNN supports both **engine plugins**, which provide kernels to solve graphs, and **heuristic plugins**, which rank and select among applicable engines and configurations.
 
 The hipDNN library is structured as three primary components:
 
-- **Frontend**: The hipDNN frontend is a header-only C++ library that provides an industry standard API for interacting with hipDNN. The frontend wraps the backend C API to provide a more user-friendly C++ interface, encapsulating much of the detail required when creating graphs using the backend API.
-- **Backend**: The hipDNN backend is a shared library that provides a C API for hipDNN. The backend is the core component of hipDNN. It acts as a plugin loader and manager, connecting problems to engines optimized to solve them. See :ref:`backend-architecture` for a more granular breakdown of the system architecture and the backend API.
-- **Engine plugins**: The hipDNN engine provider plugins are shared libraries responsible for matching the operations they provide to graphs and executing the operations on the supported hardware. Plugins will continue to be added over time to provide additional operational support or performance improvements. See :ref:`plugin-support` for more information.
+- **Frontend**: The hipDNN frontend is a header-only C++ library (``hipdnn_frontend``) that provides an industry-standard API for interacting with hipDNN, plus a runtime-loaded backend mode (``hipdnn_frontend_dynamic``), Python bindings (Tech Preview), and an optional cuDNN compatibility layer. The frontend wraps the backend C API to provide a user-friendly interface.
+- **Backend**: The hipDNN backend is a shared library that provides a C API for hipDNN. The backend is the core component of hipDNN. It acts as a plugin and heuristics manager, connecting problems to engines optimized to solve them. See :ref:`backend-architecture` for a more granular breakdown of the system architecture and the backend API.
+- **Plugins**: Engine provider plugins (``miopen-provider``, ``hipblaslt-provider``, ``hip-kernel-provider``, and custom plugins) match operations to graphs and execute them on supported hardware, while heuristic plugins provide pluggable engine-ranking policies. See :ref:`plugin-support` and :ref:`autotune-and-heuristics` for more information.
 
 The frontend API defines tensors and attaches them to operational nodes on a graph. The graph is then lowered through the backend APIs, where each plugin's engine examines it to determine a match, at which point an execution plan is established with the preferred matched engine.
 The frontend then allocates memory and populates the data used by the graph, which is then dispatched to the selected plugin's engine to run.
@@ -40,10 +40,10 @@ The frontend provides a user-friendly C++ interface to hipDNN, wrapping the lowe
 
 Key characteristics:
 
-- **Header-only C++ library**: There are no compiled libraries, which simplifies integration.
-- **Dependencies**: The frontend is dependent on the :ref:`backend` and :ref:`data`.
-- **Purpose**: It provides the API for users consuming hipDNN.
-- **Expected usage**: The frontend should be consumed as a header-only dependency in user projects.
+- **Header-only C++ library**: There are no compiled frontend libraries, which simplifies integration.
+- **Direct or runtime-loaded backend**: Link ``hipdnn_frontend`` for a direct link dependency on ``libhipdnn_backend``, or ``hipdnn_frontend_dynamic`` (``HIPDNN_FRONTEND_RUNTIME_LOAD_BACKEND``) to load ``libhipdnn_backend`` at runtime.
+- **Dependencies**: The frontend depends on :ref:`backend` and :ref:`data`.
+- **Purpose**: Provides the API for C++ and Python users consuming hipDNN, as well as the optional ``cudnn_compatibility`` shim.
 
 Frontend architecture
 ~~~~~~~~~~~~~~~~~~~~~
@@ -64,7 +64,14 @@ The central abstraction in the frontend is the ``Graph`` class, which:
 Nodes
 ^^^^^
 
-Nodes represent individual operations within a graph (for example, ``BatchnormNode`` and ``PointwiseNode``).
+Nodes represent individual operations within a graph. Current node families include:
+
+- Convolution: ``ConvolutionFpropNode``, ``ConvolutionDgradNode``, ``ConvolutionWgradNode``
+- Normalization: ``BatchnormNode``, ``BatchnormInferenceNode``, ``BatchnormInferenceNodeVarianceExt``, ``BatchnormBackwardNode``, ``LayerNormNode``, ``LayernormBackwardNode``, ``RMSNormNode``, ``RMSNormBackwardNode``
+- Attention: ``SdpaFwdNode``, ``SdpaBwdNode``
+- Matrix multiplication & MoE: ``MatmulNode``, ``MoeGroupedMatmulNode``, ``MoeGroupedMatmulBwdNode``
+- Quantization: ``BlockScaleQuantizeNode``, ``BlockScaleDequantizeNode``
+- Elementwise, reduction, resampling & custom: ``PointwiseNode``, ``ReductionNode``, ``ResampleFwdNode``, ``ResampleBwdNode``, ``CustomOpNode``
 
 - Nodes encapsulate their specific attributes and tensor connections.
 - The frontend uses the backend API to convert the graph to backend descriptors for engine consumption.
@@ -78,10 +85,8 @@ Attributes
 
 Attributes configure the behavior of nodes.
 
-- Each node type has corresponding attribute classes (for example, ``Batchnorm_attributes``).
-- Attributes include operation-specific parameters like epsilon and momentum.
-
-.. _tensor-attributes:
+- Each node type has a corresponding attribute class (for example, ``BatchnormAttributes``, ``ConvolutionFpropAttributes``, ``SdpaAttributes``, ``MatmulAttributes``, ``RMSNormAttributes``).
+- Attributes include operation-specific parameters such as epsilon, momentum, padding, strides, or attention scale.
 
 TensorAttributes
 ^^^^^^^^^^^^^^^^
@@ -189,29 +194,29 @@ Key characteristics:
 Engine types
 ------------
 
-Static kernel engines
-~~~~~~~~~~~~~~~~~~~~~
+Precompiled and library-backed engines
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-- Provides precompiled kernels for specific operations.
-- Only handles specific configurations.
-- For example, :ref:`miopen-provider`.
+- Wrap established GPU libraries or precompiled kernels for specific operations (for example, :ref:`miopen-provider` and :ref:`hipblaslt`).
 - **Advantages**:
 
-  - Highly optimized for supported cases.
-  - Predictable performance.
-  - Lower compilation overhead.
+  - Predictable performance and low runtime compilation overhead.
+  - Mature solver coverage for standard operations and fusions.
 
-Dynamic kernel engines
-~~~~~~~~~~~~~~~~~~~~~~
+JIT and descriptor-driven kernel-ingestor engines
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-- Generate kernels at runtime based on graph structure.
-- Broad support: Handles general graph patterns.
-- For example, future JIT-compilation plugins.
+- Combine prebuilt ahead-of-time (AOT) code objects, HIPRTC/JIT compilation, and the **Kernel Ingestor** (Universal Kernel, Mapping, Engine, and Heuristic Descriptors — UKD/UMD/UED/UHD) used by :ref:`hip-kernel-provider`.
 - **Advantages**:
 
-  - Flexible operation fusion.
-  - Support for novel graph patterns.
-  - Adaptable to hardware capabilities.
+  - Flexible operation fusion and rapid onboarding of HIP, assembly, and FlyDSL kernels.
+  - Descriptor-driven dispatch and heuristic ranking without writing bespoke C++ boilerplate per kernel.
+
+Heuristic plugins
+~~~~~~~~~~~~~~~~~
+
+- Loaded alongside engine plugins via the Heuristic Plugin C ABI (``0.1.0``).
+- Rank applicable engines and configurations for a given graph and hardware target (see :ref:`autotune-and-heuristics`).
 
 See :ref:`develop-plugins` for information on developing and using plugins.
 

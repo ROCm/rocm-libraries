@@ -139,13 +139,12 @@ Engines that support capture
 
 These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, unless noted:
 
-- Kernel ingestor engines: ``hipkernel:Gfx950AttentionDense``, ``hipkernel:flydsl_rmsnorm``,
-  ``hipkernel:flydsl_rmsnorm_bwd``, ``hipkernel:flydsl_sdpa_cdna``,
-  ``hipkernel:flydsl_sdpa_cdna_dualwave``, and ``hipkernel:flydsl_sdpa_cdna_decode``.
+- Kernel ingestor engines: ``hipkernel:flydsl_rmsnorm``, ``hipkernel:flydsl_rmsnorm_bwd``,
+  ``hipkernel:flydsl_sdpa_cdna``, ``hipkernel:flydsl_sdpa_cdna_dualwave``, and
+  ``hipkernel:flydsl_sdpa_cdna_decode``.
 - RDNA kernel ingestor engines, verified on gfx1201, gfx1250 (``hipkernel:flydsl_sdpa_rdna_decode``),
   and, except ``hipkernel:flydsl_sdpa_aiw``, on gfx1152 on Windows: ``hipkernel:flydsl_sdpa_rdna``,
-  ``hipkernel:flydsl_sdpa_rdna_decode``, ``hipkernel:flydsl_sdpa_aiw``,
-  ``hipkernel:Gfx1151WmmaAttention``, and ``hipkernel:Gfx1151WmmaAttentionDecode``.
+  ``hipkernel:flydsl_sdpa_rdna_decode``, and ``hipkernel:flydsl_sdpa_aiw``.
 - SDPA backward kernel ingestor engines: ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950),
   ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950, gfx1101, and gfx1250), and on gfx1250:
   ``hipkernel:flydsl_sdpa_bwd_direct`` and ``hipkernel:flydsl_sdpa_bwd_decode``.

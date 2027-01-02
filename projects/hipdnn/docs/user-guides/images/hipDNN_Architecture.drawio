@@ -1,0 +1,107 @@
+<mxfile host="app.diagrams.net" agent="hipDNN docs" version="26.0.0">
+  <diagram id="hipdnn-arch" name="hipDNN Architecture">
+    <mxGraphModel dx="1100" dy="860" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="960" pageHeight="760" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Layer 1: Clients & Applications -->
+        <mxCell id="clients-grp" value="Clients &amp; Applications" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=13;fillColor=#f8fafc;strokeColor=#94a3b8;spacingTop=6;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="880" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="client-fw" value="ROCm Stack &amp; Frameworks&#xa;Training, Compilers &amp; Serving" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e0f2fe;strokeColor=#0284c7;fontSize=12;" vertex="1" parent="clients-grp">
+          <mxGeometry x="20" y="34" width="260" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="client-app" value="External C++ / Python Applications" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e0f2fe;strokeColor=#0284c7;fontSize=12;" vertex="1" parent="clients-grp">
+          <mxGeometry x="310" y="34" width="260" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="client-cudnn" value="cuDNN Compatibility Shim" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e0f2fe;strokeColor=#0284c7;fontSize=12;" vertex="1" parent="clients-grp">
+          <mxGeometry x="600" y="34" width="260" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 2: hipDNN Frontend -->
+        <mxCell id="frontend-grp" value="hipDNN Frontend" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=13;fillColor=#eff6ff;strokeColor=#2563eb;spacingTop=6;" vertex="1" parent="1">
+          <mxGeometry x="40" y="145" width="880" height="95" as="geometry" />
+        </mxCell>
+        <mxCell id="fe-cpp" value="C++ Header-Only API&#xa;(hipdnn_frontend / hipdnn_frontend_dynamic)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbeafe;strokeColor=#1d4ed8;fontSize=12;" vertex="1" parent="frontend-grp">
+          <mxGeometry x="20" y="36" width="290" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="fe-py" value="Python Frontend&#xa;(Tech Preview)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbeafe;strokeColor=#1d4ed8;fontSize=12;" vertex="1" parent="frontend-grp">
+          <mxGeometry x="335" y="36" width="245" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="fe-cudnn" value="cuDNN Compatibility Layer&#xa;(cudnn_compatibility component)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbeafe;strokeColor=#1d4ed8;fontSize=12;" vertex="1" parent="frontend-grp">
+          <mxGeometry x="605" y="36" width="255" height="46" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 3: hipDNN Backend -->
+        <mxCell id="backend-grp" value="hipDNN Backend" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=13;fillColor=#f0fdf4;strokeColor=#16a34a;spacingTop=6;" vertex="1" parent="1">
+          <mxGeometry x="40" y="275" width="880" height="95" as="geometry" />
+        </mxCell>
+        <mxCell id="be-capi" value="C API Shared Library&#xa;(libhipdnn_backend)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcfce7;strokeColor=#15803d;fontSize=12;" vertex="1" parent="backend-grp">
+          <mxGeometry x="20" y="36" width="405" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="be-mgr" value="Plugin &amp; Heuristics Manager&#xa;(Engine Discovery, Plan Creation, Autotune, Serialization)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcfce7;strokeColor=#15803d;fontSize=12;" vertex="1" parent="backend-grp">
+          <mxGeometry x="455" y="36" width="405" height="46" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 4: Runtime-Loaded Plugins -->
+        <mxCell id="plugins-grp" value="Runtime-Loaded Plugins" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=13;fillColor=#fffbeb;strokeColor=#d97706;spacingTop=6;" vertex="1" parent="1">
+          <mxGeometry x="40" y="405" width="880" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="eng-grp" value="Engine Provider Plugins" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fillColor=#fef3c7;strokeColor=#b45309;spacingTop=4;" vertex="1" parent="plugins-grp">
+          <mxGeometry x="20" y="34" width="635" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="eng-miopen" value="MIOpen Provider" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b45309;fontSize=12;" vertex="1" parent="eng-grp">
+          <mxGeometry x="15" y="32" width="140" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="eng-hipblaslt" value="hipBLASLt Provider" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b45309;fontSize=12;" vertex="1" parent="eng-grp">
+          <mxGeometry x="168" y="32" width="140" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="eng-hipkernel" value="HIP Kernel Provider&#xa;(Ingestor / ASM /&#xa;FlyDSL)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b45309;fontSize=11;" vertex="1" parent="eng-grp">
+          <mxGeometry x="321" y="32" width="152" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="eng-custom" value="Custom Engine&#xa;Plugins" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b45309;dashed=1;fontSize=12;" vertex="1" parent="eng-grp">
+          <mxGeometry x="486" y="32" width="134" height="72" as="geometry" />
+        </mxCell>
+
+        <mxCell id="heur-grp" value="Heuristic Plugins" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fillColor=#fef3c7;strokeColor=#b45309;spacingTop=4;" vertex="1" parent="plugins-grp">
+          <mxGeometry x="675" y="34" width="185" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="heur-box" value="Heuristic / Policy&#xa;Plugins" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b45309;fontSize=12;" vertex="1" parent="heur-grp">
+          <mxGeometry x="15" y="32" width="155" height="72" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 5: Shared Header-Only SDK Foundation -->
+        <mxCell id="sdk-grp" value="Header-Only SDK Foundation" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=13;fillColor=#f5f3ff;strokeColor=#7c3aed;spacingTop=6;" vertex="1" parent="1">
+          <mxGeometry x="40" y="610" width="880" height="115" as="geometry" />
+        </mxCell>
+        <mxCell id="sdk-data" value="data_sdk&#xa;(Types, Logging, Registry)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ede9fe;strokeColor=#6d28d9;fontSize=12;" vertex="1" parent="sdk-grp">
+          <mxGeometry x="20" y="38" width="190" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="sdk-fb" value="flatbuffers_sdk&#xa;(Graph &amp; Plan Schema)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ede9fe;strokeColor=#6d28d9;fontSize=12;" vertex="1" parent="sdk-grp">
+          <mxGeometry x="228" y="38" width="195" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="sdk-plugin" value="plugin_sdk&#xa;(Engine API 1.7.0 /&#xa;Heuristic API 0.1.0)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ede9fe;strokeColor=#6d28d9;fontSize=11;" vertex="1" parent="sdk-grp">
+          <mxGeometry x="441" y="38" width="215" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="sdk-test" value="test_sdk&#xa;(CPU Refs &amp; Test Utilities)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ede9fe;strokeColor=#6d28d9;fontSize=12;" vertex="1" parent="sdk-grp">
+          <mxGeometry x="674" y="38" width="186" height="60" as="geometry" />
+        </mxCell>
+
+        <!-- Connectors -->
+        <mxCell id="e1" edge="1" parent="1" source="clients-grp" target="frontend-grp" style="endArrow=classic;html=1;strokeColor=#334155;strokeWidth=2;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" edge="1" parent="1" source="frontend-grp" target="backend-grp" style="endArrow=classic;html=1;strokeColor=#334155;strokeWidth=2;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" edge="1" parent="1" source="backend-grp" target="plugins-grp" style="endArrow=classic;startArrow=classic;html=1;strokeColor=#334155;strokeWidth=2;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" edge="1" parent="1" source="plugins-grp" target="sdk-grp" style="endArrow=classic;html=1;strokeColor=#6d28d9;strokeWidth=1.5;dashed=1;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

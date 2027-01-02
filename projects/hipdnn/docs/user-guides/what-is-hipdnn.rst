@@ -16,7 +16,9 @@ hipDNN provides an interface that follows established deep learning conventions 
 
 .. note::
 
-  hipDNN is in beta. Running production workloads is not recommended.
+  hipDNN is currently in **Tech Preview**. If you encounter issues or unexpected behavior, please report them on `GitHub Issues <https://github.com/ROCm/rocm-libraries/issues/new/choose>`_.
+
+  hipDNN is included in **ROCm 10.0 and later**. Because hipDNN is under rapid development, upgrade to the latest ROCm release for the newest operations, engines, and fixes.
 
 hipDNN and the ROCm ecosystem
 =============================
@@ -28,39 +30,94 @@ hipDNN and the ROCm ecosystem
    * - Layer
      - Component
      - Function
-   * - Framework
-     - PyTorch/TensorFlow
-     - The high-level AI tools developers use.
+   * - Framework / serving
+     - AI frameworks and serving stacks
+     - High-level training frameworks, ML compilers, and inference engines (such as PyTorch, JAX/XLA, vLLM, or SGLang) that target hipDNN.
    * - Interface
      - **hipDNN**
-     - The portable API for deep learning operations.
+     - Portable graph-based C++ and Python API (plus cuDNN compatibility layer) for deep learning operations.
    * - Engine selection and execution
-     - Engine provider plugins
-     - Matches fused graph operations with engines for optimized performance.
+     - Engine provider & heuristic plugins
+     - Matches fused graph operations with backend engines and ranks candidates for execution.
    * - Runtime
      - HIP
-     - The translation layer between C++ and the GPU hardware.
+     - Translation layer between C++ and AMD GPU hardware.
    * - Hardware
      - AMD Instinct™ / Radeon™
-     - The physical GPU.
+     - Physical AMD GPU hardware.
 
 Features
 ========
 
-- **Graph-based API**: Operations are expressed as computational graphs rather than individual function calls, enabling optimization opportunities.
-- **Plugin architecture**: Backend kernel engines are implemented through plugins, allowing extensibility without modifying the core library.
-- **Increased performance through fusion**: Multiple operations can be fused into single kernels for better performance.
-- **Industry-standard API**: Provides a familiar interface that matches established deep learning library conventions.
+- **Graph-based API**: Express operations as computational graphs—covering convolution (fprop, dgrad, wgrad), normalization (batchnorm, layer norm, RMSNorm), scaled dot-product attention (SDPA forward and backward), matrix multiplication (matmul), MoE grouped matmul, block-scale MX quantization and dequantization, pointwise, reduction, resample, and custom operations.
+- **Plugin architecture**: Engine provider plugins and heuristic plugins load at runtime without modifying the core library.
+- **Fusion and execution optimization**: Multiple operations can be fused into single kernels, with support for engine configuration knobs, autotuning, heuristic engine ranking, compiled-plan serialization, and ``hipGraph`` stream capture.
+- **Multiple entry points**: Provides a header-only C++ frontend (including a runtime-loaded backend mode), a Python frontend (Tech Preview), and a cuDNN compatibility layer (see :ref:`migrate-cudnn`).
 
 Components
 ==========
 
-- **Frontend**: A header-only C++ library that provides the industry-standard API for interacting with hipDNN. The frontend wraps the backend C API to provide a more user-friendly C++ interface.
-- **Backend**: A shared library that provides a C API for hipDNN. The backend is the core component of hipDNN. It acts as a plugin loader and manager, connecting problems to engines (provided via plugins) that can solve them.
-- **SDKs**: Header-only libraries that provide shared utilities and interfaces. hipDNN provides four SDKs: the Data SDK (shared types, tensor and memory utilities), FlatBuffers SDK (graph schemas and data structures), Plugin SDK (plugin API and utilities), and Test SDK (testing utilities and CPU reference implementations).
-- **Plugins**: Plugins provide additional operational support or performance improvements.
+- **Frontend**: A header-only C++ library (``hipdnn_frontend`` / ``hipdnn_frontend_dynamic``) that wraps the backend C API, plus the Python frontend bindings (Tech Preview) and optional ``cudnn_compatibility`` headers.
+- **Backend**: A shared library (``libhipdnn_backend``) that provides a stable C API and acts as the plugin and heuristics manager, matching graphs to engines and orchestrating execution.
+- **SDKs**: Four header-only libraries providing shared utilities and interfaces: Data SDK (shared types, tensor and memory utilities, logging, engine registry), FlatBuffers SDK (graph and plan schemas), Plugin SDK (engine and heuristic plugin C ABIs and base classes), and Test SDK (testing utilities and CPU reference implementations).
+- **Plugins**: Runtime-loaded engine provider plugins and heuristic plugins.
 
 Engine provider plugins
 =======================
 
-hipDNN operations are implemented through provider plugins. Each provider plugin provides its own set of supported operations. See :ref:`plugin-support` for more information.
+hipDNN ships three in-repo engine provider plugins:
+
+- **MIOpen Provider** (``miopen-provider``): Convolution, batchnorm, and fused normalization/activation engines backed by MIOpen.
+- **hipBLASLt Provider** (``hipblaslt-provider``): Matrix multiplication, epilogue fusion, and block-scale MX GEMM engines backed by hipBLASLt.
+- **HIP Kernel Provider** (``hip-kernel-provider``): Descriptor-driven kernel-ingestor, assembly, and FlyDSL engines (see :ref:`hip-kernel-provider`).
+
+See :ref:`plugin-support` for the full operation support matrix.
+
+Component versions
+==================
+
+hipDNN components are versioned independently (following RFC 0005); the umbrella ``projects/hipdnn`` project is intentionally unversioned.
+
+.. list-table::
+   :widths: 4 2 6
+   :header-rows: 1
+
+   * - Component
+     - Version
+     - Notes
+   * - ``hipdnn_frontend``
+     - ``0.7.0``
+     - Header-only C++ frontend library
+   * - ``hipdnn_backend``
+     - ``0.6.0``
+     - Core C API shared library
+   * - ``hipdnn_data_sdk``
+     - ``0.2.1``
+     - Shared types, logging, and engine name registry
+   * - ``hipdnn_flatbuffers_sdk``
+     - ``0.3.0``
+     - FlatBuffers graph and plan schemas
+   * - ``hipdnn_plugin_sdk``
+     - ``1.2.0``
+     - Plugin interfaces and helpers
+   * - ``hipdnn_test_sdk``
+     - ``0.5.0``
+     - CPU reference implementations and test utilities
+   * - Engine Plugin C ABI
+     - ``1.7.0``
+     - ``engine_api_version.h``
+   * - Heuristic Plugin C ABI
+     - ``0.1.0``
+     - ``heuristic_api_version.h``
+   * - ``miopen-provider``
+     - ``0.2.0``
+     - MIOpen engine provider plugin
+   * - ``hipblaslt-provider``
+     - ``0.2.0``
+     - hipBLASLt engine provider plugin
+   * - ``hip-kernel-provider``
+     - ``0.3.0``
+     - HIP Kernel engine provider plugin
+   * - ``hipdnn-frontend`` (Python wheel)
+     - ``0.2.0``
+     - Python ``>=3.12`` bindings (Tech Preview)

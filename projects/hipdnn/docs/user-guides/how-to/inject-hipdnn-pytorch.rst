@@ -90,15 +90,15 @@ Verify the environment is wired up without running a model:
 
 .. note::
 
-  hipDNN is an early-release library, and default builds ship a deliberately limited set
-  of providers and engines. The engine plugin this layer loads comes from
-  ``hip-kernel-provider``, which is not part of the default or "supported" build presets,
-  and the engine that serves ``F.linear`` / ``F.rms_norm`` /
-  ``F.scaled_dot_product_attention`` is gated behind its own build option. As a result,
-  ``provider_ready()`` can return ``True`` while nothing routes, simply because the loaded
-  build doesn't yet cover these operations. Turning that coverage on takes a custom build;
-  the ``hipdnn_torch`` README's "Getting a provider with the operations this layer needs"
-  section describes what the provider must supply.
+  hipDNN is currently a **Tech Preview**, and default builds ship a focused set of
+  providers and engines. The engine plugin this layer loads comes from
+  :ref:`hip-kernel-provider` (``hip-kernel-provider``), which is not enabled in all
+  default build presets, and the engines that serve ``F.linear``, ``F.rms_norm``, and
+  ``F.scaled_dot_product_attention`` may require specific build options. As a result,
+  ``provider_ready()`` can return ``True`` while calls fall back to native PyTorch if the
+  loaded build does not cover those operations. See the ``hipdnn_torch`` README's
+  "Getting a provider with the operations this layer needs" section for the required
+  provider build configuration.
 
 Applicability and limitations
 =============================

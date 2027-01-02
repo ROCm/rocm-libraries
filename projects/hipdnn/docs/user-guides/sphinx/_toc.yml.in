@@ -33,14 +33,20 @@ subtrees:
         title: Build and execute operation graphs
       - file: how-to/get-set-engine-knob.rst
         title: Get and set engine knob configurations
-      - file: how-to/migrate-cudnn.rst
-        title: Migrate a cuDNN project to hipDNN
+      - file: how-to/autotune-and-heuristics.rst
+        title: Autotune graphs and configure heuristics
+      - file: how-to/serialize-graphs-plans.rst
+        title: Serialize and deserialize graphs and plans
       - file: how-to/pass-by-value-tensors.rst
         title: Use pass-by-value tensors
       - file: how-to/capture-hipgraph.rst
         title: Capture hipDNN graphs in a hipGraph
+      - file: how-to/python-frontend.rst
+        title: Use the hipDNN Python frontend
       - file: how-to/inject-hipdnn-pytorch.rst
         title: Inject hipDNN into PyTorch models
+      - file: how-to/migrate-cudnn.rst
+        title: Migrate a cuDNN project to hipDNN
   - file: how-to/how-to-plugin.rst
     title: For plugin developers
     subtrees:
@@ -58,6 +64,8 @@ subtrees:
         title: MIOpen provider
       - file: reference/hipblaslt.rst
         title: hipBLASLt provider
+      - file: reference/hip-kernel-provider.rst
+        title: hip-kernel-provider
   - file: reference/environment-variables.rst
     title: Environment variables
   - file: reference/glossary.rst
@@ -78,12 +86,24 @@ subtrees:
             title: Types
           - file: reference/frontend-api/frontend-tensor-attributes.rst
             title: Tensor attributes
+          - file: reference/frontend-api/frontend-operation-attributes.rst
+            title: Operation attributes
           - file: reference/frontend-api/frontend-handle.rst
             title: Handle
           - file: reference/frontend-api/frontend-logging.rst
             title: Logging
           - file: reference/frontend-api/frontend-error.rst
             title: Error
+          - file: reference/frontend-api/frontend-plugin-paths.rst
+            title: Plugin paths
+          - file: reference/frontend-api/frontend-engine-query-types.rst
+            title: Engine query types
+          - file: reference/frontend-api/frontend-heuristic-policy-info.rst
+            title: Heuristic policy info
+          - file: reference/frontend-api/frontend-backend-library-path.rst
+            title: Backend library path
+          - file: reference/frontend-api/frontend-autotune.rst
+            title: Autotune
       - file: reference/backend-api/backend-api.rst
         title: Backend C
         subtrees:
@@ -100,6 +120,10 @@ subtrees:
             title: Heuristic type
           - file: reference/backend-api/backend-limits.rst
             title: Limits
+          - file: reference/backend-api/backend-notes.rst
+            title: Behavior and numerical notes
+          - file: reference/backend-api/backend-operation-enums.rst
+            title: Operation enums
           - file: reference/backend-api/backend-status.rst
             title: Status
           - file: reference/backend-api/backend-flatbuffer.rst
@@ -110,6 +134,8 @@ subtrees:
             title: Plugin unloading mode
       - file: reference/knob-api.rst
         title: Knobs
+      - file: reference/plugin-sdk-api/plugin-sdk-api.rst
+        title: Plugin SDK C ABI
 
 - caption: About
   entries:
