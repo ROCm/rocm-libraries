@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "f8d28a255791c90f4f5b27ae0c51101d2bc74ccbdb57a0d7442fa6f22cd4d89d",
+  "fingerprint": "c2156efc62f7463d6c2b720b3437cc09e44bcfcf2bec1f7063a8bd7bbcfe79cb",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -84,6 +84,12 @@
         },
         "attention_dense_gfx942/br_dsplit_kvs4_d128_bf16": {
           "differential_config": 123
+        },
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16": {
+          "sha256": "ef0744eb876407f621361e4a866bbe5b7589639b497401146f85d19fb1649a5c"
+        },
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16_lse": {
+          "sha256": "49fb6e9f98fb500cef2525174bda2b3f32bf88814a7a600ac12a1a1a37d0ca5b"
         },
         "attention_dense_gfx942/br_persist_d128_bf16": {
           "differential_config": 125
@@ -235,6 +241,12 @@
         "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
           "sha256": "269ac16db28de9759573e178a93bc59044e3b32d902d14e7b2b1eabb64fe4091"
         },
+        "attention_dense_gfx942/ragged_causal_sq500": {
+          "differential_config": 182
+        },
+        "attention_dense_gfx942/ragged_full_cross_197x400": {
+          "sha256": "d2055617fa56fd6e48cb449312b0ca72c54b37f5f88a627e9a9df1eefbcc101b"
+        },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "differential_config": 45
         },
@@ -340,6 +352,12 @@
         },
         "attention_dense_gfx942/br_dsplit_kvs4_d128_bf16": {
           "differential_config": 123
+        },
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16": {
+          "sha256": "299412ffba84887211370b15c38aa16e1ffc8b6b914a6b0489fa367074b15f92"
+        },
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16_lse": {
+          "sha256": "9e4ba4970138503495205c53d9f87025096fa87f6e01d44e37a936362103efdf"
         },
         "attention_dense_gfx942/br_persist_d128_bf16": {
           "differential_config": 125
@@ -491,6 +509,12 @@
         "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
           "sha256": "6937ada47fff39f64149a5495cf5b54b6b539bccd404c0f15d5d7a90eb1607e2"
         },
+        "attention_dense_gfx942/ragged_causal_sq500": {
+          "differential_config": 182
+        },
+        "attention_dense_gfx942/ragged_full_cross_197x400": {
+          "sha256": "726e71864ba248983998c288587fd017d320a577605eada550c3de348d208594"
+        },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "differential_config": 45
         },
@@ -596,6 +620,12 @@
         },
         "attention_dense_gfx942/br_dsplit_kvs4_d128_bf16": {
           "differential_config": 123
+        },
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16": {
+          "sha256": "a03b31d777ef60f96199a105fef595404c4e73c94e86a7642a23728683320068"
+        },
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16_lse": {
+          "sha256": "23dbbbe43d2956825cae4a7689e85899be9a7df7f3e95f8d7ee041fe5b6882b3"
         },
         "attention_dense_gfx942/br_persist_d128_bf16": {
           "differential_config": 125
@@ -747,6 +777,12 @@
         "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
           "sha256": "f04eb7fd9389cebea3390f912a6c5a337ce86d93d03fa779c98c91aa9f9414d1"
         },
+        "attention_dense_gfx942/ragged_causal_sq500": {
+          "differential_config": 182
+        },
+        "attention_dense_gfx942/ragged_full_cross_197x400": {
+          "sha256": "ffd157a752d1869fd9ad9cb4ca50049f3ce41d714a7250ecda1c13540df38eda"
+        },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "differential_config": 45
         },
@@ -852,6 +888,12 @@
         },
         "attention_dense_gfx942/br_dsplit_kvs4_d128_bf16": {
           "differential_config": 123
+        },
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16": {
+          "sha256": "eb46491144384d187c90aedce1682876504174729a571deafed6c45dc6f1d764"
+        },
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16_lse": {
+          "sha256": "243691d4478ec21313c686e2bd5774c026fb4aed101092e8eccc1606661bd4a1"
         },
         "attention_dense_gfx942/br_persist_d128_bf16": {
           "differential_config": 125
@@ -1002,6 +1044,12 @@
         },
         "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
           "sha256": "158fa44aa5dcf6200155a4a1acf3eb8cd64950c48a3aef0f175f25fa5ca7bd14"
+        },
+        "attention_dense_gfx942/ragged_causal_sq500": {
+          "differential_config": 182
+        },
+        "attention_dense_gfx942/ragged_full_cross_197x400": {
+          "sha256": "5c19427ad05cd9c339605494c664055961dc419d29032e40815c1c9885a763b3"
         },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "differential_config": 45

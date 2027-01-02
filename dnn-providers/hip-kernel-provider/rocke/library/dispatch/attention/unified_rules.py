@@ -45,6 +45,8 @@ from .axes import (
     axis_knob_names,
     tuning_axes,
 )
+from kernels.common.attention_dense_spec import cache_key_omitted_when_unset
+
 from .common import (
     ATTENTION_ABI_VERSION,
     DEFAULT_OFF_REDUCE_OPTIONS,
@@ -364,6 +366,7 @@ class UnifiedSpace(WavesPerEuSpace):
     def defaults(self, base, kernel):
         reduce = kernel.reduce_spec
         recorded = self.recorded(base)
+        omit = cache_key_omitted_when_unset(kernel.kernel_spec)
         return {
             "codepath": dict(self.fixed(base)),
             # The LSE output fields are outputs the caller selects, not defaults
@@ -373,7 +376,9 @@ class UnifiedSpace(WavesPerEuSpace):
             "kernel": {
                 name: value
                 for name, value in _declared_defaults(type(kernel.kernel_spec))
-                if name not in recorded and name not in _LSE_OUTPUT_FIELDS
+                if name not in recorded
+                and name not in _LSE_OUTPUT_FIELDS
+                and name not in omit
             },
             "reduce": (
                 None

@@ -529,7 +529,29 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
         dict(persistent=True, num_persistent=304),
         dict(nonpersist_decode="bt_hkv_minor"),
-        dict(causal=False, sliding_window=128),  # no noncausal window on gfx942
+        dict(causal=False, sliding_window=128),  # supports_noncausal_window
+        dict(ragged=True, seqlen_q=300, seqlen_kv=500, causal=False),  # cross-length
+        # supports_bottom_right_keyless_rows: seqlen_q > seqlen_kv bottom-right
+        dict(causal_bottom_right=True, seqlen_q=1024, seqlen_kv=512),
+        dict(right_bound=64),  # band part
+        dict(sliding_window=256, right_bound=64),  # band part, window on
+        # right_bound turns gfx942's _aligned_causal off, so the auto decodes fall
+        # back to qb_major / qb_minor where the base hooks pick bt_hkv_minor.
+        dict(
+            seqlen_q=4096,
+            seqlen_kv=4096,
+            num_query_heads=16,
+            num_kv_heads=16,
+            right_bound=2,
+        ),
+        dict(
+            persistent=True,
+            seqlen_q=4096,
+            seqlen_kv=4096,
+            num_query_heads=16,
+            num_kv_heads=16,
+            right_bound=2,
+        ),
         dict(batch=0),  # preflight-only reject, with gfx942's validator
     ),
 }
@@ -539,6 +561,7 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
 _HOOKS = (
     "_supports_noncausal_window",
     "_supports_noncausal_cross_length_ragged",
+    "_supports_bottom_right_keyless_rows",
     "supported_persist_decodes",
     "supported_nonpersist_decodes",
     "_aligned_causal",
@@ -632,6 +655,9 @@ def _hooks(cls: type) -> dict:
         "supports_noncausal_window": spec._supports_noncausal_window(),
         "supports_noncausal_cross_length_ragged": (
             spec._supports_noncausal_cross_length_ragged()
+        ),
+        "supports_bottom_right_keyless_rows": (
+            spec._supports_bottom_right_keyless_rows()
         ),
         "persist_decodes": sorted(spec.supported_persist_decodes()),
         "nonpersist_decodes": sorted(spec.supported_nonpersist_decodes()),

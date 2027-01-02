@@ -1255,13 +1255,21 @@ TEST_P(TestAttentionDenseMatch, AcceptsNoMaskGraph)
     EXPECT_TRUE(matchGraph(arch(), spec).has_value());
 }
 
-TEST_P(TestAttentionDenseMatch, DeclinesBottomRightCausalWhenSeqLensDiffer)
+TEST_P(TestAttentionDenseMatch, BottomRightCausalAtUnequalSeqLensNeedsBandSupport)
 {
-    // Top-left causal clamp != bottom-right when Sq != Skv: serving it is a wrong answer.
+    // Top-left causal clamp != bottom-right when Sq != Skv: a top-left-only arch must
+    // decline it, an arch that serves the band computes the bottom-right corner itself.
     auto spec = baseGraph();
     spec.seqLenKv = SEQ * 2;
     spec.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
-    EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
+    if(arch().servesBands)
+    {
+        EXPECT_TRUE(matchGraph(arch(), spec).has_value());
+    }
+    else
+    {
+        EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
+    }
 }
 
 TEST_P(TestAttentionDenseMatch, AcceptsBottomRightCausalWhenSeqLensMatch)
@@ -1273,17 +1281,24 @@ TEST_P(TestAttentionDenseMatch, AcceptsBottomRightCausalWhenSeqLensMatch)
     EXPECT_TRUE(matchGraph(arch(), spec).has_value());
 }
 
-TEST_P(TestAttentionDenseMatch, DeclinesTheDeprecatedBottomRightBooleanAtUnequalSeqLens)
+TEST_P(TestAttentionDenseMatch, DeprecatedBottomRightBooleanAtUnequalSeqLensNeedsBandSupport)
 {
-    // causal_mask_bottom_right alone, no bounds: bottom-right causal, which the top-left
+    // causal_mask_bottom_right alone, no bounds: bottom-right causal, which a top-left-only
     // kernel serves only at Sq == Skv. Read as top-left instead, Sq != Skv would be
-    // served with the other corner's mask.
+    // served with the other corner's mask; an arch that serves the band serves it.
     auto spec = baseGraph();
     spec.leftBound = std::nullopt;
     spec.rightBound = std::nullopt;
     spec.causalMaskBottomRightDeprecated = true;
     spec.seqLenKv = SEQ * 2;
-    EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
+    if(arch().servesBands)
+    {
+        EXPECT_TRUE(matchGraph(arch(), spec).has_value());
+    }
+    else
+    {
+        EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
+    }
 }
 
 TEST_P(TestAttentionDenseMatch, DeclinesBothDeprecatedCausalBooleans)
@@ -1369,21 +1384,29 @@ TEST_P(TestAttentionDenseMatch, BoundsAndTheDeprecatedFlagSpellTheSameTopLeftCau
     expectOneCausalMask(arch(), bounds, flag);
 }
 
-TEST_P(TestAttentionDenseMatch, DeclinesCausalWithNonZeroRightBound)
+TEST_P(TestAttentionDenseMatch, CausalWithNonZeroRightBoundNeedsBandSupport)
 {
-    // A graph with causal_mask=true and right_bound > 0 also describes a shape the kernel
-    // cannot serve correctly. The right_bound wins over the deprecated causal boolean.
+    // causal_mask=true with right_bound > 0 is a lookahead band: the right_bound wins over
+    // the deprecated causal boolean. A causal-only arch cannot serve it; an arch that
+    // serves the band matches the graph (which R ships is the catalog's).
     auto spec = baseGraph();
     spec.causalMaskDeprecated = true;
     spec.leftBound = std::nullopt;
     spec.rightBound = 64;
-    EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
+    if(arch().servesBands)
+    {
+        EXPECT_TRUE(matchGraph(arch(), spec).has_value());
+    }
+    else
+    {
+        EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
+    }
 }
 
 TEST_P(TestAttentionDenseMatch, ReadsDeprecatedCausalWithBottomRightAlignmentAsBottomRight)
 {
     // causal_mask keeps the stored alignment, so this is bottom-right causal: served at
-    // Sq == Skv, declined where the corners differ.
+    // Sq == Skv, and where the corners differ only by an arch that serves the band.
     auto spec = baseGraph();
     spec.causalMaskDeprecated = true;
     spec.leftBound = std::nullopt;
@@ -1392,7 +1415,7 @@ TEST_P(TestAttentionDenseMatch, ReadsDeprecatedCausalWithBottomRightAlignmentAsB
     EXPECT_TRUE(matchGraph(arch(), spec).has_value());
 
     spec.seqLenKv = SEQ * 2;
-    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+    EXPECT_EQ(matchGraph(arch(), spec).has_value(), arch().servesBands);
 }
 
 TEST_P(TestAttentionDenseMatch, AbsentAttentionScaleBindsOne)
@@ -1957,7 +1980,7 @@ TEST_P(TestAttentionDenseBiasMatch, ServesNoBiasGraphWithASlidingWindowFromTheSh
     };
 
     const auto biasWindowGraph = windowed(withBias({BATCH, HEADS, SEQ, SEQ}));
-    EXPECT_EQ(matchGraph(arch(), biasWindowGraph).has_value(), arch().servesSlidingWindow);
+    EXPECT_EQ(matchGraph(arch(), biasWindowGraph).has_value(), arch().servesBands);
 
     // The three shapes the catalog ships for this tile: plain, bias without a window, and a
     // window without a bias.
@@ -1970,7 +1993,7 @@ TEST_P(TestAttentionDenseBiasMatch, ServesNoBiasGraphWithASlidingWindowFromTheSh
         EXPECT_FALSE(servedBy(biasWindowGraph, candidate(bias, window)));
     }
 
-    if(arch().servesSlidingWindow)
+    if(arch().servesBands)
     {
         // Each half of the combination is served on its own, by the candidate built for it.
         EXPECT_TRUE(servedBy(windowed(baseGraph()), candidate(0, WINDOW)));

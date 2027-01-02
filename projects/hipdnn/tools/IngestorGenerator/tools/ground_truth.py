@@ -244,7 +244,12 @@ def ground_truth_block(manifest: dict, manifest_path) -> tuple:
         not isinstance(v, dict) for v in value_map.values()
     ):
         raise GroundTruthError("ground_truth.value_map must map field -> {value: x}")
-    check_value_map_cells(cell_groups(manifest["enumerate"].get("cells")), value_map)
+    # Every section's cells, as the registry checks them: a value an
+    # ``enumerate.also`` section adds is mapped too, not extra.
+    decl = manifest["enumerate"]
+    sections = [decl, *(decl.get("also") or [])]
+    groups = [group for s in sections for group in cell_groups(s.get("cells"))]
+    check_value_map_cells(groups, value_map)
     return template, value_map
 
 

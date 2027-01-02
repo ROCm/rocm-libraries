@@ -5,6 +5,7 @@
  * No builder, launcher, or provider dependencies belong in this layer. */
 #include "../common/attention_dense_spec_internal.h"
 #include "rocke/arch_target.h"
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 #include "rocke/instance_gfx942_attention_dense.h"
 #include "rocke/intexpr.h"
 
@@ -60,6 +61,12 @@ bool use_bias_x4_policy(const rocke_gfx942_attention_dense_spec_t& s)
     return true;
 }
 
+/* The concrete spec's _aligned_causal veto: keys visible ahead of the diagonal. */
+bool lookahead(const rocke_gfx942_attention_dense_spec_t& s)
+{
+    return s.right_bound != 0;
+}
+
 bool fp8_kv(const rocke_gfx942_attention_dense_spec_t& s)
 {
     return streq(s.kv_storage_dtype, "fp8e4m3");
@@ -70,6 +77,14 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
     const auto* s = static_cast<const rocke_gfx942_attention_dense_spec_t*>(ctx);
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
+    if(!rocke_attn_check_dense_right_bound(s->right_bound,
+                                           s->base.causal,
+                                           s->base.causal_bottom_right,
+                                           s->base.paged,
+                                           s->base.varlen,
+                                           reason,
+                                           cap))
+        return false;
     if(s->kv_storage_dtype != NULL && !fp8_kv(*s))
         ROCKE_SPEC_FAIL(reason,
                         cap,
@@ -184,6 +199,7 @@ rocke_dense_detail::abi_t abi_of(const rocke_gfx942_attention_dense_spec_t& s)
     abi.base = &s.base;
     abi.arch = "gfx942";
     abi.runtime_shape = rocke_gfx942_attention_dense_runtime_shape(&s);
+    abi.lookahead = lookahead(s);
     abi.fp8_kv_dtype = fp8_kv(s) ? s.kv_storage_dtype : NULL;
     abi.emit_lse = s.emit_lse;
     abi.kv_segments = s.kv_segments;
@@ -211,6 +227,7 @@ rocke_gfx942_attention_dense_spec_t rocke_gfx942_attention_dense_spec_default(vo
     s.use_additive_bias = false;
     s.qk_lookahead = false;
     s.kv_storage_dtype = NULL;
+    s.right_bound = 0;
     return s;
 }
 
@@ -218,8 +235,9 @@ rocke_attention_dense_traits_t rocke_gfx942_attention_dense_traits(void)
 {
     auto t = rocke_attention_dense_traits_base();
     t.type_name = "Gfx942AttentionDenseSpec";
-    t.supports_noncausal_window = false;
-    t.supports_noncausal_cross_length_ragged = false;
+    t.supports_noncausal_window = true;
+    t.supports_noncausal_cross_length_ragged = true;
+    t.supports_bottom_right_keyless_rows = true;
     t.persist_decodes = kPersistDecodes;
     t.num_persist_decodes = sizeof(kPersistDecodes) / sizeof(kPersistDecodes[0]);
     return t;
@@ -232,8 +250,12 @@ bool rocke_gfx942_attention_dense_spec_validate(const rocke_gfx942_attention_den
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
     const auto t = rocke_gfx942_attention_dense_traits();
-    return rocke_dense_detail::validate(
-               &s->base, &t, false, rocke_gfx942_attention_dense_kv_elem_bytes(s), reason, cap)
+    return rocke_dense_detail::validate(&s->base,
+                                        &t,
+                                        lookahead(*s),
+                                        rocke_gfx942_attention_dense_kv_elem_bytes(s),
+                                        reason,
+                                        cap)
            && validate_arch(s, reason, cap);
 }
 
@@ -321,7 +343,7 @@ bool rocke_gfx942_dense_bf16_cfvst_supported(const rocke_gfx942_attention_dense_
         return false;
     const auto& b = s->base;
     return streq(b.dtype, "bf16") && b.head_size == 128 && b.causal && !b.causal_bottom_right
-           && b.sliding_window == 0 && !b.use_sinks;
+           && b.sliding_window == 0 && !b.use_sinks && s->right_bound == 0 && !b.ragged;
 }
 
 bool rocke_gfx942_dense_use_kdb(const rocke_gfx942_attention_dense_spec_t* s)
@@ -467,6 +489,16 @@ bool rocke_gfx942_attention_dense_runtime_shape(const rocke_gfx942_attention_den
     return !(s->base.ragged || s->base.varlen || s->base.paged);
 }
 
+bool rocke_gfx942_attention_dense_has_keyless_bottom_right_rows(
+    const rocke_gfx942_attention_dense_spec_t* s)
+{
+    if(s == NULL)
+        return false;
+    const auto& b = s->base;
+    return b.causal && b.causal_bottom_right
+           && (rocke_gfx942_attention_dense_runtime_shape(s) || b.seqlen_q > b.seqlen_kv);
+}
+
 rocke_status_t
     rocke_gfx942_attention_dense_runtime_param_fields(const rocke_gfx942_attention_dense_spec_t* s,
                                                       rocke_attention_dense_fields_t* out)
@@ -489,7 +521,9 @@ rocke_status_t rocke_gfx942_attention_dense_name_parts(const rocke_gfx942_attent
 {
     if(s == NULL || out == NULL)
         return ROCKE_ERR_VALUE;
-    if(rocke_attention_dense_name_parts_base(&s->base, false, out) != ROCKE_OK)
+    if(rocke_attention_dense_name_parts_base(&s->base, lookahead(*s), out) != ROCKE_OK)
+        return ROCKE_ERR_VALUE;
+    if(!rocke_dense_detail::band_name_parts(s->right_bound, out))
         return ROCKE_ERR_VALUE;
     const bool rt = rocke_gfx942_attention_dense_runtime_shape(s);
     out->shape_parts = !rt;
@@ -558,7 +592,7 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
     const auto traits = rocke_gfx942_attention_dense_traits();
     if(!rocke_dense_detail::preflight(&b,
                                       &traits,
-                                      false,
+                                      lookahead(*s),
                                       rocke_gfx942_attention_dense_kv_elem_bytes(s),
                                       validate_arch,
                                       s,
@@ -569,15 +603,6 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
     if(b.varlen)
         ROCKE_SPEC_FAIL(
             reason, cap, "NOT_YET_IMPLEMENTED: gfx942 attention_dense: varlen not yet supported");
-    if(b.ragged)
-    {
-        const std::string detail = rocke_dense_detail::partial_tile_reason(&b);
-        ROCKE_SPEC_FAIL(reason,
-                        cap,
-                        "NOT_YET_IMPLEMENTED: gfx942 attention_dense needs whole tiles: %s "
-                        "(the partial-tile path is not yet supported)",
-                        detail.c_str());
-    }
     if(s->use_additive_bias)
     {
         if(s->kv_segments != 1)
@@ -591,6 +616,11 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
                             cap,
                             "NOT_YET_IMPLEMENTED: gfx942 attention_dense: use_additive_bias is "
                             "not supported with paged K/V");
+        if(b.ragged)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "gfx942 attention_dense: use_additive_bias is not supported with "
+                            "ragged lengths (the bias read has no partial-tile bound)");
         if(uses_pipeline(*s))
             ROCKE_SPEC_FAIL(reason,
                             cap,
@@ -615,7 +645,16 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
             "block_m=%d needs a %lld-thread CTA, past the 1024-thread workgroup maximum",
             b.block_m,
             static_cast<long long>(cta_threads));
-    if(b.seqlen_q % b.block_m != 0)
+    if(b.ragged && b.paged)
+    {
+        const std::string detail = rocke_dense_detail::partial_tile_reason(&b);
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "gfx942 attention_dense: paged K/V with a partial query or key tile "
+                        "(%s) is not yet supported",
+                        detail.c_str());
+    }
+    if(!b.ragged && b.seqlen_q % b.block_m != 0)
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "seqlen_q=%d must be a multiple of block_m=%d: the last query tile would "
@@ -678,7 +717,7 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
                         cap,
                         "NOT_YET_IMPLEMENTED: lds_num_buffers=2 or v_reg_prefetch=True requires "
                         "persistent=True, bf16 D128 top-left causal CFVST at block_n=64, without "
-                        "sliding_window or sinks");
+                        "sliding_window, sinks, right_bound or ragged lengths");
 
     if(s->iglp_mode != 0 && s->iglp_mode != 1)
         ROCKE_SPEC_FAIL(reason, cap, "iglp_mode must be 0 or 1, got %d", s->iglp_mode);
@@ -885,7 +924,7 @@ rocke_status_t rocke_gfx942_attention_dense_grid(const rocke_gfx942_attention_de
 {
     if(s == NULL)
         return ROCKE_ERR_VALUE;
-    return rocke_dense_detail::grid(&s->base, false, s->kv_segments, out);
+    return rocke_dense_detail::grid(&s->base, lookahead(*s), s->kv_segments, out);
 }
 
 rocke_status_t rocke_gfx942_attention_dense_block(const rocke_gfx942_attention_dense_spec_t* s,

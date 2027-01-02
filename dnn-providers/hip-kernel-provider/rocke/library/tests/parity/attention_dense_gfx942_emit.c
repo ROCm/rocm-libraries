@@ -277,6 +277,30 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
             OPT(use_cfvst, false);
             s->emit_lse = true;
             s->kv_storage_dtype = "fp8e4m3");
+        /* 175..179: the right_bound lookahead (causal band). */
+        ROW(175, s->right_bound = 64);
+        ROW(176, s->right_bound = 1; s->emit_lse = true);
+        ROW(177, s->right_bound = 64; b->sliding_window = 128; s->window_wave_skip = true);
+        ROW(178, s->right_bound = 64; PERSIST);
+        ROW(179, s->right_bound = 32; b->head_size = 64; s->causal_diag_split = true);
+        /* 180..181: non-causal sliding window (a left-only band). */
+        ROW(180, b->causal = false; b->sliding_window = 128);
+        ROW(181, b->causal = false; b->sliding_window = 128; s->emit_lse = true; PERSIST);
+        /* 182..185: ragged lengths, self- and cross-length. */
+        ROW(182, b->ragged = true; LENGTHS(500, 500));
+        ROW(183, b->ragged = true; LENGTHS(500, 500); PERSIST);
+        ROW(184, b->ragged = true; LENGTHS(300, 500); b->causal = false; s->emit_lse = true);
+        ROW(185, b->ragged = true; LENGTHS(700, 300); b->head_size = 64; b->dtype = "fp16");
+        /* 186..188: baked bottom-right at seqlen_q > seqlen_kv (keyless rows). */
+        ROW(186, b->ragged = true; LENGTHS(1024, 512); b->causal_bottom_right = true);
+        ROW(187, b->ragged = true; LENGTHS(700, 300); b->causal_bottom_right = true;
+            s->emit_lse = true);
+        ROW(188, b->ragged = true; LENGTHS(1024, 512); b->causal_bottom_right = true;
+            s->causal_diag_split = true);
+        /* 189..190: runtime-shape bottom-right at seqlen_q > seqlen_kv. */
+        ROW(189, LENGTHS(1024, 512); b->causal_bottom_right = true; s->emit_lse = true);
+        ROW(190, LENGTHS(1024, 512); b->causal_bottom_right = true; s->causal_diag_split = true;
+            s->kv_segments = 2);
     default:
         return -1;
     }

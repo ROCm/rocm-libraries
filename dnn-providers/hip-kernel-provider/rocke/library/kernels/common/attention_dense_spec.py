@@ -177,6 +177,11 @@ class AttentionDenseSpec:
         a causal mask (cross-attention)."""
         return False
 
+    def _supports_bottom_right_keyless_rows(self) -> bool:
+        """Whether this arch's body zeroes the query rows bottom-right causal leaves
+        without a key (``seqlen_q > seqlen_kv``), so it may serve those lengths."""
+        return False
+
     def _band_name_parts(self) -> tuple[str, ...]:
         """Name tokens for band options beyond causal / window (none in the base)."""
         return ()
@@ -207,7 +212,10 @@ class AttentionDenseSpec:
         if self.causal_bottom_right:
             if not self.causal:
                 raise ValueError("causal_bottom_right requires causal=True")
-            if self.seqlen_q > self.seqlen_kv:
+            if (
+                self.seqlen_q > self.seqlen_kv
+                and not self._supports_bottom_right_keyless_rows()
+            ):
                 raise ValueError(
                     "causal_bottom_right requires seqlen_q <= seqlen_kv, got "
                     f"{self.seqlen_q} > {self.seqlen_kv}"
@@ -1132,6 +1140,13 @@ def require_fp8_kv_scale(name: str, value, label: str) -> float:
 DEFAULT_OFF_DENSE_OPTIONS = ("scalar_dma_offset", "scalar_mask_key", "qk_lookahead")
 
 
+def cache_key_omitted_when_unset(spec: object) -> frozenset[str]:
+    """The fields ``spec`` asks every cache key and tuning fingerprint to drop
+    while they hold their declared default (its ``cache_key_omitted_when_unset``):
+    fields its arch gained after keys were stored, so those keys stay valid."""
+    return frozenset(getattr(spec, "cache_key_omitted_when_unset", ()))
+
+
 def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
     """Cache identity: the arch, the concrete spec type, and every spec field
     that affects codegen.
@@ -1166,19 +1181,20 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
             return spec.resolved_nonpersist_decode
         return getattr(spec, name)
 
-    # Fields the spec says to drop while unset. A field added to an arch that
-    # did not have it would otherwise append a pair to this ordered tuple and
-    # move every existing key on that arch, including the ones that never set
-    # it. An arch that already carries the field must NOT list it here, or its
-    # keys move instead: see Gfx942AttentionDenseSpec.cache_key_omitted_when_unset.
-    omit_unset = frozenset(getattr(spec, "cache_key_omitted_when_unset", ()))
+    # Fields the spec says to drop while unset (at their declared default). A
+    # field added to an arch that did not have it would otherwise append a pair
+    # to this ordered tuple and move every existing key on that arch, including
+    # the ones that never set it. An arch that already carries the field must NOT
+    # list it here, or its keys move instead: see
+    # Gfx942AttentionDenseSpec.cache_key_omitted_when_unset.
+    omit_unset = cache_key_omitted_when_unset(spec)
 
     rest = tuple(
         (f.name, _value(f.name))
         for f in _dataclass_fields(spec)
         if f.name not in skip
         and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and _value(f.name) is False)
-        and not (f.name in omit_unset and _value(f.name) is None)
+        and not (f.name in omit_unset and _value(f.name) == f.default)
     )
     return (arch, type(spec), rest)
 

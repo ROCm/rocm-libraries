@@ -7,6 +7,7 @@
 #include "rocke/arch_target.h"
 #include "rocke/float_format.h"
 #include "rocke/helper_rocke.helpers.attention_band.h"
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 #include "rocke/instance_gfx950_attention_dense.h"
 #include "rocke/intexpr.h"
 #include "rocke/sha256.h"
@@ -157,24 +158,9 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         "iglp_mode owns loop scheduling; disable pv_sched_fence and "
                         "pv_sched_group_template when enabling it");
 
-    if(s->right_bound < 0)
-        ROCKE_SPEC_FAIL(reason,
-                        cap,
-                        "right_bound must be >= 0 (causal=False is the unbounded side), got %d",
-                        s->right_bound);
-    if(!rocke_is_band_bound_below_i32_far(
-           "right_bound", s->right_bound, "causal=False for an unbounded right side", reason, cap))
+    if(!rocke_attn_check_dense_right_bound(
+           s->right_bound, b.causal, b.causal_bottom_right, b.paged, b.varlen, reason, cap))
         return false;
-    if(s->right_bound > 0)
-    {
-        if(!b.causal)
-            ROCKE_SPEC_FAIL(reason, cap, "right_bound > 0 requires causal=True");
-        if(b.causal_bottom_right)
-            ROCKE_SPEC_FAIL(
-                reason, cap, "right_bound > 0 is not supported with causal_bottom_right");
-        if(b.paged || b.varlen)
-            ROCKE_SPEC_FAIL(reason, cap, "right_bound > 0 is not supported with paged / varlen");
-    }
     if(s->use_additive_bias)
     {
         /* The persistent body declares no shape params and runs its own softmax;
@@ -542,7 +528,7 @@ rocke_status_t rocke_gfx950_attention_dense_name_parts(const rocke_gfx950_attent
            && !append_part(out->layout, out->num_layout, "vpad", s->lds_v_row_pad))
             return ROCKE_ERR_VALUE;
     }
-    if(s->right_bound > 0 && !append_part(out->band, out->num_band, "rb", s->right_bound))
+    if(!rocke_dense_detail::band_name_parts(s->right_bound, out))
         return ROCKE_ERR_VALUE;
     if(s->wide_lds_dma && !append_literal(out->algorithm, out->num_algorithm, "wdma"))
         return ROCKE_ERR_VALUE;

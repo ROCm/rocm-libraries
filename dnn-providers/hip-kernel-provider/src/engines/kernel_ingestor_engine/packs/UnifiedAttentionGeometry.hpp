@@ -55,6 +55,10 @@ struct UnifiedAttentionArchTraits
     /// Whether the architecture ships LSE-on kernels, so a graph asking for the stats output
     /// can be served. When false, the graph match declines every softmax statistics output.
     bool servesStats = true;
+    /// Whether the architecture's catalog ships bottom-right lookahead kernels (a bottom-right
+    /// band with no left bound and a right bound R > 0, baked per R). When false, the graph
+    /// match declines that band as it does every window.
+    bool servesBottomRightLookahead = false;
 };
 
 /// gfx950 (CDNA4): wave64, kv-major grid. Ships LSE-on kernels.
@@ -63,10 +67,12 @@ inline constexpr UnifiedAttentionArchTraits GFX950_UNIFIED_ATTENTION_TRAITS{"gfx
 /// gfx942 (CDNA3): wave64, kv-major grid. The 2D builder takes the same block sizes, warp
 /// counts and rows per warp as gfx950; the q-major grid (`use_q_major_grid`) is a codegen
 /// stack no shipped kernel enables. No LSE-on kernel ships, so a stats output is declined.
+/// The 2D catalog ships bottom-right lookahead kernels (the only engine these traits serve).
 constexpr UnifiedAttentionArchTraits gfx942UnifiedAttentionTraits()
 {
     UnifiedAttentionArchTraits traits{"gfx942"};
     traits.servesStats = false;
+    traits.servesBottomRightLookahead = true;
     return traits;
 }
 inline constexpr UnifiedAttentionArchTraits GFX942_UNIFIED_ATTENTION_TRAITS

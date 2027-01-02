@@ -471,7 +471,8 @@ std::vector<DeterminismRow> rockeRows()
 
         // The keyless cells (#16203): seqlen_q - seqlen_kv >= the window excludes every key from
         // the trailing q-blocks, so those blocks run a zero-trip key loop and the kernel zeroes
-        // their rows; served only without a stats output (windowLeavesRowsWithoutKeys says why).
+        // their rows (and, with a stats output, writes LSE = -inf, which the gfx942 dense knob
+        // suite's keyless window rows grade).
         add("KeylessWindow",
             grid(256, 64, QB_MINOR),
             shapeOf(BF16, 128, 1, 1, Band::TOP_LEFT, 1, 4096, 512, false, 128));

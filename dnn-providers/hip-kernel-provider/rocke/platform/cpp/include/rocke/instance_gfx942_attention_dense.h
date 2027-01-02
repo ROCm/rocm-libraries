@@ -56,6 +56,8 @@ typedef struct rocke_gfx942_attention_dense_spec
     bool use_bias_x4;
     bool qk_lookahead; /* false */
     const char* kv_storage_dtype; /* NULL or "fp8e4m3" */
+    /* Keys visible ahead of the diagonal (causal only; 0 = plain causal). */
+    int right_bound; /* 0 */
 } rocke_gfx942_attention_dense_spec_t;
 
 rocke_gfx942_attention_dense_spec_t rocke_gfx942_attention_dense_spec_default(void);
@@ -111,6 +113,10 @@ bool rocke_gfx942_attention_dense_resolved_use_bias_x4(
 int rocke_gfx942_attention_dense_resolved_waves_per_eu(
     const rocke_gfx942_attention_dense_spec_t* spec);
 bool rocke_gfx942_attention_dense_runtime_shape(const rocke_gfx942_attention_dense_spec_t* spec);
+/* has_keyless_bottom_right_rows(): bottom-right causal where a query row may see
+ * no key -- a runtime-shape body, or a baked seqlen_q > seqlen_kv. */
+bool rocke_gfx942_attention_dense_has_keyless_bottom_right_rows(
+    const rocke_gfx942_attention_dense_spec_t* spec);
 
 rocke_status_t rocke_gfx942_attention_dense_runtime_param_fields(
     const rocke_gfx942_attention_dense_spec_t* spec, rocke_attention_dense_fields_t* out);

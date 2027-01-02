@@ -36,7 +36,7 @@
  *
  * Rules the gfx942 pack shares belong in TestAttentionDenseMatchers.cpp, which runs them
  * on both arches. What stays here turns on a field of this arch's AttentionDenseArch:
- * servesWindows (gfx950 declines every window), candidateWritesLse (null here, so every
+ * servesBands (gfx950 declines every band), candidateWritesLse (null here, so every
  * softmax-statistics output is declined), candidateGrid and isSupportedTile, which the
  * tile, ranking and work-order cases read. candidateAddsBias is non-null on both arches,
  * so the bias cases are shared.

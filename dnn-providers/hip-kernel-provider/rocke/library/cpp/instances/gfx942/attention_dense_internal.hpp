@@ -17,11 +17,11 @@ int lds_dma_dwords(Builder* b);
 
 inline Decoded decode_grid(Builder* b, const Spec& s, const DecodeRuntime& rt, V bx, V by, V bz)
 {
-    return rocke_dense_common::decode_grid(b, s.base, false, rt, bx, by, bz);
+    return rocke_dense_common::decode_grid(b, s.base, s.right_bound != 0, rt, bx, by, bz);
 }
 inline Decoded decode_persistent(Builder* b, const Spec& s, const DecodeRuntime& rt, V wi)
 {
-    return rocke_dense_common::decode_persistent(b, s.base, false, rt, wi);
+    return rocke_dense_common::decode_persistent(b, s.base, s.right_bound != 0, rt, wi);
 }
 inline V decode_hkv(Builder* b, const Spec& s, const DecodeRuntime& rt, V hq)
 {

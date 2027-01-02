@@ -81,11 +81,8 @@ rocke_value_t* rocke_attn_unified_scalar_band_ok(rocke_attn_unified_build_ctx_t*
 
     if(p->right_bound >= 0)
     {
-        rocke_value_t* upper = rocke_b_add(b, ctx->context_len, ctx->query_pos);
-        if(p->right_bound > 0)
-        {
-            upper = rocke_b_add(b, upper, rocke_b_const_i32(b, p->right_bound));
-        }
+        rocke_value_t* upper = rocke_attn_band_upper_lim(
+            b, rocke_b_add(b, ctx->context_len, ctx->query_pos), p->right_bound);
         ok = rocke_b_cmp_le(b, kpos, upper);
     }
     if(p->sliding_window > 0)

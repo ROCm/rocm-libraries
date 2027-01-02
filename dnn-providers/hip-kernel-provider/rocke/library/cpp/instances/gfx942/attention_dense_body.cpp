@@ -6,6 +6,7 @@
 
 #include "rocke/helper_helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.attention.h"
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 #include "rocke/instance_attention_additive_bias_internal.h"
 #include "rocke/instance_attention_dense_strides.h"
 #include "rocke/instance_lse_store_internal.h"
@@ -88,8 +89,12 @@ struct Body
     int V_LDROW = 0;
     bool SWZ_V = false;
     int V_SWZ_MASK = 0;
+    bool RAGGED;
     int n_ktiles, n_per, SW, SWt;
     bool BR;
+    bool BR_EMPTY;
+    int RIGHT;
+    bool RAG_KBOUND;
     int K_LDROW_BYTES, ROWS_PER_WAVE, THREADS;
     int V_TOK_PAIRS = 0, V_DIM_PAIRS = 0, V_BLOCKS = 0, V_ITEMS = 0;
     bool LDS_ROW_VGPR = false;
@@ -119,7 +124,7 @@ struct Body
     V K_lds = nullptr, V_lds = nullptr;
     V zero_soff = nullptr, K_lds_addr = nullptr, V_lds_addr = nullptr;
     std::optional<WaveLds> kernel_wave_lds;
-    V k_rsrc = nullptr, v_rsrc = nullptr;
+    V k_rsrc = nullptr, v_rsrc = nullptr, q_rsrc = nullptr;
 
     Body(Builder* builder, const Spec& s)
         : b(builder)
@@ -161,11 +166,21 @@ struct Body
         , K_BUFS(spec.lds_num_buffers)
         , LDROW(static_cast<int>(rocke_gfx942_dense_lds_row_stride(&spec)))
         , KPAD_D64(rocke_gfx942_dense_k_group_pad_active(&p))
-        , n_ktiles(Skv / BN)
+        , RAGGED(p.ragged)
+        // ragged: the partial last KV tile is visited (ceil) and its padded keys masked.
+        , n_ktiles(RAGGED ? (Skv + BN - 1) / BN : Skv / BN)
         , n_per(BLOCK_M / BN)
         , SW(p.sliding_window)
         , SWt(SW / BN)
         , BR(causal && p.causal_bottom_right)
+        // Bottom-right at seqlen_q > seqlen_kv: the first seqlen_q - seqlen_kv rows
+        // see no key; the epilogue tests each row with the shifted diagonal.
+        , BR_EMPTY(rocke_gfx942_attention_dense_has_keyless_bottom_right_rows(&spec))
+        // Keys visible ahead of the diagonal (causal only; 0 = plain causal).
+        , RIGHT(spec.right_bound)
+        // ragged: padded keys of the partial last KV tile need an explicit key-pad
+        // mask unless causal already drops them (q + RIGHT < Skv for every real q).
+        , RAG_KBOUND(RAGGED && Skv % BN != 0 && (!causal || Sq + RIGHT > Skv))
         , K_LDROW_BYTES(LDROW * 2)
         , ROWS_PER_WAVE(BN / WAVES)
         , THREADS(WAVES * 64)
@@ -565,6 +580,10 @@ struct Body
             k_rsrc = DENSE_OP(buffer_rsrc, k, c(total_bytes));
             v_rsrc = DENSE_OP(buffer_rsrc, v, c(total_bytes));
         }
+        // ragged only (never runtime_shape, so the extent is baked): Q through a buffer
+        // resource so the partial last query block reads 0 past the tensor.
+        if(RAGGED)
+            q_rsrc = DENSE_OP(buffer_rsrc, q, c(static_cast<int64_t>(B) * Sq * Hq * D * 2));
     }
 
     void run_work_item(V qb, V hq, V bt, V hkv, V seg)
@@ -620,6 +639,15 @@ struct Body
             {
                 V addr = DENSE_OP(add, DENSE_OP(mul, q_tok, s_q), col);
                 q_packs.push_back(rocke_b_global_load_vN(b, q_slab, addr, dtype, 4, 8));
+            }
+            else if(RAGGED)
+            {
+                // A bounds-checked load reads 0 past the last batch's partial block;
+                // an inner batch's padded rows are dropped by the guarded store.
+                V addr
+                    = DENSE_OP(add, DENSE_OP(add, q_base, DENSE_OP(mul, q_tok, stride_q())), col);
+                q_packs.push_back(DENSE_OP(
+                    buffer_load_vN, q_rsrc, DENSE_OP(mul, addr, c(2)), zero_soff, dtype, 4));
             }
             else
             {
@@ -861,26 +889,45 @@ struct Body
             return s_reg;
         };
 
+        // Non-causal applies only the window lower bound (a left-only band); the
+        // causal upper bound is ktok <= query_tok + RIGHT.
         auto do_mask = [&](Scores& s_reg, V tile_idx, bool lower, bool upper) {
-            if(!causal)
+            if(!causal && !lower)
                 return;
             V tile_key0 = DENSE_OP(mul, tile_idx, c(BN));
             V query_tok = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
             if(BR)
                 query_tok = rocke_b_add(b, query_tok, diag_off);
             V win_lo = lower ? DENSE_OP(sub, query_tok, c(SW)) : nullptr;
+            V up_tok = rocke_attn_band_upper_lim(b, query_tok, RIGHT);
             for(int nsub = 0; nsub < N_SUB; ++nsub)
             {
                 V sub_base = DENSE_OP(add, tile_key0, c(nsub * 32));
                 for(int i = 0; i < 16; ++i)
                 {
                     V ktok = DENSE_OP(add, sub_base, rocke_mfma_32x32_c_row(b, lane, i));
-                    if(upper)
+                    if(upper && causal)
                         s_reg[nsub][i] = DENSE_OP(
-                            select, DENSE_OP(cmp_le, ktok, query_tok), s_reg[nsub][i], neg_inf);
+                            select, DENSE_OP(cmp_le, ktok, up_tok), s_reg[nsub][i], neg_inf);
                     if(lower)
                         s_reg[nsub][i] = DENSE_OP(
                             select, DENSE_OP(cmp_gt, ktok, win_lo), s_reg[nsub][i], neg_inf);
+                }
+            }
+        };
+
+        // ragged: force scores of padded keys (ktok >= seqlen_kv) to -inf. seqlen_kv
+        // is baked on the ragged path, so the bound is an immediate.
+        auto do_kbound_mask = [&](Scores& s_reg, V tile_idx) {
+            V tile_key0 = DENSE_OP(mul, tile_idx, c(BN));
+            for(int nsub = 0; nsub < N_SUB; ++nsub)
+            {
+                V sub_base = DENSE_OP(add, tile_key0, c(nsub * 32));
+                for(int i = 0; i < 16; ++i)
+                {
+                    V ktok = DENSE_OP(add, sub_base, rocke_mfma_32x32_c_row(b, lane, i));
+                    s_reg[nsub][i]
+                        = DENSE_OP(select, DENSE_OP(cmp_lt, ktok, c(Skv)), s_reg[nsub][i], neg_inf);
                 }
             }
         };
@@ -897,10 +944,15 @@ struct Body
                                      c(BN)),
                             c(1));
             n_up = DENSE_OP(select, DENSE_OP(cmp_lt, n_up, n_ktiles_c), n_up, n_ktiles_c);
+            // A block whose rows all precede the shifted diagonal has no key: run one
+            // fully masked tile instead of a zero- or negative-trip loop.
+            if(BR_EMPTY)
+                n_up = DENSE_OP(select, DENSE_OP(cmp_gt, n_up, c(0)), n_up, c(1));
         }
         else if(causal)
         {
-            n_up = DENSE_OP(add, DENSE_OP(mul, qb, c(n_per)), c(n_per));
+            // (BLOCK_M - 1 + RIGHT) / BN + 1 == n_per at RIGHT == 0.
+            n_up = DENSE_OP(add, DENSE_OP(mul, qb, c(n_per)), c((BLOCK_M - 1 + RIGHT) / BN + 1));
             n_up = DENSE_OP(select, DENSE_OP(cmp_lt, n_up, n_ktiles_c), n_up, n_ktiles_c);
         }
         else
@@ -1021,6 +1073,9 @@ struct Body
                 do_mask(s, j, SW > 0, true);
             else if(masked.mode == MaskSpec::Pair && (masked.lower || masked.upper))
                 do_mask(s, j, masked.lower, masked.upper);
+            // The key-pad mask applies to every tile, split or not.
+            if(RAG_KBOUND)
+                do_kbound_mask(s, j);
 
             V local_max = neg_inf;
             for(int nsub = 0; nsub < N_SUB; ++nsub)
@@ -1137,7 +1192,7 @@ struct Body
             if(WAVE_SKIP)
             {
                 V key0 = DENSE_OP(mul, j, c(BN));
-                V past_diag = DENSE_OP(cmp_gt, key0, DENSE_OP(add, q_tok0, c(31)));
+                V past_diag = DENSE_OP(cmp_gt, key0, DENSE_OP(add, q_tok0, c(31 + RIGHT)));
                 V behind_window = DENSE_OP(
                     cmp_le, DENSE_OP(add, key0, c(BN - 1)), DENSE_OP(sub, q_tok0, c(SW)));
                 V trips = DENSE_OP(
@@ -1317,6 +1372,9 @@ struct Body
             V diag_start
                 = BR ? DENSE_OP(div, DENSE_OP(add, DENSE_OP(mul, qb, c(BLOCK_M)), diag_off), c(BN))
                      : DENSE_OP(mul, qb, c(n_per));
+            // A block starting inside the keyless rows: the masked tail starts at tile 0.
+            if(BR && BR_EMPTY)
+                diag_start = DENSE_OP(select, DENSE_OP(cmp_gt, diag_start, c(0)), diag_start, c(0));
             V body_lower = nullptr, body_upper = nullptr, tail_upper = nullptr;
             if(KVS > 1)
             {
@@ -1435,11 +1493,37 @@ struct Body
 
         if(KVS > 1)
         {
+            V denom = l_i;
+            if(BR_EMPTY)
+            {
+                // A keyless row's segments hold only masked tiles (l > 0), which the
+                // combine would weigh as mass; l = 0 makes it write O = 0.
+                V seg_has_key = rocke_dense_row_has_key(
+                    b,
+                    DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0)),
+                    rt.seqlen_kv,
+                    causal,
+                    0,
+                    diag_off,
+                    0,
+                    0);
+                denom = DENSE_OP(select, seg_has_key, l_i, f(0.0));
+            }
             V token = DENSE_OP(add,
                                DENSE_OP(mul, bt, rt.seqlen_q),
                                DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0)));
-            emit_segment_store(
-                b, segment_ws, token, hq, rt.num_query_heads, seg, KVS, D, o_acc, m_i, l_i, lane_h);
+            emit_segment_store(b,
+                               segment_ws,
+                               token,
+                               hq,
+                               rt.num_query_heads,
+                               seg,
+                               KVS,
+                               D,
+                               o_acc,
+                               m_i,
+                               denom,
+                               lane_h);
             return;
         }
 
@@ -1490,10 +1574,11 @@ struct Body
         V d_half = DENSE_OP(mul, lane_h, c(4));
 
         V row_has_key = nullptr;
-        if(spec.emit_lse || (SW && !p.use_sinks))
+        if(spec.emit_lse || ((SW || BR_EMPTY) && !p.use_sinks))
         {
             V kv_len = runtime_shape ? rt.seqlen_kv : c(Skv);
-            row_has_key = rocke_dense_row_has_key(b, qtok, kv_len, causal, 0, SW, 0);
+            row_has_key = rocke_dense_row_has_key(
+                b, qtok, kv_len, causal, 0, BR_EMPTY ? diag_off : nullptr, SW, RIGHT);
             if(USE_BIAS)
                 row_has_key = rocke_b_land(b, row_has_key, bias_row_live);
         }
@@ -1509,14 +1594,26 @@ struct Body
                          runtime_shape ? rt.seqlen_q : c(Sq)),
                 qtok);
             V row_has_mass = p.use_sinks ? DENSE_OP(cmp_eq, c(1), c(1)) : row_has_key;
-            rocke_if_t guard = rocke_b_scf_if(b, DENSE_OP(cmp_eq, lane_h, c(0)));
+            // ragged: a padded query row would land on the next head's rows.
+            V lse_owner = DENSE_OP(cmp_eq, lane_h, c(0));
+            if(RAGGED)
+                lse_owner = DENSE_OP(land, lse_owner, DENSE_OP(cmp_lt, qtok, c(Sq)));
+            rocke_if_t guard = rocke_b_scf_if(b, lse_owner);
             rocke_b_region_enter(b, guard.then_region);
             rocke_lse_store(b, lse, lse_index, m_i, l_i, row_has_mass);
             rocke_b_region_leave(b);
         }
 
+        // ragged: padded query rows (qtok >= seqlen_q) never write.
+        if(RAGGED)
+        {
+            rocke_if_t in_bounds = rocke_b_scf_if(b, DENSE_OP(cmp_lt, qtok, c(Sq)));
+            rocke_b_region_enter(b, in_bounds.then_region);
+        }
         emit_o_store(
             b, o_dst, q_row_byte, d_half, o_acc, rcp_l, dtype, spec.o_store_width, row_has_key);
+        if(RAGGED)
+            rocke_b_region_leave(b);
     }
 
     void emit()
@@ -1524,16 +1621,24 @@ struct Body
         setup_cta();
         if(p.persistent)
         {
-            if(!runtime_shape)
-                rocke_i_set_err(b,
-                                ROCKE_ERR_VALUE,
-                                "gfx942 attention_dense: the persistent grid needs runtime_shape "
-                                "(ragged/varlen/paged are not supported)");
             const int NP = p.num_persistent;
-            rt.nqb = DENSE_OP(div, rt.seqlen_q, c(BLOCK_M));
-            rt.w = DENSE_OP(mul, DENSE_OP(mul, rt.nqb, rt.num_query_heads), rt.batch);
+            V w = nullptr;
+            if(runtime_shape)
+            {
+                // Aligned: Sq % BLOCK_M == 0, exact.
+                rt.nqb = DENSE_OP(div, rt.seqlen_q, c(BLOCK_M));
+                rt.w = DENSE_OP(mul, DENSE_OP(mul, rt.nqb, rt.num_query_heads), rt.batch);
+                w = rt.w;
+            }
+            else
+            {
+                // Baked shape (ragged): the query-block count is the ceil and every
+                // decode divides by constants.
+                const int64_t nqb = (static_cast<int64_t>(Sq) + BLOCK_M - 1) / BLOCK_M;
+                w = c(nqb * Hq * B);
+            }
             V cta_id = rocke_b_block_id_x(b);
-            rocke_for_t outer = rocke_b_scf_for(b, cta_id, rt.w, c(NP), "wi");
+            rocke_for_t outer = rocke_b_scf_for(b, cta_id, w, c(NP), "wi");
             rocke_b_region_enter(b, outer.body);
             rocke_b_s_waitcnt(b, 0, -1, -1);
             rocke_b_s_barrier_bare(b);

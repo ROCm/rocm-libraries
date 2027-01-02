@@ -163,31 +163,15 @@ bool rocke_gfx950_unified_attention_3d_tiled_spec_validate(
                         "strided KV requires fp16/bf16 async loads without paged i64 addressing");
         return false;
     }
-    if(s->right_bound < -1)
     {
-        rocke_i_set_err(b,
-                        ROCKE_ERR_VALUE,
-                        "right_bound must be >= -1 (-1 = unbounded), got %d",
-                        s->right_bound);
-        return false;
-    }
-    /* Both band bounds stay below I32_FAR so every i32 band term fits. */
-    {
-        char why[ROCKE_ERR_MSG_CAP];
-        if(!rocke_is_unified_band_below_i32_far(
-               s->sliding_window, s->right_bound, why, sizeof(why)))
+        /* Both band bounds stay below I32_FAR so every i32 band term fits. */
+        char msg[ROCKE_ERR_MSG_CAP];
+        if(!rocke_attn_check_band(
+               s->right_bound, s->sliding_window, s->use_alibi, s->use_qq_bias, msg, sizeof(msg)))
         {
-            rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", msg);
             return false;
         }
-    }
-    if(s->right_bound != 0 && (s->use_alibi || s->use_qq_bias))
-    {
-        rocke_i_set_err(b,
-                        ROCKE_ERR_VALUE,
-                        "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
-                        "(their offsets are defined on the causal diagonal)");
-        return false;
     }
     if(rocke_attn3d950_strided_kv(s) && s->use_additive_bias)
     {
@@ -388,7 +372,6 @@ int rocke_gfx950_unified_attention_3d_tiled_spec_kernel_name(
     char kv_part[32];
     char sw_part[32];
     char kvcp_part[32];
-    char rb_part[32];
     const char* parts[24];
     size_t np = 0;
     size_t out_len = 0;
@@ -479,21 +462,15 @@ int rocke_gfx950_unified_attention_3d_tiled_spec_kernel_name(
     {
         parts[np++] = "stridedkv";
     }
-    if(s->causal_top_left)
+    const rocke_attn_band_name_parts_t band
+        = rocke_attn_tiled_band_name_parts(s->causal_top_left, s->right_bound);
+    if(band.tl[0] != '\0')
     {
-        parts[np++] = "tl";
+        parts[np++] = band.tl;
     }
-    if(s->right_bound != 0)
+    if(band.rb[0] != '\0')
     {
-        if(s->right_bound < 0)
-        {
-            parts[np++] = "rbu";
-        }
-        else
-        {
-            snprintf(rb_part, sizeof(rb_part), "rb%d", s->right_bound);
-            parts[np++] = rb_part;
-        }
+        parts[np++] = band.rb;
     }
     if(s->emit_lse)
     {

@@ -448,6 +448,61 @@ _CONFIGS = (
         emit_lse=True,
         kv_storage_dtype="fp8e4m3",
     ),  # 174: fp8 KV D128 fp16 bottom-right + LSE
+    # --- 175..179: the right_bound lookahead (causal band) ---
+    dict(right_bound=64),  # 175: lookahead
+    dict(right_bound=1, emit_lse=True),  # 176: lookahead + LSE (row_has_key)
+    dict(
+        right_bound=64, sliding_window=128, window_wave_skip=True
+    ),  # 177: (left, right) band + wave skip
+    dict(right_bound=64, **_PERSIST),  # 178: persistent lookahead (auto decode)
+    dict(
+        right_bound=32, head_size=64, causal_diag_split=True
+    ),  # 179: D64 lookahead + diag split
+    # --- 180..181: non-causal sliding window (a left-only band) ---
+    dict(causal=False, sliding_window=128),  # 180: non-causal window
+    dict(
+        causal=False, sliding_window=128, emit_lse=True, **_PERSIST
+    ),  # 181: persistent non-causal window + LSE
+    # --- 182..185: ragged lengths, self- and cross-length ---
+    dict(ragged=True, seqlen_q=500, seqlen_kv=500),  # 182: ragged self-attention
+    dict(
+        ragged=True, seqlen_q=500, seqlen_kv=500, **_PERSIST
+    ),  # 183: ragged persistent (baked work count)
+    dict(
+        ragged=True, seqlen_q=300, seqlen_kv=500, causal=False, emit_lse=True
+    ),  # 184: ragged non-causal cross-length + LSE
+    dict(
+        ragged=True, seqlen_q=700, seqlen_kv=300, head_size=64, dtype="fp16"
+    ),  # 185: ragged causal Sq > Skv (key-pad mask)
+    # --- 186..188: baked bottom-right at seqlen_q > seqlen_kv (keyless rows) ---
+    dict(
+        ragged=True, seqlen_q=1024, seqlen_kv=512, causal_bottom_right=True
+    ),  # 186: baked BR Sq > Skv
+    dict(
+        ragged=True,
+        seqlen_q=700,
+        seqlen_kv=300,
+        causal_bottom_right=True,
+        emit_lse=True,
+    ),  # 187: baked BR Sq > Skv, partial tiles + LSE
+    dict(
+        ragged=True,
+        seqlen_q=1024,
+        seqlen_kv=512,
+        causal_bottom_right=True,
+        causal_diag_split=True,
+    ),  # 188: baked BR Sq > Skv + diag split
+    # --- 189..190: runtime-shape bottom-right at seqlen_q > seqlen_kv ---
+    dict(
+        seqlen_q=1024, seqlen_kv=512, causal_bottom_right=True, emit_lse=True
+    ),  # 189: runtime BR Sq > Skv + LSE
+    dict(
+        seqlen_q=1024,
+        seqlen_kv=512,
+        causal_bottom_right=True,
+        causal_diag_split=True,
+        kv_segments=2,
+    ),  # 190: runtime BR Sq > Skv + diag split + KV segments
 )
 
 

@@ -39,6 +39,7 @@ struct DenseSpec
         r.field("use_additive_bias", spec.use_additive_bias);
         r.field("use_bias_x4", spec.use_bias_x4, &spec.has_use_bias_x4);
         r.field("qk_lookahead", spec.qk_lookahead);
+        r.field("right_bound", spec.right_bound);
         r.finish();
     }
 };
@@ -90,9 +91,9 @@ py::dict describe(const py::dict& d, const std::string& arch)
     out["resolved_use_bias_x4"] = rocke_gfx942_attention_dense_resolved_use_bias_x4(s);
     out["resolved_waves_per_eu"] = rocke_gfx942_attention_dense_resolved_waves_per_eu(s);
     out["resolved_persist_decode"]
-        = rocke_attention_dense_spec_resolved_persist_decode(&s->base, false);
+        = rocke_attention_dense_spec_resolved_persist_decode(&s->base, s->right_bound != 0);
     out["resolved_nonpersist_decode"]
-        = rocke_attention_dense_spec_resolved_nonpersist_decode(&s->base, false);
+        = rocke_attention_dense_spec_resolved_nonpersist_decode(&s->base, s->right_bound != 0);
     out["runtime_shape"] = rocke_gfx942_attention_dense_runtime_shape(s);
     out["reads_strides"] = rocke_gfx942_dense_reads_strides(s);
     out["bf16_cfvst_supported"] = rocke_gfx942_dense_bf16_cfvst_supported(s);

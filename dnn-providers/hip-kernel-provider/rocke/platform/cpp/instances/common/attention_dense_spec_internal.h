@@ -36,6 +36,9 @@ rocke_status_t
     grid(const rocke_attention_dense_spec_t* base, bool lookahead, int kv_segments, int out[3]);
 rocke_status_t block(const rocke_attention_dense_spec_t* base, int out[3]);
 std::string partial_tile_reason(const rocke_attention_dense_spec_t* base);
+/* _band_name_parts() of the gfx942 / gfx950 dense specs (dense_band_name_parts):
+ * appends "rb<R>" to out->band for a lookahead. False when the part does not fit. */
+bool band_name_parts(int right_bound, rocke_attention_dense_name_parts_t* out);
 
 /* The runtime kernarg ABI both architectures share. An arch fills only what
  * differs between them; everything else is derived from the base spec. */

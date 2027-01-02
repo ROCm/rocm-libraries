@@ -33,6 +33,13 @@ from .common import (
 )
 
 
+# Top-left causal is a band this decode kernel does not compute yet (AICK-4754).
+_TOP_LEFT_REFUSAL = (
+    "NOT_YET_IMPLEMENTED: strided decode computes only the causal bottom-right band "
+    "(AICK-4754)"
+)
+
+
 def _dense_layout(req) -> bool:
     layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
     return layout == "dense"
@@ -111,7 +118,7 @@ def make_candidate() -> KernelCandidate:
             _parse_attention_mask_type(req.mask_type)
             == AttentionMaskType.TOP_LEFT_CAUSAL
         ):
-            return False, "strided decode uses bottom-right causal alignment"
+            return False, _TOP_LEFT_REFUSAL
         if req.tuning_id not in ("auto", "strided"):
             return False, "unknown strided decode tuning_id"
         if req.tuning_knobs:
@@ -122,6 +129,11 @@ def make_candidate() -> KernelCandidate:
         # Head size and GQA ratio are the kernel's call: defer to the same gate
         # the strided runner applies, so dispatch admits what the kernel admits.
         problem = attention_problem(req)
+        # The strided spec bakes the bottom-right causal band only (it takes no
+        # ``causal_top_left`` / ``right_bound``), so a top-left diagonal reached
+        # through NO_MASK / SLIDING_WINDOW + right_bound=0 is refused as well.
+        if problem.causal_top_left or problem.right_bound != 0:
+            return False, _TOP_LEFT_REFUSAL
         ok, why = _explicit_path_supported(problem, None, "3d", req.arch.lower())
         if not ok:
             return False, why

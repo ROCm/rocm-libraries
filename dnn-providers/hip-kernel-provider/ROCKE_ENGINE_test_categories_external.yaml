@@ -208,6 +208,7 @@ test_categories:
     description: "rocKE native host checks that start at the standard tier, not quick"
     test_patterns:
       - "rocke_gfx950_attention_dense_builder_host"
+      - "rocke_attention_mask_type"
       - "rocke_gfx942_attention_dense_builder_host"
       - "rocke_gfx942_kda_chunkwise_safety"
       - "rocke_gfx950_kda_chunkwise_safety"

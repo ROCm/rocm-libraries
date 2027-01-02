@@ -613,7 +613,14 @@ enum class SdpaMask
     CAUSAL_MASK_BOTTOM_RIGHT_FLAG,
     // left_bound W, right_bound 0: a causal window of W keys.
     WINDOW_TOP_LEFT,
-    WINDOW_BOTTOM_RIGHT
+    WINDOW_BOTTOM_RIGHT,
+    // A top-left band: left_bound `window` (0 leaves it unbounded) and right_bound
+    // `rightBound` (-1 leaves it unbounded): a lookahead, a left-only window or a two-sided
+    // band.
+    BAND_TOP_LEFT,
+    // BAND_TOP_LEFT's bounds at bottom-right alignment: with no window and a right bound
+    // R > 0, the bottom-right lookahead of R keys.
+    BAND_BOTTOM_RIGHT
 };
 
 // The additive bias (attn_mask) a graph carries: none, or fp32 at one of the extents the
@@ -642,7 +649,8 @@ struct IngestorSdpaGraphSpec
     int64_t batch;
     int64_t seqQ;
     int64_t seqKv;
-    // The window in keys for the WINDOW_* masks; 0 otherwise.
+    // The window in keys for the WINDOW_* masks and the left bound of the BAND_* masks (0 for
+    // none); 0 otherwise.
     int64_t window = 0;
     // NOT_SET leaves mma_core_mode at its default.
     hipdnn_frontend::DataType mmaCoreMode = hipdnn_frontend::DataType::NOT_SET;
@@ -661,6 +669,8 @@ struct IngestorSdpaGraphSpec
     bool sharedKv = false;
     // The additive bias the node names as its attn_mask.
     IngestorSdpaBias bias = IngestorSdpaBias::NONE;
+    // The right bound of the BAND_* masks, -1 for none; ignored by every other mask.
+    int64_t rightBound = -1;
 };
 
 struct SdpaGraph
@@ -680,10 +690,21 @@ inline std::string catalogDtypeName(hipdnn_frontend::DataType dataType)
     return dataType == hipdnn_frontend::DataType::HALF ? "FP16" : "BF16";
 }
 
-// The catalog's `causal` value of a mask: every spelling but NO_MASK is causal.
+// The catalog's `causal` value of a mask: every spelling but NO_MASK is causal. A
+// BAND_* graph's depends on its right bound: use the shape overload.
 inline int64_t catalogCausal(SdpaMask mask)
 {
     return mask == SdpaMask::NO_MASK ? 0 : 1;
+}
+
+// The catalog's `causal` value of a graph: a band without a right bound is not causal.
+inline int64_t catalogCausal(const IngestorSdpaGraphSpec& shape)
+{
+    if(shape.mask == SdpaMask::BAND_TOP_LEFT || shape.mask == SdpaMask::BAND_BOTTOM_RIGHT)
+    {
+        return shape.rightBound >= 0 ? 1 : 0;
+    }
+    return catalogCausal(shape.mask);
 }
 
 // The forward SDPA tolerance a SdpaFwd bundle is graded at when its engine's config names no
@@ -797,6 +818,20 @@ inline SdpaGraph buildSdpaGraph(const std::string& name, const IngestorSdpaGraph
         attributes.set_diagonal_band_left_bound(shape.window);
         attributes.set_diagonal_band_right_bound(0);
         attributes.set_diagonal_alignment(hipdnn_frontend::DiagonalAlignment::BOTTOM_RIGHT);
+        break;
+    case SdpaMask::BAND_TOP_LEFT:
+    case SdpaMask::BAND_BOTTOM_RIGHT:
+        if(shape.window > 0)
+        {
+            attributes.set_diagonal_band_left_bound(shape.window);
+        }
+        if(shape.rightBound >= 0)
+        {
+            attributes.set_diagonal_band_right_bound(shape.rightBound);
+        }
+        attributes.set_diagonal_alignment(shape.mask == SdpaMask::BAND_TOP_LEFT
+                                              ? hipdnn_frontend::DiagonalAlignment::TOP_LEFT
+                                              : hipdnn_frontend::DiagonalAlignment::BOTTOM_RIGHT);
         break;
     default:
         throw std::invalid_argument("buildSdpaGraph: unhandled SdpaMask value");

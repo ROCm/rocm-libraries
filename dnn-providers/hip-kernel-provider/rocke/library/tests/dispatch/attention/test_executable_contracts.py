@@ -340,6 +340,34 @@ class TestRegistrySplit(unittest.TestCase):
                         problem, tensors, validate_contents=validate_contents
                     )
 
+    def test_explicit_binding_rejects_seqused_k_outside_max_seqlen_k(self):
+        # A length below 0 or past max_seqlen_k=1024 would index outside the block
+        # table row the width check sized; both bounds are checked from the contents.
+        problem = attention_problem(_req())
+        for kv_len in (-1, 1025):
+            with self.subTest(seqused_k=kv_len):
+                tensors = _paged_tensors()
+                tensors["seqused_k"] = _array((1,), "i32", [kv_len])
+                with self.assertRaisesRegex(
+                    ValueError, rf"seqused_k\[0\]={kv_len} is outside \[0, 1024\]"
+                ):
+                    attention_bindings.validate_tuning_attention_tensors(
+                        problem, tensors
+                    )
+
+    def test_explicit_binding_accepts_seqused_k_at_both_bounds(self):
+        problem = attention_problem(_req())
+        for kv_len in (0, 1024):
+            with self.subTest(seqused_k=kv_len):
+                tensors = _paged_tensors()
+                tensors["seqused_k"] = _array((1,), "i32", [kv_len])
+                self.assertEqual(
+                    attention_bindings.validate_tuning_attention_tensors(
+                        problem, tensors
+                    ),
+                    64,
+                )
+
     def test_explicit_binding_accepts_a_table_exactly_max_seqlen_k_wide(self):
         # ceil(1000 / 16) = 63 columns hold 1008 >= 1000 tokens.
         problem = attention_problem(_req(seqlen_k=1000))

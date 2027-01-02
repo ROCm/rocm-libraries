@@ -21,16 +21,18 @@
  * SUBCLASS HOOKS. The Python base calls overridable methods on the concrete
  * subclass. The C port passes them in explicitly:
  *   - __post_init__ consults _supports_noncausal_window,
- *     _supports_noncausal_cross_length_ragged, supported_persist_decodes and
+ *     _supports_noncausal_cross_length_ragged,
+ *     _supports_bottom_right_keyless_rows, supported_persist_decodes and
  *     supported_nonpersist_decodes: rocke_attention_dense_traits_t, which holds
  *     only per-class answers.
  *   - The auto decode policies and the GQA-pair decode checks consult
- *     _aligned_causal, which gfx950 overrides with a per-spec value (right_bound
- *     == 0). That answer is the `lookahead` argument of validate, both
- *     resolved_*_decode functions and name_parts_base: true when the concrete
- *     spec sees keys ahead of its diagonal (gfx950: right_bound != 0), false for
- *     the base class and gfx942. It is an argument, not a traits field, so a
- *     caller cannot set it once for a type and get it wrong per spec.
+ *     _aligned_causal, which gfx942 and gfx950 override with a per-spec value
+ *     (right_bound == 0). That answer is the `lookahead` argument of validate,
+ *     both resolved_*_decode functions and name_parts_base: true when the
+ *     concrete spec sees keys ahead of its diagonal (gfx942 / gfx950:
+ *     right_bound != 0), false for the base class. It is an argument, not a
+ *     traits field, so a caller cannot set it once for a type and get it wrong
+ *     per spec.
  *   - kernel_name() consults the _*_name_parts methods:
  *     rocke_attention_dense_name_parts_t, which the concrete spec fills.
  *   - The entry points here use base storage: two bytes per K/V element and
@@ -166,6 +168,8 @@ typedef struct rocke_attention_dense_traits
     bool supports_noncausal_window;
     /* _supports_noncausal_cross_length_ragged() */
     bool supports_noncausal_cross_length_ragged;
+    /* _supports_bottom_right_keyless_rows() */
+    bool supports_bottom_right_keyless_rows;
     /* supported_persist_decodes(), sorted ascending (Python's reject order). */
     const char* const* persist_decodes;
     size_t num_persist_decodes;
@@ -175,7 +179,7 @@ typedef struct rocke_attention_dense_traits
 } rocke_attention_dense_traits_t;
 
 /* Base support: all registered persistent and non-persistent decodes, with no
- * noncausal-window or cross-length-ragged support. type_name is
+ * noncausal-window, cross-length-ragged or bottom-right keyless-row support. type_name is
  * "AttentionDenseSpec". */
 rocke_attention_dense_traits_t rocke_attention_dense_traits_base(void);
 

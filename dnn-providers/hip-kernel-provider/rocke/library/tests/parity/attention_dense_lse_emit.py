@@ -24,7 +24,8 @@ from _emit_common import run_emit
 
 _DTYPES = {"bf16": BF16, "fp16": F16}
 
-# (causal, diagonal, window, right_bound, dtype, o_store_width)
+# (causal, diagonal, window, right_bound, dtype, o_store_width); diagonal -1 is a
+# runtime diagonal, the "diag" kernel param.
 _CONFIGS = (
     (True, 0, 0, 0, "bf16", 4),  # 0: plain causal
     (False, 0, 0, 0, "fp16", 4),  # 1: full attention
@@ -34,6 +35,7 @@ _CONFIGS = (
     (False, 0, 128, 0, "bf16", 2),  # 5: left-only window
     (True, 192, 0, 0, "fp16", 4),  # 6: diagonal shift, fp16
     (True, 0, 0, 32, "bf16", 1),  # 7: lookahead only
+    (True, -1, 0, 0, "fp16", 2),  # 8: runtime bottom-right diagonal
 )
 
 
@@ -54,6 +56,8 @@ def _build(cfg, *, arch: str = "gfx950") -> KernelDef:
     q_base = b.param("q_base", I32)
     m = b.param("m", F32)
     row_sum = b.param("l", F32)
+    if diagonal < 0:
+        diagonal = b.param("diag", I32)
     tid = b.thread_id_x()
     query_row = b.add(q_base, tid)
     has_key = dense_row_has_key(

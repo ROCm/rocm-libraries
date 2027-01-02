@@ -78,13 +78,16 @@ EXPECTED_FEATURES = {
         "causal_bottom_right",
         "sliding_window",
     },
+    # gfx942 dense serves the gfx950 dense band plus bottom-right causal.
     # fp8 KV is on this candidate only, as on gfx950, where it is grid-only.
     # The ingestor-grid gfx942 dense candidates below must keep declining it.
     "attention_gfx942_dense": {
         "attn_bias",
+        "band",
         "causal",
         "causal_bottom_right",
         "fp8",
+        "full_attention",
         "layout_dense",
         "layout_ragged",
         "layout_paged",
@@ -94,8 +97,10 @@ EXPECTED_FEATURES = {
     },
     "attention_gfx942_dense_qbminor": {
         "attn_bias",
+        "band",
         "causal",
         "causal_bottom_right",
+        "full_attention",
         "layout_dense",
         "layout_ragged",
         "lse",
@@ -103,8 +108,10 @@ EXPECTED_FEATURES = {
         "sliding_window",
     },
     "attention_gfx942_dense_persist_aot": {
+        "band",
         "causal",
         "causal_bottom_right",
+        "full_attention",
         "layout_dense",
         "layout_ragged",
         "lse",
@@ -112,8 +119,10 @@ EXPECTED_FEATURES = {
         "sliding_window",
     },
     "attention_gfx942_dense_btminor_aot": {
+        "band",
         "causal",
         "causal_bottom_right",
+        "full_attention",
         "layout_dense",
         "layout_ragged",
         "lse",
@@ -121,8 +130,10 @@ EXPECTED_FEATURES = {
         "sliding_window",
     },
     "attention_gfx942_dense_hqswz_aot": {
+        "band",
         "causal",
         "causal_bottom_right",
+        "full_attention",
         "layout_dense",
         "layout_ragged",
         "lse",
@@ -144,8 +155,10 @@ EXPECTED_FEATURES = {
         for kind in ("prefill", "decode")
     },
     "attention_gfx942_dense_pipe": {
+        "band",
         "causal",
         "causal_bottom_right",
+        "full_attention",
         "sinks",
         "sliding_window",
     },

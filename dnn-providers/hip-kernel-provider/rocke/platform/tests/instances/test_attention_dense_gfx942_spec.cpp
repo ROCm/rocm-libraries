@@ -129,7 +129,8 @@ const Field fields[] = {B(batch, Integer),
                         F(use_additive_bias, Boolean),
                         O(use_bias_x4, OptBool),
                         F(qk_lookahead, Boolean),
-                        F(kv_storage_dtype, String)};
+                        F(kv_storage_dtype, String),
+                        F(right_bound, Integer)};
 
 bool to_i32(const jd_val_t* v, int* out)
 {
@@ -276,9 +277,9 @@ void check_case(const jd_val_t* c, const jd_val_t* root)
     CHECK(eqnum(rocke_gfx942_dense_lds_row_stride(&s), get(e, "lds_row_stride")));
     CHECK(eqbool(rocke_gfx942_dense_k_group_pad_active(&s.base), get(e, "k_group_pad_active")));
     CHECK(eqnum(rocke_gfx942_dense_k_group_stride(&s.base), get(e, "k_group_stride")));
-    CHECK(eqstr(rocke_attention_dense_spec_resolved_persist_decode(&s.base, false),
+    CHECK(eqstr(rocke_attention_dense_spec_resolved_persist_decode(&s.base, s.right_bound != 0),
                 get(e, "resolved_persist_decode")));
-    CHECK(eqstr(rocke_attention_dense_spec_resolved_nonpersist_decode(&s.base, false),
+    CHECK(eqstr(rocke_attention_dense_spec_resolved_nonpersist_decode(&s.base, s.right_bound != 0),
                 get(e, "resolved_nonpersist_decode")));
     int64_t lds = 0;
     CHECK(rocke_gfx942_dense_lds_bytes(&s, &lds) == ROCKE_OK);

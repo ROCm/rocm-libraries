@@ -29,6 +29,7 @@
 #include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
 #include "rocke/helper_rocke.helpers.transforms.h" /* host magic division */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_attn_dense_band_name_part */
 #include "rocke/ir.h" /* rocke_py_str_repr */
 
 const rocke_dense_tile_geometry_t ROCKE_DENSE_TILE_GEOMETRIES[ROCKE_DENSE_TILE_GEOMETRY_COUNT] = {
@@ -244,7 +245,7 @@ bool balance_causal(const rocke_attention_dense_spec_t* s)
 }
 
 /* AttentionDenseSpec._aligned_causal, with the concrete spec's lookahead veto
- * (gfx950: right_bound != 0) passed in. */
+ * (gfx942 / gfx950: right_bound != 0) passed in. */
 bool aligned_causal(const rocke_attention_dense_spec_t* s, bool lookahead)
 {
     const bool moving_diagonal = s->causal_bottom_right && s->seqlen_q != s->seqlen_kv;
@@ -519,6 +520,7 @@ rocke_attention_dense_traits_t rocke_attention_dense_traits_base(void)
     t.type_name = "AttentionDenseSpec";
     t.supports_noncausal_window = false;
     t.supports_noncausal_cross_length_ragged = false;
+    t.supports_bottom_right_keyless_rows = false;
     t.persist_decodes = base_persist_names().data();
     t.num_persist_decodes = base_persist_names().size();
     t.nonpersist_decodes = base_nonpersist_names().data();
@@ -571,7 +573,7 @@ bool rocke_dense_detail::validate(const rocke_attention_dense_spec_t* s,
     {
         if(!s->causal)
             ROCKE_SPEC_FAIL(reason, cap, "causal_bottom_right requires causal=True");
-        if(s->seqlen_q > s->seqlen_kv)
+        if(s->seqlen_q > s->seqlen_kv && !t->supports_bottom_right_keyless_rows)
             ROCKE_SPEC_FAIL(reason,
                             cap,
                             "causal_bottom_right requires seqlen_q <= seqlen_kv, got %d > %d",
@@ -1292,6 +1294,18 @@ rocke_status_t block(const rocke_attention_dense_spec_t* base, int out[3])
 std::string partial_tile_reason(const rocke_attention_dense_spec_t* base)
 {
     return ::partial_tile_reason(base);
+}
+
+bool band_name_parts(int right_bound, rocke_attention_dense_name_parts_t* out)
+{
+    char part[ROCKE_ATTENTION_DENSE_NAME_PART_CAP];
+    rocke_attn_dense_band_name_part(right_bound, part, sizeof(part));
+    if(part[0] == '\0')
+        return true;
+    if(out->num_band < 0 || out->num_band >= ROCKE_ATTENTION_DENSE_MAX_NAME_PARTS)
+        return false;
+    memcpy(out->band[out->num_band++], part, sizeof(part));
+    return true;
 }
 } // namespace rocke_dense_detail
 

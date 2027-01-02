@@ -7,8 +7,9 @@ shipped gfx942 dense selection (configs/gfx942_attention_dense.yaml).
 
 A row is what the knob suite forces one graph onto: head size, dtype, mask cell (causal,
 sliding window), the stats output, the tile, the launch grid and the body levers, which are
-engine knobs too, and whether the kernel adds the additive bias (use_additive_bias), so each
-row selects exactly one kernel. A bias row ends with a trailing `true`; a plain row omits it. The suite runs every row against
+engine knobs too, then whether the kernel adds the additive bias (use_additive_bias) and its
+band past causal (right_bound, causal_bottom_right; 0 on a kernel whose record omits them),
+so each row selects exactly one kernel. The suite runs every row against
 the CPU reference, and its coverage test checks the rows' classes are exactly the runtime
 catalog's, so a reduction that changes the catalog fails until this is rerun.
 
@@ -47,8 +48,8 @@ LEVERS = (
 
 def classes() -> list:
     """Sorted rows (head_size, dtype, causal, window, emit_lse, block_m, block_n,
-    persistent, grid order, *LEVERS, use_additive_bias), one per distinct class of the
-    selection's kernels."""
+    persistent, grid order, *LEVERS, use_additive_bias, right_bound, causal_bottom_right),
+    one per distinct class of the selection's kernels."""
     if str(_GENERATOR) not in sys.path:
         sys.path.insert(0, str(_GENERATOR))
     from codegen.config_loader import load_config
@@ -73,6 +74,8 @@ def classes() -> list:
                     for lever in LEVERS
                 ),
                 bool(m.get("use_additive_bias", 0)),
+                int(m.get("right_bound", 0)),
+                bool(m.get("causal_bottom_right", 0)),
             )
         )
     return sorted(rows)
@@ -97,17 +100,17 @@ def render() -> str:
         "// Do not edit; rerun the generator after the selection changes.",
         "",
         "// {head_size, dtype, causal, window, emit_lse, block_m, block_n, persistent, order,",
-        "//  {" + ", ".join(LEVERS) + "}[, true]}",
-        "// The trailing true marks a use_additive_bias row; a plain row omits it.",
+        "//  {" + ", ".join(LEVERS) + "},",
+        "//  use_additive_bias, right_bound, causal_bottom_right}",
         f"constexpr std::array<KnobClass, {len(rows)}> KNOB_CLASSES{{{{",
     ]
     lines += [
         "    {"
         + ", ".join(_cpp(v) for v in row[:9])
         + ", {"
-        + ", ".join(_cpp(v) for v in row[9:-1])
-        + "}"
-        + (", true" if row[-1] else "")
+        + ", ".join(_cpp(v) for v in row[9:-3])
+        + "}, "
+        + ", ".join(_cpp(v) for v in row[-3:])
         + "},"
         for row in rows
     ]
@@ -118,8 +121,9 @@ def render() -> str:
 def main() -> int:
     OUT.write_text(render(), encoding="utf-8")
     rows = classes()
-    bias = sum(1 for row in rows if row[-1])
-    print(f"{len(rows)} classes ({bias} bias) -> {OUT}")
+    bias = sum(1 for row in rows if row[-3])
+    band = sum(1 for row in rows if row[-2] or row[-1] or (row[3] and not row[2]))
+    print(f"{len(rows)} classes ({bias} bias, {band} band past causal) -> {OUT}")
     return 0
 
 

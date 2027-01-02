@@ -174,6 +174,9 @@
       "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
         "rocke_pytest_other"
       ],
+      "Linux local run (shared login node, no GPU), standalone rocke build, 2026-12-14: ctest -V of rocke_attention_mask_type": [
+        "rocke_attention_mask_type"
+      ],
       "Linux x64 build-tree unit tests (WSL2, GCC 15.2, Python 3.14), 2026-12-14": [
         "rocke_attention_dense_helpers"
       ],
@@ -205,6 +208,7 @@
       "rocke_attention_dense_gfx950_spec": 0.01,
       "rocke_attention_dense_helpers": 0.01,
       "rocke_attention_dense_spec": 0.01,
+      "rocke_attention_mask_type": 0.0,
       "rocke_attention_tiled_2d_gfx942_spec_guards": 0.02,
       "rocke_attention_unified_problem": 0.0,
       "rocke_attention_unified_routing": 0.0,

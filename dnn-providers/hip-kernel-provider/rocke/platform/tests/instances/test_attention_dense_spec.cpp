@@ -375,7 +375,9 @@ bool json_traits(const jd_val_t* h,
     return (t->type_name = rocke_jstr(rocke_jget(h, "type_name"))) != nullptr
            && json_bool(rocke_jget(h, "supports_noncausal_window"), &t->supports_noncausal_window)
            && json_bool(rocke_jget(h, "supports_noncausal_cross_length_ragged"),
-                        &t->supports_noncausal_cross_length_ragged);
+                        &t->supports_noncausal_cross_length_ragged)
+           && json_bool(rocke_jget(h, "supports_bottom_right_keyless_rows"),
+                        &t->supports_bottom_right_keyless_rows);
 }
 
 void check_vectors()
