@@ -29,7 +29,7 @@ from .Common.GlobalParameters import assignGlobalParameters, restoreDefaultGloba
 from .Common.Utilities import print1, ensurePath
 from .Common.Constants import HR
 from .Common.Architectures import architectureMap
-from .Common.Parallel import ParallelMap
+from .Common.Parallel import ParallelMap2
 
 import argparse
 import copy
@@ -169,7 +169,7 @@ def TensileUpdateLibrary(userArgs):
     for logicFile in logicFiles:
         print("#   %s" % logicFile)
     fIter = zip(logicFiles, itertools.repeat(args.logic_path), itertools.repeat(outputPath))
-    libraries = ParallelMap(UpdateLogic, fIter, "Updating logic files", method=lambda x: x.starmap)
+    ParallelMap2(UpdateLogic, fIter, "Updating logic files")
 
 
 def main():

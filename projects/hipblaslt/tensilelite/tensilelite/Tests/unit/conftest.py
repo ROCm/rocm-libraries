@@ -114,7 +114,7 @@ def pytest_runtest_setup(item):
 
 @pytest.fixture(scope="session", autouse=True)
 def _single_threaded_parallel_map():
-    """Run the unit tests' ``ParallelMap``/``ParallelMap2`` calls in-process.
+    """Run the unit tests' ``ParallelMap2`` calls in-process.
 
     Why here: ``CPUThreadCount()`` sizes its pool from ``globalParameters["CpuThreads"]``
     (default -1, meaning every CPU the process can see). That is the machine's CPU count,
