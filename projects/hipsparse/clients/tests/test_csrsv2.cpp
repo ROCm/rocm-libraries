@@ -37,3 +37,68 @@ TEST_ROUTINE(csrsv2,
              arg.baseA,
              arg.graph_test);
 #endif
+
+#if(!defined(CUDART_VERSION))
+namespace
+{
+    template <typename T>
+    void verify_csrsv2_buffer_size_error_preserves_output()
+    {
+        hipsparseLocalHandle_t handle;
+        descr_struct           descr;
+        csrsv2_struct          info;
+        constexpr int          sentinel = 0x12345678;
+
+        // Failed query (null handle) must return an error without overwriting sentinel
+        int buffer_size = sentinel;
+        EXPECT_NE(hipsparseXcsrsv2_bufferSize(nullptr,
+                                              HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                                              1,
+                                              1,
+                                              descr.descr,
+                                              (T*)nullptr,
+                                              (const int*)nullptr,
+                                              (const int*)nullptr,
+                                              info.info,
+                                              &buffer_size),
+                  HIPSPARSE_STATUS_SUCCESS);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        // Failed query (null descriptor) must return INVALID_VALUE without overwriting sentinel
+        buffer_size = sentinel;
+        EXPECT_EQ(hipsparseXcsrsv2_bufferSize(handle,
+                                              HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                                              1,
+                                              1,
+                                              nullptr,
+                                              (T*)nullptr,
+                                              (const int*)nullptr,
+                                              (const int*)nullptr,
+                                              info.info,
+                                              &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        // Null output pointer must return INVALID_VALUE
+        EXPECT_EQ(hipsparseXcsrsv2_bufferSize(handle,
+                                              HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                                              1,
+                                              1,
+                                              descr.descr,
+                                              (T*)nullptr,
+                                              (const int*)nullptr,
+                                              (const int*)nullptr,
+                                              info.info,
+                                              (int*)nullptr),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+    }
+} // namespace
+
+TEST(csrsv2_bufferSize, error_preserves_sentinel_and_checks_null_output)
+{
+    verify_csrsv2_buffer_size_error_preserves_output<float>();
+    verify_csrsv2_buffer_size_error_preserves_output<double>();
+    verify_csrsv2_buffer_size_error_preserves_output<hipComplex>();
+    verify_csrsv2_buffer_size_error_preserves_output<hipDoubleComplex>();
+}
+#endif
