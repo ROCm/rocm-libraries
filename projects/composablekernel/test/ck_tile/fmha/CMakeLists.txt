@@ -156,6 +156,18 @@ endfunction()
 
 
 add_gtest_fwd(${TEST_NAME}_fwd)
+# The fwd binaries are regression tests, which the gfx1250 job builds but does not run. Run one
+# short ALiBi case of qr_tdm_pingpong there: batch mode, d128, 64 queries, 192 keys.
+if(GPU_TARGETS MATCHES "gfx125" AND TARGET ${TEST_NAME}_fwd_bf16)
+    add_test(NAME ${TEST_NAME}_fwd_bf16_alibi_smoke
+        COMMAND ${TEST_NAME}_fwd_bf16
+            --gtest_filter=TestCkTileFmhaFwd/QrTdmPingPong.FmhaFwdBf16/4)
+    set_tests_properties(${TEST_NAME}_fwd_bf16_alibi_smoke PROPERTIES
+        # gtest exits 0 when the filter matches no case or the case is skipped.
+        PASS_REGULAR_EXPRESSION "_alibi_.*\\[  PASSED  \\] 1 test"
+        LABELS "SMOKE_TEST;${TEST_NAME};CK_TILE_FMHA_TESTS")
+    add_dependencies(smoke ${TEST_NAME}_fwd_bf16)
+endif()
 add_gtest_bwd(${TEST_NAME}_bwd)
 # When the ck_tile FMHA example changes, script/dependency-parser/smart_build_ci.sh
 # selects the ninja target `${TEST_NAME}` to build and `${TEST_NAME}` as the ctest
