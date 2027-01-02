@@ -1,0 +1,4 @@
+interface:
+  display_name: "hipDNN Exploratory Testing"
+  short_description: "Time-boxed exploratory testing with verified findings"
+  default_prompt: "Use $hipdnn-exploratory-testing to run exploratory testing cycles on hipDNN by following its runbook, and write the run state, ledger and cycle reports to the evidence directory."
