@@ -26,6 +26,7 @@
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/hardware/HwRegHelpers.hpp"
+#include "stinkytofu/hardware/MFMAEncoding.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
@@ -116,27 +117,70 @@ std::string generateMXMFMAMnemonic(int m, int n, int k, int block, const std::st
 }
 
 /**
- * Why a negAcc request on this MFMA is refused, or nullptr when it is lowered.
+ * Why negAcc is refused on this target and accumulator, or nullptr when it is lowered.
  *
  * neg_lo:[0,0,1] is emitted only on the forms printed as v_wmma (major >= 12,
  * as in getMfmaMnemonic) with an f16, bf16 or f32 accumulator, which is where
- * the gfx1250 / gfx1251 assembler accepts it, and never together with the
- * operand negate. On gfx1250 / gfx1251 this is the rule and the messages of
- * rocisa MFMAInstruction::checkNegate. Older targets, printed as v_mfma, are
- * all refused here; rocisa refuses only those with the HasMFMA capability.
+ * the gfx1250 / gfx1251 assembler accepts it. On gfx1250 / gfx1251 this is the
+ * rule and the messages of rocisa MFMAInstruction::checkNegate. Older targets,
+ * printed as v_mfma, are all refused here; rocisa refuses only those with the
+ * HasMFMA capability.
  */
-const char* mfmaNegAccError(const MFMAData& data, GfxArchID arch) {
-    if (data.neg) return "MFMA: negAcc cannot be combined with neg";
+const char* negAccTargetError(const std::string& accType, GfxArchID arch) {
     const auto* archInfo = ArchHelper::getInstance().getArchInfo(arch);
     const bool isRDNA = (archInfo && archInfo->major >= 12);
-    const bool floatAcc = data.accType == "f16" || data.accType == "bf16" || data.accType == "f32";
+    const bool floatAcc = accType == "f16" || accType == "bf16" || accType == "f32";
     if (!isRDNA || !floatAcc)
         return "MFMA: negAcc needs a WMMA with an f16, bf16 or f32 accumulator";
     return nullptr;
 }
 
+/// As negAccTargetError; an MFMA cannot combine negAcc with the operand negate either.
+const char* mfmaNegAccError(const MFMAData& data, GfxArchID arch) {
+    if (data.neg) return "MFMA: negAcc cannot be combined with neg";
+    return negAccTargetError(data.accType, arch);
+}
+
+/// MXMFMA has no operand negate, so only the target and the accumulator can be wrong.
+const char* mfmaNegAccError(const MXMFMAData& data, GfxArchID arch) {
+    return negAccTargetError(data.accType, arch);
+}
+
+// gfx1250 logical-IR migration (W1): forceScaledWMMA verdict. Single source is
+// stinkytofu mfma_encoding::forceScaled, shared with rocisa mfma.hpp so the two back
+// ends cannot drift. isLowPrecision still tests the coarse instType (f8f6f4 / f4).
+bool mfmaScaled(const MFMAData* data, const AsmCapsConfig& caps) {
+    const bool isLowPrecision = (data->instType == "f8f6f4") || (data->instType == "f4");
+    return mfma_encoding::forceScaled(caps.hasMFMA, caps.forceScaledWMMA, isLowPrecision);
+}
+
+// gfx1250 f8f6f4-family WMMA: whether the (un-gated) per-matrix formats carried on the
+// logical MFMA should be emitted as matrix_*_fmt modifiers. Single source is stinkytofu
+// mfma_encoding::emitMatrixFmt, shared with rocisa mfma.hpp getArgStr; here we only map
+// the StinkyTofu MatrixFmt to the neutral MFMAFmt (1:1 by value).
+bool emitMatrixFmt(MatrixFmt a, MatrixFmt b, int m, int n, int k, const AsmCapsConfig& caps) {
+    const auto toFmt = [](MatrixFmt f) {
+        return static_cast<mfma_encoding::MFMAFmt>(static_cast<uint8_t>(f));
+    };
+    return mfma_encoding::emitMatrixFmt(toFmt(a), toFmt(b), m, n, k, caps.hasWMMA_f8f6f4,
+                                        caps.hasWMMA_V3, caps.forceScaledWMMA);
+}
+
+// gfx1250 MX (scaled) WMMA: whether the (un-gated) per-matrix formats carried on the
+// logical MXMFMA should be emitted as matrix_*_fmt modifiers. Single source is stinkytofu
+// mfma_encoding::emitMxMatrixFmt, shared with rocisa mfma.hpp
+// MXMFMAInstruction::wmmaInputPermuteStr; here we only map the StinkyTofu MatrixFmt to the
+// neutral MFMAFmt (1:1 by value). No caps term on this path (f4_t is a hard constexpr 32).
+bool emitMxMatrixFmt(MatrixFmt a, MatrixFmt b, int m, int n, int k) {
+    const auto toFmt = [](MatrixFmt f) {
+        return static_cast<mfma_encoding::MFMAFmt>(static_cast<uint8_t>(f));
+    };
+    return mfma_encoding::emitMxMatrixFmt(toFmt(a), toFmt(b), m, n, k);
+}
+
 // Helper to create assembly instruction from IR
-StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
+StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
+                                   const AsmCapsConfig& caps) {
     const char* logicalName = irInst->getLogicalName();
 
     // Get the architecture-specific mnemonic
@@ -154,7 +198,7 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
             return nullptr;
         }
         mnemonic = generateMFMAMnemonic(data->accType, data->m, data->n, data->k, data->blocks,
-                                        data->instType, data->mfma1k, arch, data->scaled);
+                                        data->instType, data->mfma1k, arch, mfmaScaled(data, caps));
     } else if (irInst->getOpcode() == logical::SMFMA) {
         const SMFMAData* data = irInst->asSMFMA();
         if (!data) {
@@ -352,7 +396,10 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
     // the operand list becomes acc, a, b, acc2, 0, 0.
     if (irInst->getOpcode() == logical::MFMA) {
         const MFMAData* mfmaData = irInst->asMFMA();
-        if (mfmaData && mfmaData->scaleOperands) {
+        // scaleOperands = scaled && HasWMMA_f8f6f4 (rocisa only appends the two zero
+        // scale sources under getArgStr's HasWMMA_f8f6f4 branch). Re-derived from caps
+        // rather than read off the converter-baked MFMAData flag.
+        if (mfmaData && mfmaScaled(mfmaData, caps) && caps.hasWMMA_f8f6f4) {
             asmInst->addSrcReg(StinkyRegister(0));
             asmInst->addSrcReg(StinkyRegister(0));
         }
@@ -434,6 +481,7 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
         asmInst->addModifier<MemTokenData>(MemTokenData{irInst->memtoken.value()});
     }
     if (irInst->noDsSpread) asmInst->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+    if (irInst->noSgprDedup) asmInst->addModifier<NoSgprDedupData>(NoSgprDedupData{});
     if (irInst->longBranchLabel.has_value()) {
         // s_setpc_b64 long-branches jump to a compile-time-known label via a
         // computed address (register operand only, no label operand). Attach the
@@ -477,7 +525,9 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
         // lgkmcnt/vmcnt only when a max is present. Typed loadcnt/dscnt are
         // already clamped to MaxLoadcnt/MaxDscnt before they arrive here.
         const auto& w = irInst->swaitcnt.value();
-        asmInst->addModifier<SWaitCntData>(SWaitCntData{w[0], w[1], w[2], w[3], w[4], w[5], w[6]});
+        SWaitCntData wait{w[0], w[1], w[2], w[3], w[4], w[5], w[6]};
+        wait.splitCounterWait = irInst->splitCounterWait;
+        asmInst->addModifier<SWaitCntData>(wait);
     }
     if (irInst->sdelayalu.has_value()) {
         // s_delay_alu data carried from the adaptor's SDelayAlu shim. The
@@ -508,20 +558,28 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
                     mod.negBits.negLo = {0, 0, 1};
                 } else if (data->neg) {
                     // rocisa MFMAInstruction::getArgStr: HasWMMA_V1 prints
-                    // neg_lo:[1,1,1]; otherwise neg_lo:[1,1]. The adaptor stores
-                    // that width in negSrcs. Any other value keeps the 2-source form.
-                    const int nSrcs = data->negSrcs == 3 ? 3 : 2;
+                    // neg_lo:[1,1,1]; otherwise neg_lo:[1,1]. Single source is
+                    // stinkytofu mfma_encoding::negSrcs, shared with rocisa mfma.hpp.
+                    const int nSrcs = mfma_encoding::negSrcs(caps.hasWMMA_V1);
                     mod.negBits.numSrcs = static_cast<uint8_t>(nSrcs);
                     mod.negBits.negLo = {1, 1, static_cast<uint8_t>(nSrcs == 3 ? 1 : 0)};
                 }
             }
             // gfx1250 f8f6f4-family WMMA carries per-matrix input formats
-            // (matrix_a_fmt:MATRIX_FMT_FP6 ...). Emit them via MatrixFmtModifiers.
+            // (matrix_a_fmt:MATRIX_FMT_FP6 ...). matrixAFmt/matrixBFmt now hold the
+            // raw (un-gated) operand formats; apply rocisa's getArgStr gating here so
+            // the modifier is emitted exactly when the native path would.
             if (data && (!data->matrixAFmt.empty() || !data->matrixBFmt.empty())) {
-                MatrixFmtModifiers fmts;
-                if (!data->matrixAFmt.empty()) fmts.fmtA = parseMatrixFmt(data->matrixAFmt);
-                if (!data->matrixBFmt.empty()) fmts.fmtB = parseMatrixFmt(data->matrixBFmt);
-                asmInst->addModifier<MatrixFmtModifiers>(fmts);
+                const MatrixFmt rawA =
+                    data->matrixAFmt.empty() ? MatrixFmt::NONE : parseMatrixFmt(data->matrixAFmt);
+                const MatrixFmt rawB =
+                    data->matrixBFmt.empty() ? MatrixFmt::NONE : parseMatrixFmt(data->matrixBFmt);
+                if (emitMatrixFmt(rawA, rawB, data->m, data->n, data->k, caps)) {
+                    MatrixFmtModifiers fmts;
+                    fmts.fmtA = rawA;
+                    fmts.fmtB = rawB;
+                    asmInst->addModifier<MatrixFmtModifiers>(fmts);
+                }
             }
         } else if (irInst->getOpcode() == logical::SMFMA) {
             const SMFMAData* data = irInst->asSMFMA();
@@ -535,6 +593,13 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
             if (data) {
                 mod.reuseA = data->reuseA;
                 mod.reuseB = data->reuseB;
+                if (data->negAcc) {
+                    // Accumulator negate, as for MFMA above.
+                    const char* negAccError = mfmaNegAccError(*data, arch);
+                    if (negAccError) STINKY_UNREACHABLE(negAccError);
+                    mod.negBits.numSrcs = 3;
+                    mod.negBits.negLo = {0, 0, 1};
+                }
                 // gfx1250 f8f6f4-family scaled WMMA carries per-matrix input
                 // formats (matrix_a_fmt:MATRIX_FMT_FP4 ...) and per-matrix scale
                 // numeric formats (matrix_a_scale_fmt:N). Without the input format
@@ -550,12 +615,24 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
                 };
                 MatrixScaleFmt scaleFmtA = scaleFmtFromStr(data->mxScaleATypeStr);
                 MatrixScaleFmt scaleFmtB = scaleFmtFromStr(data->mxScaleBTypeStr);
-                if (!data->matrixAFmt.empty() || !data->matrixBFmt.empty() ||
+                // W1 S2: matrixAFmt/matrixBFmt now hold the raw (un-gated) operand
+                // formats decoded from the InstType; apply rocisa's
+                // wmmaInputPermuteStr emit gate here so the modifier is produced
+                // exactly when the native path would. The scale_fmt / scale-select
+                // modifiers are independent of this gate and still emit on their own.
+                const MatrixFmt rawA =
+                    data->matrixAFmt.empty() ? MatrixFmt::NONE : parseMatrixFmt(data->matrixAFmt);
+                const MatrixFmt rawB =
+                    data->matrixBFmt.empty() ? MatrixFmt::NONE : parseMatrixFmt(data->matrixBFmt);
+                const bool emitFmt = emitMxMatrixFmt(rawA, rawB, data->m, data->n, data->k);
+                const MatrixFmt gatedA = emitFmt ? rawA : MatrixFmt::NONE;
+                const MatrixFmt gatedB = emitFmt ? rawB : MatrixFmt::NONE;
+                if (gatedA != MatrixFmt::NONE || gatedB != MatrixFmt::NONE ||
                     scaleFmtA != MatrixScaleFmt::NONE || scaleFmtB != MatrixScaleFmt::NONE ||
                     data->mxScaleASel != 0 || data->mxScaleBSel != 0) {
                     MatrixFmtModifiers fmts;
-                    if (!data->matrixAFmt.empty()) fmts.fmtA = parseMatrixFmt(data->matrixAFmt);
-                    if (!data->matrixBFmt.empty()) fmts.fmtB = parseMatrixFmt(data->matrixBFmt);
+                    fmts.fmtA = gatedA;
+                    fmts.fmtB = gatedB;
                     fmts.scaleFmtA = scaleFmtA;
                     fmts.scaleFmtB = scaleFmtB;
                     fmts.scaleSelA = data->mxScaleASel;
@@ -592,18 +669,23 @@ class ToStinkyAsmPassImpl : public Pass {
         const GemmTileConfig& tileConfig = passCtx.getGemmTileConfig();
         GfxArchID arch = resolveArchId(tileConfig.arch, tileConfig.archName);
 
+        // gfx1250 logical-IR migration (W1): the MFMA/WMMA-family caps + strict toggle
+        // ToStinkyAsmPass needs to re-derive the MFMA mnemonic / scale-operand /
+        // matrix-fmt verdicts (forwarded from rocisa asmCaps via ModuleOptions).
+        const AsmCapsConfig& caps = passCtx.getAsmCapsConfig();
+
         // Process all basic blocks
         for (BasicBlock& bb : func) {
             // Skip filtered basic blocks
             if (!passCtx.shouldProcessBasicBlock(bb)) continue;
 
-            lowerToAsm(bb, arch);
+            lowerToAsm(bb, arch, caps);
         }
         return PreservedAnalyses::none();
     }
 
    private:
-    void lowerToAsm(BasicBlock& bb, GfxArchID arch) {
+    void lowerToAsm(BasicBlock& bb, GfxArchID arch, const AsmCapsConfig& caps) {
         // Builder used to legalize instructions that have no direct hardware
         // encoding on the target arch (e.g. ds_*_b192 on gfx1250).
         AsmIRBuilder irBuilder(bb, arch);
@@ -620,7 +702,7 @@ class ToStinkyAsmPassImpl : public Pass {
                     barrierData = *data;
 
                 // Lower to assembly
-                StinkyInstruction* asmInst = createAsmFromIR(logicalInst, arch);
+                StinkyInstruction* asmInst = createAsmFromIR(logicalInst, arch, caps);
 
                 if (asmInst) {
                     // Insert assembly instruction before the logical instruction

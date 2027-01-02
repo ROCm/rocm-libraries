@@ -454,13 +454,15 @@ class Gfx950AttentionDenseSpec(Fp8KvStorageSpecMixin, _AttentionDenseSpecBase):
                     "(persistent=False)"
                 )
             if self.paged:
-                raise ValueError("use_additive_bias is not supported with paged K/V")
+                raise ValueError(
+                    "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with paged K/V"
+                )
             # The KV-segment split writes partial rows for a combine kernel, so it
             # would bypass the bias epilogue's keyless-row handling; refused like
             # the other features without a segment rule (see check_kv_segments).
             if self.kv_segments != 1:
                 raise ValueError(
-                    "use_additive_bias is not supported with kv_segments > 1"
+                    "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with kv_segments > 1"
                 )
             # The fp8 loader dequantizes K/V and the epilogue adds the bias. Each
             # is computed against a reference alone; no test computes the pair, so

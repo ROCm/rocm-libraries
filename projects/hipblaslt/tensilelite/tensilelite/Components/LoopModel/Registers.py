@@ -97,7 +97,14 @@ def operandValuPuVaVg(writer, kernel, tc, bpe, *, bpr, pack_a, pack_b) -> ValuAl
     va = max(1, len(widths))
     packed = sum(max(1, width) * frag for width in widths)
   else:
-    va = int(kernel["VgprAlloc" + side])
+    if operand.name in theta.rap_resident_operands():
+      va = max(
+          (_depths.register_buffers(str(tc), group)
+           for group in operand.fragment.groups()),
+          default=1,
+      )
+    else:
+      va = int(kernel["VgprAlloc" + side])
   if va < 1:
     raise RuntimeError(
         "VgprAlloc%s must be calculated before register allocation" % side)

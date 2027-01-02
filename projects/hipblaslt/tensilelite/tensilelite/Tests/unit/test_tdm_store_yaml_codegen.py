@@ -42,16 +42,16 @@ def test_every_tdm_store_configuration_generates(config, index):
     step = process[0]
     solutions = []
     for fork in constructForkPermutations(step.forkParams, step.paramGroups):
-      # The persistent loop is a second dynamic axis the loop model does not model, so that one
-      # pairing is rejected by design (Solution.assignDerivedParameters). Pin the reject rather
-      # than skip it, so the pairing cannot start generating again unnoticed.
+      # The loop model covers the StaticGrid persistent loops, DataParallel and StreamK 3. The dynamic
+      # queues (StreamK 4 and 5) are rejected with it by design (Solution.assignDerivedParameters). Pin
+      # the reject rather than skip it, so the pairing cannot start generating unnoticed.
       settings = dict(step.constantParams)
       settings.update(fork)
-      persistent = bool(settings.get("StreamK") or settings.get("ReuseAcrossPersistent"))
+      dynamic_streamk = settings.get("StreamK", 0) > 3 and not settings.get("StreamKForceDPOnly")
       stages = _candidateSolutionStages(process.problemType, step.constantParams, [fork], assembler, debugConfig, iim)
       forked = runBuildStages([stages], 1)[0].result()
-      if settings.get("UseLoopModel") and persistent:
-        assert not forked, (config, index, fork, "loop model + persistent must reject")
+      if settings.get("UseLoopModel") and dynamic_streamk:
+        assert not forked, (config, index, fork, "loop model + dynamic StreamK must reject")
         continue
       assert len(forked) == 1 and forked[0]["TDMStoreInst"], (config, index, fork)
       solutions += forked

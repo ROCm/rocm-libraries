@@ -20,8 +20,9 @@ but never leave.
 
 from __future__ import annotations
 
-from ..analysis import Analysis
-from ..nodes import BlockRoleKind, CondChain, CondGoto, Goto, successor_labels
+from ..analysis import Analysis, AnalysisManager
+from ..nodes import CondChain, CondGoto, Goto, successor_labels
+from .cfg import BackEdges, NaturalLoops, outer_back_edges, predecessors, successors
 
 #: Small enough to enumerate, large enough that every peel/drain literal has room above it.
 TRIP_FLOOR = 4
@@ -38,16 +39,66 @@ def _preds_of(block):
     return [], None
 
 
-def trip_symbol(prog):
-    """The one trip symbol the domains range over, or "" when the program names none."""
+def _outer_symbols(prog, outer_edges):
+    return {
+        pred.lhs
+        for latch, _header in outer_edges
+        for pred, _target in _preds_of(prog.blocks[latch])[0]
+        if pred.lhs
+    }
+
+
+def _inner_loop_chain(prog, outer_edges, am=None):
+    """Ordered block labels of the inner software-pipelined loop, header first.
+
+    Derived purely from CFG back-edges and natural loops (no block roles).
+    """
+    analyses = am if am is not None else AnalysisManager()
+    back = list(analyses.get(BackEdges(), prog))
+    loops = analyses.get(NaturalLoops(), prog)
+    preds = predecessors(prog)
+    succ = successors(prog)
+    for edge in back:
+        header, latch = edge.header, edge.src
+        if header not in prog.blocks or latch not in prog.blocks:
+            continue
+        if (latch, header) in outer_edges:
+            continue
+        if header == latch:
+            return [header]
+        members = loops.body(header)
+        chain, label = [header], header
+        while label != latch:
+            out = [s for s in succ.get(label, ()) if s in members and s not in chain]
+            if len(out) != 1:
+                chain = []
+                break
+            nxt = out[0]
+            if len([p for p in preds.get(nxt, ()) if p in members]) != 1:
+                chain = []
+                break
+            chain.append(nxt)
+            label = nxt
+        if chain and header in successor_labels(prog.blocks[latch]):
+            return chain
+    return []
+
+
+def trip_symbol(prog, am=None):
+    """The one trip symbol the domains range over, or "" when the program names none.
+
+    An outer loop tests its own tile count, which says nothing about the pipeline inside it.
+    """
+    outer_edges = outer_back_edges(prog, am)
+    outer_syms = _outer_symbols(prog, outer_edges)
     for blk in prog.blocks.values():
         for pred, _t in _preds_of(blk)[0]:
-            if pred.lhs:
+            if pred.lhs and pred.lhs not in outer_syms:
                 return pred.lhs
     return ""
 
 
-def trip_limit(prog):
+def trip_limit(prog, am=None):
     """The enumeration bound: every literal a terminator tests, plus headroom, and two laps of
     the steady copies past the largest of them.
 
@@ -63,8 +114,8 @@ def trip_limit(prog):
             if not pred.rhs.var:
                 top = max(top, int(pred.rhs.const))
                 limit = max(limit, top + TRIP_HEADROOM)
-    copies = sum(1 for blk in prog.blocks.values()
-                 if blk.block_role.kind is BlockRoleKind.STEADY_COPY)
+    outer_edges = outer_back_edges(prog, am)
+    copies = len(_inner_loop_chain(prog, outer_edges, am))
     return max(limit, top + 2 * copies)
 
 
@@ -100,23 +151,14 @@ class TripDomains(Analysis):
     """See module docstring.  Pure; returns a `TripDomainSet`."""
 
     def run(self, prog, am):
-        symbol = trip_symbol(prog)
-        universe = frozenset(range(1, trip_limit(prog) + 1))
+        symbol = trip_symbol(prog, am)
+        universe = frozenset(range(1, trip_limit(prog, am) + 1))
         edges = {}
         if not symbol:
             return TripDomainSet(universe, edges)
 
-        steady_labels = [
-            block.label
-            for block in sorted(
-                (
-                    block for block in prog.blocks.values()
-                    if block.block_role.kind
-                    is BlockRoleKind.STEADY_COPY
-                ),
-                key=lambda block: block.block_role.index,
-            )
-        ]
+        outer_edges = outer_back_edges(prog, am)
+        steady_labels = _inner_loop_chain(prog, outer_edges, am)
         copy_count = max(1, len(steady_labels))
 
         for lab, blk in prog.blocks.items():

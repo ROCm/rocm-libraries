@@ -614,7 +614,8 @@ def test_each_mutually_exclusive_branch_arm_gets_its_own_barrier():
     assert any(isinstance(leaf, SBarrier) for leaf in leaves[:firstStore])
 
 
-def test_explicit_cluster_handoff_keeps_its_workgroup_rendezvous(_isolate_rocisa_state):
+@pytest.mark.parametrize("use_loop_model", [False, True], ids=["token_planner", "loop_model"])
+def test_explicit_cluster_handoff_keeps_its_workgroup_rendezvous(_isolate_rocisa_state, use_loop_model):
     """Wave 0 may not release peer LDS before the other waves drain reads."""
     from gpu_test_helpers import init_rocisa
     init_rocisa(target="gfx1250", wavesize=32)
@@ -627,7 +628,7 @@ def test_explicit_cluster_handoff_keeps_its_workgroup_rendezvous(_isolate_rocisa
     root.add(handoff)
     root.add(_fill())
     before = str(handoff)
-    writer = _runPass(_waveParityKernel(), root)
+    writer = _runPass(_waveParityKernel(UseLoopModel=use_loop_model), root)
     assert writer.states.overflowedResources == 0
     assert str(handoff) == before
     assert "s_barrier_signal -1" in before

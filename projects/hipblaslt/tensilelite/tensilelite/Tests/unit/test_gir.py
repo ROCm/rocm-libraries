@@ -1035,9 +1035,7 @@ _WIDE_MI_FACTS = {
              ['steady2', 'steady', 1, 1, True],
              ['steady2', 'steady', 3, 1, False]],
         "requires":
-            [['prefetch_peel', 'prologue_join', 2, [2]],
-             ['prefetch_skip', 'prologue_join', 2, [1]],
-             ['prologue', 'prefetch_peel', 2, [0, 2]],
+            [['prologue', 'prefetch_peel', 2, [0, 2]],
              ['prologue', 'prefetch_skip', 2, [0, 1]],
              ['prologue_join', 'steady', 3, [0]],
              ['steady', 'steady1', 2, [2]],
@@ -1093,9 +1091,7 @@ _WIDE_MI_FACTS = {
              ['steady', 'steady', 2, 1, True],
              ['steady', 'steady', 3, 1, True]],
         "requires":
-            [['prefetch_peel', 'prologue_join', 4, [2]],
-             ['prefetch_skip', 'prologue_join', 4, [1]],
-             ['prologue', 'prefetch_peel', 4, [0, 2]],
+            [['prologue', 'prefetch_peel', 4, [0, 2]],
              ['prologue', 'prefetch_skip', 4, [0, 1]],
              ['steady', 'steady', 4, [2]]],
     },
@@ -1168,9 +1164,7 @@ _WIDE_MI_FACTS = {
              ['steady2', 'steady', 3, 1, True],
              ['steady2', 'steady', 5, 1, False]],
         "requires":
-            [['prefetch_peel', 'prologue_join', 4, [2]],
-             ['prefetch_skip', 'prologue_join', 4, [1]],
-             ['prologue', 'prefetch_peel', 4, [0, 2]],
+            [['prologue', 'prefetch_peel', 4, [0, 2]],
              ['prologue', 'prefetch_skip', 4, [0, 1]],
              ['prologue_join', 'steady', 5, [0]],
              ['steady', 'steady1', 4, [2]],
@@ -1913,10 +1907,9 @@ def test_frame_contract_drops_dead_buffer_edges_into_compute_only_drain():
         edge.dst == drain and edge.gen in buffer_gens
         for edge in contract.edges
     )
-    assert any(
-        edge.dst == drain and edge.gen not in buffer_gens
-        for edge in contract.edges
-    )
+    # Without any reconverging correlated branch downstream of `prologue -> steady | drain0`,
+    # no spurious guard generation is allocated either.
+    assert set(contract.generations) == buffer_gens
 
 
 def test_emit_plan_uses_the_frame_contract_basis_for_drain_generations():
@@ -2013,37 +2006,78 @@ def test_trip_domains_keep_every_copy_of_a_five_copy_loop_live():
 
 
 def test_frame_contract_keeps_three_folded_main_loop_exit_frames():
-    """Each scaffold exit gets a guard value; counted-loop edges accept only the steady arm."""
+    """All three folded main-loop exits keep their buffer edges and obey the peel guard.
+
+    `prologue_join`'s own three arms (`drain1`, `steady`, `drain0`) never reconverge before an edge
+    that refuses another arm, so `_guards_of` does not allocate a dead guard generation for it; the
+    peel guard from `prologue` already separates the T==1 (`drain1`) and T>=2 (`steady`/`drain0`)
+    paths.
+    """
     prog = _pgr2_program()
     plans = plan_program(prog)
     anchors = {label: actions[0].action_id for label, actions in plans.items() if actions}
     source = anchors["prologue_join"]
-    destinations = {
-        anchors["drain1"]: 1,
-        anchors["steady"]: 2,
-        anchors["drain0"]: 3,
-    }
+    destinations = {anchors["drain1"], anchors["steady"], anchors["drain0"]}
 
     contract = build_contract(prog)
+    buffer_gens = {gen.id for gen in prog.gens.values()}
     assignments = {}
     for edge in contract.edges:
         if edge.relative or edge.src != source or edge.dst not in destinations:
             continue
         assignments.setdefault(edge.gen, {})[edge.dst] = edge.value
-    guards = [(gen, values) for gen, values in assignments.items() if values == destinations]
 
-    assert len(guards) == 1, assignments
-    guard_gen = guards[0][0]
-    generation = contract.generations[guard_gen]
-    assert (generation.ring, generation.entry, generation.advance) == (4, 0, 0)
+    # Buffer generations cover all three folded exits; no spurious guard is allocated for
+    # `prologue_join` itself.
+    assert set(assignments) == buffer_gens
+    for gen in buffer_gens:
+        assert set(assignments[gen]) == destinations
+
+    peel_guards = [g for g in contract.generations if g not in buffer_gens]
+    assert len(peel_guards) == 1
+    peel_guard = peel_guards[0]
+    generation = contract.generations[peel_guard]
+    assert (generation.ring, generation.entry, generation.advance) == (3, 0, 0)
 
     required = {(need.dst, need.src, need.gen): need.values for need in contract.requires}
-    assert required[(anchors["drain1"], anchors["prologue_join"], guard_gen)] == (0, 1)
-    assert required[(anchors["steady"], anchors["prologue_join"], guard_gen)] == (0, 2)
-    assert required[(anchors["drain0"], anchors["prologue_join"], guard_gen)] == (0, 3)
-    # Past the branch `undecided` is not a state the program can be in, so these do not admit it.
-    assert required[(anchors["steady"], anchors["steady"], guard_gen)] == (2,)
-    assert required[(anchors["drain0"], anchors["steady"], guard_gen)] == (2,)
+    assert required[(anchors["drain1"], source, peel_guard)] == (1,)
+    assert required[(anchors["steady"], source, peel_guard)] == (2,)
+    assert required[(anchors["drain0"], source, peel_guard)] == (2,)
+    assert required[(anchors["steady"], anchors["steady"], peel_guard)] == (2,)
+    assert required[(anchors["drain0"], anchors["steady"], peel_guard)] == (2,)
+
+
+def test_split_prefetch_guard_anchors_empty_prologue_join():
+    """An empty `prologue_join` (PLR=0) still carries a guard_anchor so edges do not collapse."""
+    from tensilelite.Lowering.gir.nodes import Mark
+
+    prog = build_gir(theta({
+        **BF16_NT_KMN,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 0,
+    }))
+    body = prog.blocks["prologue_join"].body
+    assert len(body) == 1 and isinstance(body[0], Mark) and body[0].kind == "guard_anchor"
+
+    plans = plan_program(prog)
+    anchors = {label: actions[0].action_id for label, actions in plans.items() if actions}
+    assert "prologue_join" in anchors
+
+    contract = build_contract(prog)
+    keys = [(need.dst, need.src, need.gen) for need in contract.requires]
+    assert len(keys) == len(set(keys)), "forwarding across prologue_join produced duplicate requires"
+
+    peel_guard = next(
+        edge.gen for edge in contract.edges
+        if not edge.relative and edge.src == anchors["prologue"]
+        and edge.dst == anchors["prefetch_peel"]
+    )
+    required = {(need.dst, need.src, need.gen): need.values for need in contract.requires}
+    assert (anchors["prologue_join"], anchors["prefetch_peel"], peel_guard) not in required
+    assert (anchors["prologue_join"], anchors["prefetch_skip"], peel_guard) not in required
+    assert required[(anchors["drain1"], anchors["prologue_join"], peel_guard)] == (1,)
+    assert required[(anchors["steady"], anchors["prologue_join"], peel_guard)] == (2,)
+    assert required[(anchors["drain0"], anchors["prologue_join"], peel_guard)] == (2,)
 
 
 def test_lds_read_folds_on_the_read_stride(_gp_gfx1250, gfx1250_iim, assembler):
@@ -2410,7 +2444,7 @@ def test_nested_pipeline_pattern_wins_over_standard_pipeline():
     entry = lowered.blocks[lowered.entry].term
     assert isinstance(entry, CondGoto)
     assert (entry.pred.lhs, entry.pred.op, entry.pred.rhs.const) \
-        == ("T", ">", 1)
+        == ("tile_extent", ">", 0)
     assert lowered.edge_attrs[("steady", "steady")].transfers
 
 
@@ -3393,3 +3427,665 @@ def test_cfg_edit_retarget_remove_and_chain_preds():
     with pytest.raises(RuntimeError, match="unknown block"):
         with CfgEdit(prog) as cfg:
             cfg.retarget("body", "tail_1", "missing")
+
+
+# ------------------------------------------------------------------------------------------------
+# The plain persistent loop: one runtime loop around the whole pipeline
+# ------------------------------------------------------------------------------------------------
+
+
+_PERSISTENT_SHAPES = {
+    "peeled": {},
+    "no_prefetch": {"PrefetchGlobalRead": 1, "PrefetchLocalRead": 0},
+    "no_drain": {"SuppressNoLoadLoop": True},
+    "three_copies": {"NumWaves": 4, "MIWaveTile": [4, 2],
+                     "VgprAllocA": 3, "VgprAllocExplicitA": True},
+}
+
+
+def _tile_loop_pair(overrides, **changes):
+    """One theta lowered on its own and inside a persistent loop."""
+    from dataclasses import replace
+    from tensilelite.Components.LoopModel.Program import exerciseLoopModelProgram
+
+    def lowered(persistent):
+        point = theta({**BF16_NT_KMN, **overrides, "Persistent": persistent})
+        decoded = decode_theta(replace(point, **changes))
+        return exerciseLoopModelProgram(decoded.program, decoded.profile)
+
+    return lowered(False), lowered(True)
+
+
+def _issued(block):
+    """What a block issues, without the dependence tags."""
+    from tensilelite.Lowering.gir.nodes import Mma, Move
+
+    return [
+        (type(inst).__name__, inst.srcs, inst.dsts)
+        if isinstance(inst, (Move, Mma))
+        else (inst.kind, inst.at)
+        for inst in block.body
+        if getattr(inst, "kind", None) != "phase_boundary"
+    ]
+
+
+@pytest.mark.parametrize("shape", sorted(_PERSISTENT_SHAPES))
+@pytest.mark.parametrize("tail_loop", [False, True])
+def test_persistent_loop_wraps_the_pipeline_without_changing_it(shape, tail_loop):
+    from tensilelite.Lowering.gir.nodes import BlockRoleKind, Goto, terminator_targets
+
+    single, persistent = _tile_loop_pair(_PERSISTENT_SHAPES[shape], tail_loop=tail_loop)
+    alone, prog = single.program, persistent.program
+    outer = {"persist_guard", "tile_setup", "tile_close"}
+    assert set(prog.blocks) == set(alone.blocks) | outer
+    if shape == "three_copies":
+        assert len(_steady_labels(prog)) == 3
+
+    guard, setup, close = (prog.blocks[label] for label in
+                           ("persist_guard", "tile_setup", "tile_close"))
+    assert prog.entry == guard.label
+    assert [block.block_role.kind for block in (guard, setup, close)] == [
+        BlockRoleKind.PERSIST_GUARD, BlockRoleKind.TILE_SETUP, BlockRoleKind.TILE_CLOSE]
+    for block in (guard, close):
+        assert (block.term.pred.lhs, block.term.pred.op, block.term.pred.rhs.const) == ("P", ">", 0)
+        assert list(terminator_targets(block.term)) == ["tile_setup", "end"]
+    assert close.term.pred.label == "PersistentLoopStart"
+    assert setup.term == Goto(alone.entry)
+
+    # Every block of the tile issues what it does on its own, and leaves by the tile close.
+    for label, block in alone.blocks.items():
+        if label == "end":
+            assert _issued(close) == _issued(block)
+            assert not prog.blocks["end"].body
+            continue
+        assert _issued(prog.blocks[label]) == _issued(block), label
+        assert tuple(terminator_targets(prog.blocks[label].term)) == tuple(
+            "tile_close" if target == "end" else target
+            for target in terminator_targets(block.term)), label
+
+
+@pytest.mark.parametrize("shape", sorted(_PERSISTENT_SHAPES))
+def test_every_tile_starts_its_rings_and_control_state_over(shape):
+    from tensilelite.Lowering.gir.edge_state import Assign
+
+    single, persistent = _tile_loop_pair(_PERSISTENT_SHAPES[shape])
+    prog, contract = persistent.program, persistent.contract
+    into_tile = prog.edge_attrs[("tile_setup", "prologue")].transfers
+    assert into_tile == {gen: Assign(0) for gen in prog.gens.values()}
+
+    # The next tile's prologue is entered from the last actions of this one, with every
+    # generation -- the control states included -- back at its entry value.
+    first = persistent.emit_plan["prologue"][0].action_id
+    resets = [edge for edge in contract.edges if edge.dst == first]
+    assert resets and not any(edge.relative for edge in resets)
+    for source in {edge.src for edge in resets}:
+        assert {edge.gen: edge.value for edge in resets if edge.src == source} == {
+            gen.id: gen.entry for gen in contract.generations.values()}
+
+    # Wrapping the pipeline adds facts to the contract; it takes none away.
+    assert contract.generations == single.contract.generations
+    assert set(single.contract.edges) <= set(contract.edges)
+    assert set(single.contract.requires) <= set(contract.requires)
+
+
+def test_a_later_tiles_prologue_waits_for_the_last_tiles_reads():
+    from tensilelite.Lowering.gir.nodes import Move
+
+    def refills(program):
+        return [inst for inst in program.blocks["prologue"].body
+                if isinstance(inst, Move)
+                and any(ref.tile.space == "shared" for ref in inst.dsts)]
+
+    single, persistent = _tile_loop_pair({})
+    assert refills(single.program) and refills(persistent.program)
+    assert not any(inst.deps for inst in refills(single.program))
+    assert all(any("WAR" in str(dep) for dep in inst.deps)
+               for inst in refills(persistent.program))
+
+
+def test_a_self_latched_loop_does_not_contain_what_precedes_it():
+    from tensilelite.Lowering.gir.analyses.cfg import NaturalLoops
+
+    _single, persistent = _tile_loop_pair({})
+    loops = AnalysisManager().get(NaturalLoops(), persistent.program)
+    assert loops.body("steady") == {"steady"}
+    assert loops.body("tile_setup") == set(persistent.program.blocks) - {"persist_guard", "end"}
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+@pytest.mark.parametrize("plr", [0, 1])
+@pytest.mark.parametrize("tail_loop", [False, True])
+def test_pap_lowers_with_cold_load_prefetch_and_continuous_bank_phase(
+    pgr, plr, tail_loop
+):
+    from dataclasses import replace
+    from tensilelite.Components.LoopModel.Program import exerciseLoopModelProgram
+    from tensilelite.Lowering.gir.edge_state import Advance
+    from tensilelite.Lowering.gir.nodes import BlockRoleKind, Move, terminator_targets
+
+    point = replace(
+        theta({
+            **BF16_NT_KMN,
+            "Persistent": True,
+            "PrefetchAcrossPersistent": 1,
+            "PrefetchGlobalRead": pgr,
+            "PrefetchLocalRead": plr,
+        }),
+        tail_loop=tail_loop,
+    )
+    decoded = decode_theta(point)
+    assert decoded.program.shape == "NestedPapShape"
+    res = exerciseLoopModelProgram(decoded.program, decoded.profile)
+    prog, contract = res.program, res.contract
+
+    # Structural roles: cold load outside the tile loop, setup at loop header,
+    # guarded PAP prefetch before the final drain stage.
+    assert prog.entry == "persist_guard"
+    assert prog.blocks["pap_cold_load"].block_role.kind is BlockRoleKind.PAP_COLD_LOAD
+    assert prog.blocks["tile_setup"].block_role.kind is BlockRoleKind.TILE_SETUP
+    assert prog.blocks["pap_guard"].block_role.kind is BlockRoleKind.PAP_GUARD
+    assert prog.blocks["pap_prefetch"].block_role.kind is BlockRoleKind.PAP_PREFETCH
+    assert list(terminator_targets(prog.blocks["persist_guard"].term)) == [
+        "pap_cold_load", "end"]
+    assert list(terminator_targets(prog.blocks["tile_close"].term)) == [
+        "tile_setup", "end"]
+
+    # Cold load and PAP prefetch each issue the chunk-0 tensor_loads.
+    assert [a.kind for a in res.emit_plan["pap_cold_load"]] == [
+        "tensor_load", "tensor_load"]
+    assert [a.kind for a in res.emit_plan["pap_prefetch"]] == [
+        "tensor_load", "tensor_load"]
+
+    # Tile setup carries chunk-0 swap (and gr_inc for PGR=2) so both cold and
+    # primed tiles advance descriptors/banks after the primed-skip merge.
+    setup_kinds = [a.kind for a in res.emit_plan["tile_setup"]]
+    assert setup_kinds.count("swap") == 2
+    assert setup_kinds.count("gr_inc") == (2 if pgr == 2 else 0)
+
+    # Outer back-edge preserves the shared bank phase across tiles via Advance(+1)
+    # instead of resetting to 0.
+    close_to_setup = prog.edge_attrs[("tile_close", "tile_setup")].transfers
+    assert close_to_setup == {gen: Advance(1) for gen in prog.gens.values()}
+
+    # Every edge from drain_last back to tile_setup is relative on shared-memory
+    # ring generations, and carries a PAP guard requirement so the back-edge is
+    # only reachable when pap_prefetch ran.
+    setup_anchor = res.emit_plan["tile_setup"][0].action_id
+    ring_gens = {gid for gid, g in contract.generations.items() if g.advance != 0}
+    drain_last = f"drain{pgr - 1}"
+    drain_anchor = res.emit_plan[drain_last][0].action_id
+    back_ring_edges = [
+        e for e in contract.edges
+        if e.src == drain_anchor and e.dst == setup_anchor and e.gen in ring_gens
+    ]
+    assert len(back_ring_edges) == len(ring_gens)
+    assert all(e.relative for e in back_ring_edges)
+
+    pap_reqs = [
+        r for r in contract.requires
+        if r.src == drain_anchor and r.dst == setup_anchor
+    ]
+    assert len(pap_reqs) == 1
+    assert pap_reqs[0].values == (1,)
+
+    # pap_prefetch's tensor_loads depend on a WAR barrier from the preceding
+    # tile's ds_loads, and prologue/drain ds_loads read chunk 0 from shared memory.
+    pref_moves = [
+        inst for inst in prog.blocks["pap_prefetch"].body
+        if isinstance(inst, Move)
+    ]
+    assert len(pref_moves) == 2
+    assert all(any("WAR" in str(dep) for dep in inst.deps) for inst in pref_moves)
+
+
+@pytest.mark.parametrize("rap,resident_name,other_name", [(1, "A", "B"), (2, "B", "A")])
+@pytest.mark.parametrize("pgr,k_tiles", [(1, 2), (2, 3), (3, 4)])
+def test_rap_gir_uses_real_gens_and_builds_frame_contract(
+    rap, resident_name, other_name, pgr, k_tiles
+):
+    from tensilelite.Lowering.gir.edge_state import Advance, Assign
+    from tensilelite.Lowering.gir.nodes import (
+        BlockRoleKind,
+        Mark,
+        Move,
+        RelativePhase,
+        blocks_for_role,
+        terminator_targets,
+    )
+    from tensilelite.Lowering.gir.verify import verify_gir
+
+    overrides = {
+        "Persistent": True,
+        "ReuseAcrossPersistent": rap,
+        "RAPNumResidentKTiles": k_tiles,
+        "PrefetchGlobalRead": pgr,
+    }
+    if pgr >= 3:
+        overrides["NumLdsBlk"] = pgr
+    point = theta({**BF16_NT_KMN, **overrides})
+    decoded = decode_theta(point)
+    assert decoded.program.shape == "RapLoopShape"
+
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+    assert verify_gir(prog) is True
+    assert check_plan(prog) == []
+
+    # Real rotating Gens are allocated and used via RelativePhase in K-sections.
+    assert len(prog.gens) >= 2
+    for prefix in ("fill", "reuse"):
+        for k in range(k_tiles):
+            blk = prog.blocks[f"{prefix}_k{k}"]
+            assert blk.block_role.kind is BlockRoleKind.RAP_SECTION
+            assert blk.block_role.index == k
+            assert blk.block_role.count == k_tiles
+            rel_phases = [
+                ref.phase
+                for inst in blk.body
+                if isinstance(inst, Move)
+                for ref in (*inst.srcs, *inst.dsts)
+                if isinstance(ref.phase, RelativePhase)
+            ]
+            assert rel_phases, f"{prefix}_k{k} must carry real RelativePhase refs"
+            if k + 1 < k_tiles:
+                edge = (f"{prefix}_k{k}", f"{prefix}_k{k + 1}")
+                assert prog.edge_attrs[edge].transfers == {
+                    gen: Advance(1) for gen in prog.gens.values()
+                }
+                assert prog.blocks[f"{prefix}_k{k}"].term.pred.label == "LoopEndL"
+
+    # Outer persistent two-level CFG structure.
+    assert prog.entry == "persist_guard"
+    assert prog.blocks["persist_guard"].block_role.kind is BlockRoleKind.PERSIST_GUARD
+    assert prog.blocks["reuse_guard"].block_role.kind is BlockRoleKind.RAP_REUSE_GUARD
+    assert list(terminator_targets(prog.blocks["reuse_guard"].term)) == [
+        "reuse_setup", "fill_setup", "end",
+    ]
+    assert len(blocks_for_role(prog, BlockRoleKind.PROLOGUE)) == 2
+    if pgr == 2:
+        # Both fill_prologue and reuse_prologue are split by SplitPrefetchGuardPass.
+        assert len(blocks_for_role(prog, BlockRoleKind.PREFETCH_PEEL)) == 2
+        assert len(blocks_for_role(prog, BlockRoleKind.PREFETCH_SKIP)) == 2
+
+    # Reuse tile omits all loads, swaps, and gr_increments of the resident operand,
+    # while keeping them for the non-resident operand.
+    reuse_blocks = [
+        prog.blocks[lab]
+        for lab in prog.blocks
+        if lab.startswith("reuse_")
+    ]
+    reuse_move_ops = {
+        ref.tile.operand
+        for blk in reuse_blocks
+        for inst in blk.body
+        if isinstance(inst, Move)
+        for ref in inst.dsts
+    }
+    assert resident_name not in reuse_move_ops
+    assert other_name in reuse_move_ops
+
+    # Frame contract always carries real buffer generations and edges (even at PGR=1).
+    contract = build_contract(prog)
+    assert len(contract.generations) >= len(prog.gens)
+    assert len(contract.edges) > 0
+    if pgr == 2:
+        assert len(contract.requires) > 0
+
+    # Entering k0 from prologue/join assigns phase 0 on every Gen.
+    for edge, attrs in prog.edge_attrs.items():
+        if edge[1] in ("fill_k0", "reuse_k0"):
+            assert attrs.transfers == {gen: Assign(0) for gen in prog.gens.values()}
+
+    # Non-resident operand gets gr_increment in both fill and reuse tiles.
+    fill_gr_units = {
+        tuple(inst.at["unit"])
+        for lab, blk in prog.blocks.items()
+        if not lab.startswith("reuse_")
+        for inst in blk.body
+        if isinstance(inst, Mark) and inst.kind == "gr_increment"
+    }
+    reuse_gr_units = {
+        tuple(inst.at["unit"])
+        for blk in reuse_blocks
+        for inst in blk.body
+        if isinstance(inst, Mark) and inst.kind == "gr_increment"
+    }
+    assert (resident_name,) in fill_gr_units
+    assert (other_name,) in fill_gr_units
+    assert (resident_name,) not in reuse_gr_units
+    assert (other_name,) in reuse_gr_units
+
+
+@pytest.mark.parametrize("rap,fuse,pgr", [
+    (1, 0, 1),
+    (1, 1, 2),
+    (1, 2, 2),
+    (2, 0, 2),
+])
+def test_rap_gir_multiwave_mx_and_tdm_fuse(rap, fuse, pgr):
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "ReuseAcrossPersistent": rap,
+        "RAPNumResidentKTiles": 3,
+        "NumWaves": 4,
+        "MXBlockA": 32,
+        "MXBlockB": 32,
+        "TDMFuse": fuse,
+        "PrefetchGlobalRead": pgr,
+    })
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    prog.params["PrefetchGL2"] = 1
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+    assert check_plan(prog) == []
+    contract = build_contract(prog)
+    assert len(prog.gens) == 4
+    assert len(contract.generations) >= 4
+    assert len(contract.edges) > 0
+
+
+def test_rap_gir_generic_dataflow_detects_resident_clobber():
+    from tensilelite.Lowering.gir.verify_dataflow import check_register_dataflow
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "ReuseAcrossPersistent": 1,
+        "PrefetchGlobalRead": 1,
+        "PrefetchLocalRead": 1,
+        "RAPNumResidentKTiles": 2,
+    })
+    # Shrink A's register ring to one K-tile period so fill_k1 overwrites fill_k0's slots.
+    point.op("A").fragment.ring_depths = {"g0": 2}
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    violations = check_register_dataflow(prog)
+    assert any(v.startswith("WRONG SOURCE") for v in violations)
+
+
+@pytest.mark.parametrize(
+    "rap,pgr,plr,fuse",
+    [
+        (1, 1, 1, 0),
+        (1, 2, 1, 0),
+        (1, 2, 0, 0),
+        (2, 1, 1, 0),
+        (2, 2, 1, 0),
+        (1, 2, 1, 1),
+    ],
+)
+def test_rap_pap_gir_and_frame_contract(rap, pgr, plr, fuse):
+    from collections import defaultdict
+    from tensilelite.Lowering.gir.emit_plan import plan_program
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "PrefetchAcrossPersistent": 1,
+        "ReuseAcrossPersistent": rap,
+        "RAPNumResidentKTiles": 4,
+        "NumWaves": 4,
+        "TDMFuse": fuse,
+        "PrefetchGlobalRead": pgr,
+        "PrefetchLocalRead": plr,
+    })
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+    assert check_plan(prog) == []
+
+    plans = plan_program(prog)
+    for blk in (
+        "fill_pap_cold_load",
+        "fill_setup",
+        "fill_prologue",
+        "fill_pap_guard",
+        "fill_pap_prefetch",
+        "reuse_pap_cold_load",
+        "reuse_setup",
+        "reuse_prologue",
+        "reuse_pap_guard",
+        "reuse_pap_prefetch",
+    ):
+        assert blk in prog.blocks
+        assert plans[blk], f"expected non-empty emit plan for {blk}"
+
+    # No intra-tile guard edge may collide with a tile-reset edge on (dst, src, gen).
+    contract = build_contract(prog)
+    # Non-reconverging K-section branches must not allocate dead guard generations:
+    # at most 2 peel guards per branch (PGR=2/PLR=0 has an extra entry split) + 1 outer PAP guard,
+    # independent of R (never 2*(R-1) per-section guards).
+    max_control_gens = (5 if pgr == 2 and plr == 0 else 3)
+    assert len(contract.generations) <= len(prog.gens) + max_control_gens
+    by_key = defaultdict(set)
+    for edge in contract.edges:
+        by_key[(edge.dst, edge.src, edge.gen)].add((edge.value, edge.relative))
+    conflicts = {k: v for k, v in by_key.items() if len(v) > 1}
+    assert not conflicts, f"conflicting contract edges: {conflicts}"
+
+    # PAP guard must prune PAP_PREFETCH -> PAP_COLD_LOAD across the persistent back-edge.
+    fill_pap_anchor = plans["fill_pap_prefetch"][0].action_id
+    reuse_cold_anchor = plans["reuse_pap_cold_load"][0].action_id
+    assert any(
+        req.src == fill_pap_anchor and req.dst == reuse_cold_anchor
+        for req in contract.requires
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"Persistent": True, "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1},
+        {"Persistent": True, "PrefetchAcrossPersistent": 1,
+         "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1},
+        {"Persistent": True, "ReuseAcrossPersistent": 1, "RAPNumResidentKTiles": 4,
+         "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1},
+        {"Persistent": True, "PrefetchAcrossPersistent": 1,
+         "ReuseAcrossPersistent": 1, "RAPNumResidentKTiles": 4,
+         "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1},
+    ],
+)
+def test_frame_contract_ignores_block_roles(extra):
+    """Frame contract and TripDomains must derive topology purely from CFG/edge_attrs/plans.
+
+    Only `nodes.frame_contract_basis` consults `BlockRoleKind.DRAIN` (for drain coordinate
+    rebasing shared with `emit_plan`); scrubbing every other block role must leave `build_contract`
+    bit-identical, and neither `frame_contract.py` nor `trip_domains.py` may reference `BlockRole`.
+    """
+    import copy
+    import inspect
+    from tensilelite.Lowering.gir import frame_contract
+    from tensilelite.Lowering.gir.analyses import trip_domains
+    from tensilelite.Lowering.gir.nodes import BlockRole, BlockRoleKind
+
+    for mod in (frame_contract, trip_domains):
+        src = inspect.getsource(mod)
+        assert "BlockRoleKind" not in src
+        assert "blocks_for_role" not in src
+        assert "OUTER_LOOP_ROLES" not in src
+
+    prog = build_gir(theta({**BF16_NT_KMN, **extra}))
+    original = build_contract(prog)
+
+    scrubbed = copy.deepcopy(prog)
+    for blk in scrubbed.blocks.values():
+        if blk.block_role.kind is not BlockRoleKind.DRAIN:
+            blk.block_role = BlockRole()
+    derived = build_contract(scrubbed)
+
+    assert derived.generations == original.generations
+    assert sorted(derived.edges, key=lambda e: (e.dst, e.src, e.gen, e.value, e.relative)) == sorted(
+        original.edges, key=lambda e: (e.dst, e.src, e.gen, e.value, e.relative)
+    )
+    assert sorted(derived.requires, key=lambda r: (r.dst, r.src, r.gen, r.values)) == sorted(
+        original.requires, key=lambda r: (r.dst, r.src, r.gen, r.values)
+    )
+    assert derived.accesses == original.accesses
+
+
+@pytest.mark.parametrize("pap", [0, 1])
+def test_dataflow_verifier_catches_rap_loop_carried_resident_clobber(pap):
+    """Dataflow verifier walks outer dominance back-edges once and catches RAP clobbers."""
+    import copy
+    from tensilelite.Lowering.gir.nodes import Move
+    from tensilelite.Lowering.gir.verify_dataflow import check_register_dataflow
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "PrefetchAcrossPersistent": pap,
+        "ReuseAcrossPersistent": 1,
+        "RAPNumResidentKTiles": 4,
+        "NumWaves": 4,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+    })
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+    assert check_register_dataflow(prog) == []
+
+    # Grab a resident-operand ds_load and redirect its destination slot to clobber another
+    # resident k-tile's register slot (same register, wrong tile coordinate).
+    res_loads = [
+        inst for blk in prog.blocks.values()
+        if blk.block_role.variant == 0
+        for inst in blk.body
+        if isinstance(inst, Move)
+        and inst.dsts and inst.dsts[0].tile.space == "register"
+        and inst.dsts[0].tile.operand == "A"
+    ]
+    slot0 = res_loads[0].dsts[0]
+    other = next(m for m in res_loads if m.dsts[0].slot != slot0.slot)
+    clobber = copy.deepcopy(other)
+    clobber.dsts = (copy.deepcopy(other.dsts[0]),)
+    from dataclasses import replace as _dc_replace
+    clobber.dsts = (_dc_replace(other.dsts[0], slot=slot0.slot, group=slot0.group),)
+    for site in ("reuse_k0", "reuse_k3", "reuse_close"):
+        broken = copy.deepcopy(prog)
+        broken.blocks[site].body.append(copy.deepcopy(clobber))
+        viols = check_register_dataflow(broken)
+        assert any("[loop-carried]" in v and "WRONG SOURCE" in v for v in viols), (
+            f"expected loop-carried WRONG SOURCE violation at {site}, got: {viols}"
+        )
+
+
+def test_rap_pipeline_faithful_to_loopir_and_rap_scaffold_pass_shapes_it():
+    """RapPipeline preserves LoopIR guards; RapScaffoldPass applies scaffold shaping."""
+    from tensilelite.Lowering.gir.nodes import BlockRole, BlockRoleKind, CondChain, CondGoto
+    from tensilelite.Lowering.gir.passes.rap_scaffold import RapScaffoldPass
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "PrefetchAcrossPersistent": 1,
+        "ReuseAcrossPersistent": 1,
+        "RAPNumResidentKTiles": 4,
+        "NumWaves": 4,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+    })
+    decoded = decode_theta(point)
+    raw = lower_to_gir(decoded.program, decoded.profile)
+
+    # Pre-scaffold: faithful LoopIR guards (2 arms each on fill/reuse PAP guards, 2-arm reuse_guard,
+    # no synthesized reuse_pap_cold_load yet).
+    fill_guard = raw.blocks["fill_pap_guard"].term
+    reuse_guard = raw.blocks["reuse_guard"].term
+    assert isinstance(fill_guard, CondChain) and len(fill_guard.arms) == 2
+    assert [pred.lhs for pred, _ in fill_guard.arms] == ["U", "G"]
+    assert isinstance(reuse_guard, CondChain) and len(reuse_guard.arms) == 2
+    assert [pred.lhs for pred, _ in reuse_guard.arms] == ["U", "G"]
+    assert "reuse_pap_cold_load" not in raw.blocks
+    assert "reuse_entry" not in raw.blocks
+
+    # Post-RapScaffoldPass: PAP guards folded into single PAP_PREFETCH blocks; reuse_entry
+    # dispatches PersistentPrefetchState == 0 -> reuse_pap_cold_load -> reuse_setup.
+    run_pipeline(raw, passes=[RapScaffoldPass()], verify=False)
+    assert isinstance(raw.blocks["fill_pap_guard"].term, CondGoto)
+    assert raw.blocks["fill_pap_guard"].term.t_target == "fill_pap_prefetch"
+    assert isinstance(raw.blocks["reuse_pap_guard"].term, CondGoto)
+    assert raw.blocks["reuse_pap_guard"].term.t_target == "reuse_pap_prefetch"
+    assert "reuse_entry" in raw.blocks and "reuse_pap_cold_load" in raw.blocks
+    entry_term = raw.blocks["reuse_entry"].term
+    assert isinstance(entry_term, CondGoto)
+    assert entry_term.pred.lhs == "PersistentPrefetchState"
+    assert entry_term.pred.label == "SK_PrefetchPrimedMerge"
+    assert entry_term.t_target == "reuse_pap_cold_load"
+    assert entry_term.f_target == "reuse_setup"
+    assert raw.blocks["reuse_pap_cold_load"].block_role == BlockRole.pap_cold_load(variant=1)
+    assert raw.blocks["reuse_pap_prefetch"].block_role == BlockRole.pap_prefetch(variant=1)
+
+
+
+
+def test_emit_resolves_rap_pap_stages_by_role_and_variant_with_opaque_labels():
+    """Emit resolves every fill/reuse stage via (BlockRoleKind, index, variant), never labels."""
+    import copy
+    from types import SimpleNamespace
+    from tensilelite.Components.LoopModel import Emit
+    from tensilelite.Lowering.gir.nodes import BlockRoleKind, CondChain, CondGoto, Goto
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "PrefetchAcrossPersistent": 1,
+        "ReuseAcrossPersistent": 1,
+        "RAPNumResidentKTiles": 4,
+        "NumWaves": 4,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+    })
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+
+    # Rename every block label to an opaque b0..bN id.
+    mapping = {lab: f"b{i}" for i, lab in enumerate(prog.blocks)}
+    renamed = copy.deepcopy(prog)
+    renamed.entry = mapping[prog.entry]
+    new_blocks = {}
+    for lab, blk in renamed.blocks.items():
+        blk.phase = mapping[lab]
+        term = blk.term
+        if isinstance(term, Goto):
+            blk.term = Goto(mapping[term.target])
+        elif isinstance(term, CondGoto):
+            blk.term = CondGoto(term.pred, mapping[term.t_target], mapping[term.f_target])
+        elif isinstance(term, CondChain):
+            blk.term = CondChain(
+                tuple((p, mapping[t]) for p, t in term.arms),
+                mapping[term.default],
+                term.default_label,
+            )
+        new_blocks[blk.phase] = blk
+    renamed.blocks = new_blocks
+
+    kernel = {"_UseLoopModel": True}
+    for is_reuse in (False, True):
+        writer = SimpleNamespace(
+            states=SimpleNamespace(rapDropResidentLoads=is_reuse),
+            _loopModelGirProgram=renamed,
+        )
+        orig_fn = Emit.loopModelGirProgram
+        Emit.loopModelGirProgram = lambda w, k: w._loopModelGirProgram
+        try:
+            for kind in (
+                BlockRoleKind.PAP_COLD_LOAD,
+                BlockRoleKind.TILE_SETUP,
+                BlockRoleKind.PROLOGUE,
+                BlockRoleKind.PAP_GUARD,
+                BlockRoleKind.PAP_PREFETCH,
+            ):
+                resolved = Emit._activeRolePhase(writer, kernel, kind)
+                assert resolved is not None and resolved.startswith("b")
+                assert renamed.blocks[resolved].block_role.variant == (1 if is_reuse else 0)
+            steady = Emit.loopModelSteadyBlocks(writer, kernel)
+            assert len(steady) == 4
+            assert all(
+                renamed.blocks[lab].block_role.variant == (1 if is_reuse else 0)
+                for lab in steady
+            )
+        finally:
+            Emit.loopModelGirProgram = orig_fn

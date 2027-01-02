@@ -51,7 +51,10 @@ def paged_tile_check(block_size: int, block_m: int, block_n: int) -> tuple[bool,
         return False, (
             f"block_n ({block_n}) must be a multiple of page block_size ({block_size})"
         )
-    rows_per_wave = block_n // (block_m // 32)
+    waves = block_m // 32
+    if waves < 1 or waves > block_n:
+        return False, f"paged tile requires 1..{block_n} waves, got {waves}"
+    rows_per_wave = block_n // waves
     if block_size < rows_per_wave or block_size % rows_per_wave:
         return False, (
             f"paged block_size ({block_size}) must be >= and a multiple of "
@@ -191,8 +194,8 @@ def validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged: boo
         if kv_len != spec.seqlen_kv:
             raise ValueError(
                 f"paged kv_lens[{i}]={kv_len} != seqlen_kv={spec.seqlen_kv}; the "
-                "kernel reads all seqlen_kv tiles, so a shorter kv_len leaves "
-                "uncovered tiles reading page 0 -> silently wrong output"
+                "kernel reads all seqlen_kv tiles, so a mismatched kv_len leaves "
+                "uncovered tiles reading page 0 or drops keys -> silently wrong output"
             )
         for block_id in used:
             if not 0 <= block_id < spec.num_kv_blocks:

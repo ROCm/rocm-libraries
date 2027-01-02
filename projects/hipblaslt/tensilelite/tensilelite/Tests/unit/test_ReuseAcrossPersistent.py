@@ -541,7 +541,7 @@ def test_a_rap_kernel_never_reaches_the_tail_loop_emitter(
     through would otherwise surface as a pool overflow, or as a kernel computing
     from the wrong registers.
     """
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
     import rocisa
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
@@ -554,7 +554,7 @@ def test_a_rap_kernel_never_reaches_the_tail_loop_emitter(
     with preserve_rocisa_kernel_state():
         (kernel,) = generateKernelObjectsFromSolutions([sol])
         ri = rocisa.rocIsa.getInstance()
-        ri.init(tuple(kernel["ISA"]), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+        ri.init(tuple(kernel["ISA"]), cxx_compiler())
         ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
         kernel.duplicate = False
         kernel["BaseName"] = getKernelFileBase(False, kernel)
@@ -680,13 +680,6 @@ def test_rap_checks_the_k_remainder_against_the_final_asem(
             id="with_subtile",
         ),
         pytest.param(
-            # RAP runs on the persistent loop, which the loop model does not model at all, so
-            # the reject names the loop rather than this one of its users.
-            {"UseLoopModel": True},
-            "UseLoopModel not supported with a persistent kernel",
-            id="with_loop_model",
-        ),
-        pytest.param(
             {"UseLoopModel": True, "PrefetchGlobalRead": 1, "ExpandPointerSwap": True},
             "UseLoopModel not supported with ExpandPointerSwap",
             id="loop_model_with_expand_pointer_swap",
@@ -699,6 +692,34 @@ def test_rap_rejects_unsupported_combinations(
     sol, out = _derive(gfx1250_iim, assembler, capsys, **overrides)
     assert sol.get("Valid") is False, f"expected reject for {overrides}"
     assert reason in out, f"expected {reason!r} in reject output, got: {out!r}"
+
+
+@pytest.mark.parametrize("pap", [0, 1], ids=["pap0", "pap1"])
+@pytest.mark.parametrize("rap", [1, 2], ids=["rap1", "rap2"])
+def test_rap_accepts_use_loop_model(
+    _gp_gfx1250, gfx1250_iim, assembler, capsys, rap, pap
+):
+    sol0, out0 = _derive(
+        gfx1250_iim,
+        assembler,
+        capsys,
+        ReuseAcrossPersistent=rap,
+        PrefetchAcrossPersistent=pap,
+        UseLoopModel=False,
+    )
+    sol1, out1 = _derive(
+        gfx1250_iim,
+        assembler,
+        capsys,
+        ReuseAcrossPersistent=rap,
+        PrefetchAcrossPersistent=pap,
+        UseLoopModel=True,
+    )
+    assert sol0.get("Valid") is True, f"ULM0 control rejected: {out0!r}"
+    assert sol1.get("Valid") is True, f"ULM1+RAP rejected: {out1!r}"
+    assert sol1["ReuseAcrossPersistent"] == rap
+    assert sol1["PrefetchAcrossPersistent"] == pap
+    assert sol1["_RAPNumResidentKTiles"] == sol0["_RAPNumResidentKTiles"]
 
 
 # ---------------------------------------------------------------------------
@@ -798,7 +819,7 @@ def _kernelSource(sol, assembler):
     included: the writer refuses that before the CFG builder, which would abort
     the whole test process instead.
     """
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
     import rocisa
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
@@ -808,7 +829,7 @@ def _kernelSource(sol, assembler):
     with preserve_rocisa_kernel_state():
         (kernel,) = generateKernelObjectsFromSolutions([sol])
         ri = rocisa.rocIsa.getInstance()
-        ri.init(tuple(kernel["ISA"]), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+        ri.init(tuple(kernel["ISA"]), cxx_compiler())
         ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
         kernel.duplicate = False
         kernel["BaseName"] = getKernelFileBase(False, kernel)

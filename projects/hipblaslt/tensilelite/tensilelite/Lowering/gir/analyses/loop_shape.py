@@ -13,8 +13,7 @@ from math import gcd as _gcd
 from ..nodes import BlockRoleKind, Move, Mma, CondGoto, blocks_for_role
 from ..nodes import terminator_targets
 from ..analysis import Analysis
-from .cfg import BackEdges
-from .cfg import successors
+from .cfg import BackEdges, NaturalLoops
 
 
 PRE, POST = "pre-test", "post-test"
@@ -62,23 +61,6 @@ def _does_work(blk):
     return any(isinstance(i, (Move, Mma)) for i in blk.body)
 
 
-def _loop_blocks(prog, header, latch):
-    """Blocks of the natural loop: reachable from `header` and able to reach `latch`."""
-    succ = successors(prog)
-
-    def reach(start):
-        seen, stack = set(), [start]
-        while stack:
-            x = stack.pop()
-            for y in succ.get(x, ()):
-                if y in prog.blocks and y not in seen:
-                    seen.add(y); stack.append(y)
-        return seen
-
-    fwd = reach(header) | {header}
-    return {b for b in fwd if b == latch or latch in reach(b)}
-
-
 def _exit_tester(prog, blocks):
     """The block whose terminator leaves the loop -- and it is NOT always the latch."""
     for lab in sorted(blocks):
@@ -113,7 +95,7 @@ class LoopShape(Analysis):
     def run(self, prog, am):
         out = []
         for be in am.get(BackEdges(), prog):
-            blocks = _loop_blocks(prog, be.header, be.src)
+            blocks = am.get(NaturalLoops(), prog).body(be.header)
             tester = _exit_tester(prog, blocks)
             if tester is None:
                 continue                       # an infinite loop has no exit test to read

@@ -7,6 +7,7 @@ ScaffoldShapePass -- the ONE CFG-shaping stage: fold, early-exit, split the pref
 from __future__ import annotations
 
 from .base import Pass
+from .rap_scaffold import RapScaffoldPass
 from .fold_short_path import FoldShortPathPass
 from .early_exit import EarlyExitPass
 from .split_prefetch_guard import SplitPrefetchGuardPass
@@ -22,7 +23,12 @@ class ScaffoldShapePass(Pass):
 
     def __init__(self, steps=None):
         self._steps = list(steps) if steps is not None else [
-            FoldShortPathPass(), EarlyExitPass(), SplitPrefetchGuardPass(), ScaffoldMapPass()]
+            RapScaffoldPass(),
+            FoldShortPathPass(),
+            EarlyExitPass(),
+            SplitPrefetchGuardPass(),
+            ScaffoldMapPass(),
+        ]
 
     def run(self, prog, am):
         for step in self._steps:

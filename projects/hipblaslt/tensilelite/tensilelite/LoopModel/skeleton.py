@@ -833,7 +833,9 @@ class PhaseBuilder:
             if body:
                 prologue.append(
                     Let(loop.axis, loop.lo + step - maximum, body))
-        prologue.extend(fills)
+        if fills:
+            # The fills read the first iteration's chunk.
+            prologue.append(Let(loop.axis, loop.lo, tuple(fills)))
 
         steady_hi = loop.hi if suppress_drain else loop.hi - maximum
         steady = Loop(
@@ -938,7 +940,10 @@ class PhaseBuilder:
                 loop.node,
                 specs,
                 fills=fills,
-                suppress_drain=self.bundle.theta.suppress_no_load_loop,
+                suppress_drain=(
+                    self.bundle.theta.suppress_no_load_loop
+                    or bool(self.bundle.theta.reuse_across_persistent)
+                ),
             )
             fills = ()
         return current
@@ -949,6 +954,41 @@ class PhaseBuilder:
             isinstance(operation, Movement)
             and operation.op is TENSOR_LOAD
         )
+
+    @classmethod
+    def _is_chunk0_tensor_load(cls, node, iter_axis):
+        """True if `node` is a TENSOR_LOAD targeting `iter_axis == 0`."""
+        if not cls._is_tensor_load(node):
+            return False
+        matched = False
+        for transfer in node.transfers:
+            for axis, expr in zip(
+                transfer.local_tile.operand.axes,
+                transfer.local_tile.indices,
+            ):
+                if axis is iter_axis:
+                    if expr.constant_value != 0:
+                        return False
+                    matched = True
+        return matched
+
+    @staticmethod
+    def _split_region_sections(body):
+        """Partition a statement sequence into `[(Region.tag | None, tuple(nodes)), ...]`."""
+        sections = []
+        current_tag = None
+        current_nodes = []
+        for node in body:
+            if isinstance(node, Region):
+                if current_tag is not None or current_nodes:
+                    sections.append((current_tag, tuple(current_nodes)))
+                current_tag = node.tag
+                current_nodes = []
+            else:
+                current_nodes.append(node)
+        if current_tag is not None or current_nodes:
+            sections.append((current_tag, tuple(current_nodes)))
+        return sections
 
     def _deferred_copies(self, program):
         """Tensor loads a steady loop carries at its end, not its copy-first ones."""
@@ -1116,12 +1156,21 @@ class PhaseBuilder:
     def nested_pap(self, program):
         """Pipeline the second runtime loop that encloses the finished pipeline.
 
-        The enclosing loop (a persistent tile loop, for example) gets the
-        same phase structure: a steady Loop over every trip but the last and
-        a drain Let for the last.  Each trip runs the whole inner pipeline.
-        The outer PROLOGUE is empty because lowering issues the first trip's
-        inner PROLOGUE there and each next trip's inner PROLOGUE from the
-        trip before it.  SHORT is the zero-trip case.
+        The enclosing loop (a persistent tile loop) is pipelined by one chunk
+        across trips:
+
+        - Outer ``PROLOGUE`` issues the first tile's chunk-0 ``TENSOR_LOAD``s
+          (guarded by ``T >= 1``).
+        - Every inner ``PROLOGUE`` (and ``SHORT`` trip 0) drops those chunk-0
+          ``TENSOR_LOAD``s because they were already issued before the tile
+          began.
+        - Outer ``STEADY`` (``tile in [0, tile_extent - 1)``) prepends the next
+          tile's chunk-0 ``TENSOR_LOAD``s (at ``tile + 1, iter = 0``) to the
+          last inner ``DRAIN`` step (and the final ``SHORT`` trip), overlapping
+          them with the current tile's final drain compute.
+        - Outer ``DRAIN`` (``at tile = tile_extent - 1``) runs the last tile
+          with no next-tile prefetch.
+        - Outer ``SHORT`` is the zero-tile case.
         """
 
         enclosing = tuple(
@@ -1134,19 +1183,503 @@ class PhaseBuilder:
                 f"pipeline, found {len(enclosing)}"
             )
         outer = enclosing[0]
+
+        inner_conds = tuple(
+            node for node in outer.body
+            if isinstance(node, Cond)
+            and any(
+                isinstance(item, Region) and item.tag is PROLOGUE
+                for item in node.then_body
+            )
+        )
+        if len(inner_conds) > 1:
+            raise RuntimeError(
+                "NestedPapShape expects at most one inner pipeline Cond "
+                f"inside the enclosing loop, found {len(inner_conds)}"
+            )
+        inner_cond = inner_conds[0] if inner_conds else None
+        inner_sections = self._split_region_sections(
+            inner_cond.then_body if inner_cond is not None else outer.body
+        )
+        steady_loops = tuple(
+            node
+            for tag, nodes in inner_sections
+            if tag is STEADY
+            for node in _runtime_loops(nodes)
+        )
+        if len(steady_loops) != 1:
+            raise RuntimeError(
+                "NestedPapShape expects one inner steady runtime loop, "
+                f"found {len(steady_loops)}"
+            )
+        inner_axis = steady_loops[0].axis
+
+        chunk0_loads = tuple(
+            node
+            for tag, nodes in inner_sections
+            if tag is PROLOGUE
+            for node in nodes
+            if self._is_chunk0_tensor_load(node, inner_axis)
+        )
+        if not chunk0_loads:
+            raise RuntimeError(
+                "NestedPapShape expects chunk-0 TENSOR_LOADs in the inner "
+                "PROLOGUE"
+            )
+
+        cold_loads = tuple(
+            substitute_operation(op, {outer.axis: outer.lo})
+            for op in chunk0_loads
+        )
+        next_loads = tuple(
+            substitute_operation(op, {outer.axis: outer.axis + 1})
+            for op in chunk0_loads
+        )
+
+        def rewrite_sections(sections, *, prefetch_next):
+            has_drain = any(tag is DRAIN for tag, _nodes in sections)
+            rebuilt = []
+            for tag, nodes in sections:
+                if tag is not None:
+                    rebuilt.append(Region(tag))
+                if tag is PROLOGUE:
+                    rebuilt.extend(
+                        node for node in nodes
+                        if not self._is_chunk0_tensor_load(node, inner_axis)
+                    )
+                elif tag is DRAIN and prefetch_next:
+                    last_let = max(
+                        (
+                            index
+                            for index, node in enumerate(nodes)
+                            if isinstance(node, Let)
+                            and node.axis is inner_axis
+                        ),
+                        default=None,
+                    )
+                    if last_let is None:
+                        raise RuntimeError(
+                            "NestedPapShape requires a DRAIN step binding the "
+                            "inner runtime axis to host next-tile prefetches"
+                        )
+                    for index, node in enumerate(nodes):
+                        if index == last_let:
+                            rebuilt.append(
+                                Let(
+                                    node.axis,
+                                    node.value,
+                                    (*next_loads, *node.body),
+                                )
+                            )
+                        else:
+                            rebuilt.append(node)
+                elif tag is STEADY and prefetch_next and not has_drain:
+                    rebuilt.extend(nodes)
+                    rebuilt.extend(next_loads)
+                else:
+                    rebuilt.extend(nodes)
+            return tuple(rebuilt)
+
+        if inner_cond is not None:
+            def rewrite_short(else_body, *, prefetch_next):
+                output = []
+                for node in else_body:
+                    if isinstance(node, Loop) and node.axis is inner_axis:
+                        rebuilt = []
+                        if prefetch_next:
+                            rebuilt.append(
+                                Cond(
+                                    inner_axis == inner_axis.extent - 1,
+                                    next_loads,
+                                    (),
+                                )
+                            )
+                        for item in node.body:
+                            if self._is_tensor_load(item):
+                                rebuilt.append(
+                                    Cond(inner_axis >= 1, (item,), ())
+                                )
+                            else:
+                                rebuilt.append(item)
+                        output.append(
+                            Loop(node.axis, node.lo, node.hi, tuple(rebuilt))
+                        )
+                    else:
+                        output.append(node)
+                return tuple(output)
+
+            def rewrite_inner_body(*, prefetch_next):
+                rewritten_cond = Cond(
+                    inner_cond.pred,
+                    rewrite_sections(
+                        inner_sections, prefetch_next=prefetch_next
+                    ),
+                    rewrite_short(
+                        inner_cond.else_body, prefetch_next=prefetch_next
+                    ),
+                )
+                return tuple(
+                    rewritten_cond if node is inner_cond else node
+                    for node in outer.body
+                )
+        else:
+            def rewrite_inner_body(*, prefetch_next):
+                return rewrite_sections(
+                    inner_sections, prefetch_next=prefetch_next
+                )
+
         last = outer.hi - 1
+        steady_body = rewrite_inner_body(prefetch_next=True)
+        drain_body = rewrite_inner_body(prefetch_next=False)
         replacement = Cond(
             outer.hi - outer.lo >= 1,
             (
                 Region(PROLOGUE),
+                Cond(inner_axis.extent >= 1, cold_loads, ()),
                 Region(STEADY),
-                Loop(outer.axis, outer.lo, last, outer.body),
+                Loop(outer.axis, outer.lo, last, steady_body),
                 Region(DRAIN),
-                Let(outer.axis, last, outer.body),
+                Let(outer.axis, last, drain_body),
             ),
             (Region(SHORT),),
         )
         return replace(program, outer, (replacement,))
+
+    def rap_prepare_last_section(self, program):
+        """Attach the suppressed-read last-section body before ``refill``.
+
+        Under RAP, the last resident k-tile (``iter = R - 1``) drops lookahead
+        ``DS_LOAD``s that would cross past ``iter = R - 1`` and wrap into slot 0
+        of the resident VGPR block.  Building that body before ``refill`` lets
+        ``refill`` schedule both the normal sections and the final section with
+        identical register-hazard logic.
+        """
+
+        R = int(self.bundle.theta.rap_resident_ktiles)
+        if R < 1:
+            raise RuntimeError(
+                f"RapLoopShape requires rap_resident_ktiles >= 1, got {R}"
+            )
+        reduction = self.bundle.theta.reduction_chunk_mode()
+        iter_axis = self.bundle.axis_by_name[reduction.name]
+        steady_loop = find_loop(program, iter_axis).node
+        if self.bundle.suppressed_reads:
+            last_body = self._phase_body(
+                steady_loop.body,
+                lambda _identity: True,
+                dict(self.bundle.suppressed_reads),
+                collapse_identities=frozenset(self.bundle.suppressed_reads),
+            )
+        else:
+            last_body = steady_loop.body
+        return replace(
+            program,
+            steady_loop,
+            (
+                steady_loop,
+                Region(DRAIN),
+                Let(iter_axis, R - 1, last_body),
+            ),
+        )
+
+    def rap_pipeline(self, program):
+        """Unroll RAP's static-bounded K sections and split fill vs reuse tiles.
+
+        Produces the two-level persistent nest matching ULM0 RAP:
+
+        - Outer ``for resident in [0, G)`` (refill loop, ``PersistentLoopStart``):
+          - ``at reuse=0`` (fill tile): loads both resident and non-resident
+            operands across ``R`` static K sections ``iter = 0 .. R - 1`` with
+            nested early-exit guards ``T > k``, then stores ``C``.
+          - ``for reuse in [1, U)`` (reuse loop, ``RAP_IterN``): omits all
+            ``TENSOR_LOAD`` transfers and ``DS_LOAD``s of the resident
+            operand(s), reading ``A[resident, iter=k, ...]`` (or ``B``) directly
+            from registers across the same ``R`` static K sections.
+
+        In both copies, prefetches at ``k + d >= R`` are dropped statically and
+        section ``R - 1`` uses the suppressed-read body prepared before refill.
+        """
+
+        theta = self.bundle.theta
+        R = int(theta.rap_resident_ktiles)
+        resident_names = frozenset(theta.rap_resident_operands())
+        if not resident_names:
+            raise RuntimeError(
+                "RapLoopShape requires at least one resident operand"
+            )
+        outer_persistent = theta.outer_persistent_axes()
+        if len(outer_persistent) != 2:
+            raise RuntimeError(
+                f"RapLoopShape expects 2 outer persistent axes, got {len(outer_persistent)}"
+            )
+        resident_axis = self.bundle.axis_by_name[outer_persistent[0].name]
+        reuse_axis = self.bundle.axis_by_name[outer_persistent[1].name]
+        reduction = theta.reduction_chunk_mode()
+        iter_axis = self.bundle.axis_by_name[reduction.name]
+
+        resident_loop = find_loop(program, resident_axis).node
+        reuse_loop = find_loop(program, reuse_axis).node
+
+        sections = self._split_region_sections(reuse_loop.body)
+
+        prologue_nodes = ()
+        steady_body = None
+        last_body = None
+        stores = []
+        for tag, nodes in sections:
+            if tag is PROLOGUE:
+                prologue_nodes = nodes
+            elif tag is STEADY:
+                for node in nodes:
+                    if isinstance(node, Loop) and node.axis is iter_axis:
+                        steady_body = node.body
+                    else:
+                        stores.append(node)
+            elif tag is DRAIN:
+                for node in nodes:
+                    if isinstance(node, Let) and node.axis is iter_axis and last_body is None:
+                        last_body = node.body
+                    else:
+                        stores.append(node)
+            else:
+                stores.extend(nodes)
+        if steady_body is None or last_body is None:
+            raise RuntimeError(
+                "RapLoopShape expects STEADY and prepared DRAIN sections for iter"
+            )
+        stores = tuple(stores)
+
+        def filter_body(nodes, *, k=None, drop_resident=False):
+            output = []
+            for node in nodes:
+                if isinstance(node, Movement):
+                    if node.op is DS_LOAD:
+                        if drop_resident and (
+                            node.transfers[0].local_tile.operand.name
+                            in resident_names
+                        ):
+                            continue
+                        output.append(node)
+                        continue
+                    if node.op is TENSOR_LOAD:
+                        if k is not None:
+                            offset = int(
+                                self.bundle.operation_offsets.get(
+                                    node._identity, {}
+                                ).get(iter_axis.name, 0)
+                                or 0
+                            )
+                            if k + offset >= R:
+                                continue
+                        if drop_resident:
+                            kept = tuple(
+                                transfer
+                                for transfer in node.transfers
+                                if transfer.local_tile.operand.name
+                                not in resident_names
+                            )
+                            if not kept:
+                                continue
+                            if len(kept) != len(node.transfers):
+                                node = Movement(
+                                    node.op,
+                                    kept,
+                                    node.completion,
+                                    effect=node.effect,
+                                    _identity=node._identity,
+                                )
+                        output.append(node)
+                        continue
+                    output.append(node)
+                elif isinstance(node, Compute):
+                    output.append(node)
+                elif isinstance(node, Loop):
+                    child = filter_body(
+                        node.body, k=k, drop_resident=drop_resident
+                    )
+                    if child:
+                        output.append(Loop(node.axis, node.lo, node.hi, child))
+                elif isinstance(node, Let):
+                    child = filter_body(
+                        node.body, k=k, drop_resident=drop_resident
+                    )
+                    if child:
+                        output.append(Let(node.axis, node.value, child))
+                elif isinstance(node, Cond):
+                    then_body = filter_body(
+                        node.then_body, k=k, drop_resident=drop_resident
+                    )
+                    else_body = filter_body(
+                        node.else_body, k=k, drop_resident=drop_resident
+                    )
+                    if then_body or else_body:
+                        output.append(Cond(node.pred, then_body, else_body))
+                elif isinstance(node, Switch):
+                    cases = tuple(
+                        (
+                            value,
+                            filter_body(
+                                case, k=k, drop_resident=drop_resident
+                            ),
+                        )
+                        for value, case in node.cases
+                    )
+                    otherwise = filter_body(
+                        node.otherwise, k=k, drop_resident=drop_resident
+                    )
+                    if any(case for _value, case in cases) or otherwise:
+                        output.append(
+                            Switch(node.expression, cases, otherwise)
+                        )
+                else:
+                    output.append(node)
+            return tuple(output)
+
+        pap = bool(theta.prefetch_across_persistent)
+        chunk0_loads = ()
+        tile_prologue_nodes = prologue_nodes
+        if pap:
+            chunk0_loads = tuple(
+                node
+                for node in prologue_nodes
+                if self._is_chunk0_tensor_load(node, iter_axis)
+            )
+            if not chunk0_loads:
+                raise RuntimeError(
+                    "RapLoopShape with PrefetchAcrossPersistent expects "
+                    "chunk-0 TENSOR_LOADs in PROLOGUE"
+                )
+            tile_prologue_nodes = tuple(
+                node
+                for node in prologue_nodes
+                if not self._is_chunk0_tensor_load(node, iter_axis)
+            )
+
+        def build_tile_body(*, drop_resident, pap_nodes=()):
+            prologue = filter_body(
+                tile_prologue_nodes, k=None, drop_resident=drop_resident
+            )
+            chain = ()
+            for k in range(R - 1, -1, -1):
+                raw_body = last_body if k == R - 1 else steady_body
+                sec_body = filter_body(
+                    raw_body, k=k, drop_resident=drop_resident
+                )
+                step = (Let(iter_axis, k, sec_body), *chain)
+                chain = (Cond(iter_axis.extent > k, step, ()),)
+            return (
+                Region(PROLOGUE),
+                *prologue,
+                Region(STEADY),
+                *chain,
+                *pap_nodes,
+                *stores,
+            )
+
+        if not pap:
+            fill_body = build_tile_body(drop_resident=False)
+            reuse_body = build_tile_body(drop_resident=True)
+            replacement = (
+                Let(reuse_loop.axis, reuse_loop.lo, fill_body),
+                Loop(
+                    reuse_loop.axis,
+                    reuse_loop.lo + 1,
+                    reuse_loop.hi,
+                    reuse_body,
+                ),
+            )
+            return replace(program, reuse_loop, replacement)
+
+        cold_loads = tuple(
+            substitute_operation(
+                op,
+                {resident_axis: resident_loop.lo, reuse_axis: reuse_loop.lo},
+            )
+            for op in chunk0_loads
+        )
+        fill_next_reuse = tuple(
+            substitute_operation(op, {reuse_axis: reuse_loop.lo + 1})
+            for op in chunk0_loads
+        )
+        reuse_next_reuse = tuple(
+            substitute_operation(op, {reuse_axis: reuse_axis + 1})
+            for op in chunk0_loads
+        )
+        next_fill = tuple(
+            substitute_operation(
+                op,
+                {
+                    resident_axis: resident_axis + 1,
+                    reuse_axis: reuse_loop.lo,
+                },
+            )
+            for op in chunk0_loads
+        )
+        fill_pap = (
+            Cond(
+                iter_axis.extent >= 1,
+                (
+                    Cond(
+                        reuse_loop.hi > reuse_loop.lo + 1,
+                        fill_next_reuse,
+                        (
+                            Cond(
+                                resident_axis + 1 < resident_loop.hi,
+                                next_fill,
+                                (),
+                            ),
+                        ),
+                    ),
+                ),
+                (),
+            ),
+        )
+        reuse_pap = (
+            Cond(
+                iter_axis.extent >= 1,
+                (
+                    Cond(
+                        reuse_axis + 1 < reuse_loop.hi,
+                        reuse_next_reuse,
+                        (
+                            Cond(
+                                resident_axis + 1 < resident_loop.hi,
+                                next_fill,
+                                (),
+                            ),
+                        ),
+                    ),
+                ),
+                (),
+            ),
+        )
+        fill_body = build_tile_body(drop_resident=False, pap_nodes=fill_pap)
+        reuse_body = build_tile_body(drop_resident=True, pap_nodes=reuse_pap)
+        nested = Loop(
+            resident_axis,
+            resident_loop.lo,
+            resident_loop.hi,
+            (
+                Let(reuse_axis, reuse_loop.lo, fill_body),
+                Loop(
+                    reuse_axis,
+                    reuse_loop.lo + 1,
+                    reuse_loop.hi,
+                    reuse_body,
+                ),
+            ),
+        )
+        replacement = Cond(
+            resident_loop.hi - resident_loop.lo >= 1,
+            (
+                Region(PROLOGUE),
+                Cond(iter_axis.extent >= 1, cold_loads, ()),
+                Region(STEADY),
+                nested,
+            ),
+            (Region(SHORT),),
+        )
+        return replace(program, resident_loop, (replacement,))
 
     def refill(self, program):
         """Refill ordering, owned by the shape and applied after its phases."""
@@ -1669,16 +2202,47 @@ def _runtime_loops(body):
     )
 
 
-class NestedPapShape(CopyLoopShape):
-    """A second runtime loop around the pipelined one, pipelined across trips.
+class PersistentLoopShape(CopyLoopShape):
+    """A second runtime loop around the pipelined one, without cross-trip pipelining.
 
-    Selected from structure: the emitted nest has a runtime loop inside
-    another runtime loop.  The inner loop gets the ordinary (or copied)
-    pipeline; ``nest`` then pipelines the enclosing loop around it.
+    Selected when an enclosing runtime loop (such as ``persist``) wraps the
+    inner pipelined loop and does not pipeline across trips (no PAP).  The
+    inner loop gets the ordinary (or copied) pipeline; the enclosing loop stays
+    a plain dynamic ``Loop`` around it.
     """
 
     @classmethod
     def from_context(cls, context):
+        if context.bundle.theta.reuse_across_persistent:
+            return None
+        if context.bundle.theta.prefetch_across_persistent:
+            return None
+        body = context.bundle.body
+        if not any(
+            _runtime_loops(loop.body) for loop in _runtime_loops(body)
+        ):
+            return None
+        return cls(max(
+            1,
+            int(context.bundle.quantities.steady_copy_count()),
+        ))
+
+
+class NestedPapShape(CopyLoopShape):
+    """A second runtime loop around the pipelined one, pipelined across trips.
+
+    Selected when an enclosing runtime loop wraps the inner pipelined loop
+    and ``theta.prefetch_across_persistent`` is enabled.  The inner loop gets
+    the ordinary (or copied) pipeline; ``nest`` then pipelines the enclosing
+    loop around it.
+    """
+
+    @classmethod
+    def from_context(cls, context):
+        if context.bundle.theta.reuse_across_persistent:
+            return None
+        if not context.bundle.theta.prefetch_across_persistent:
+            return None
         body = context.bundle.body
         if not any(
             _runtime_loops(loop.body) for loop in _runtime_loops(body)
@@ -1693,9 +2257,42 @@ class NestedPapShape(CopyLoopShape):
         return phases.nested_pap(program)
 
 
+class RapLoopShape(StandardPipelineShape):
+    """ReuseAcrossPersistent: two-level persistent nest over static-bounded K.
+
+    The outer ``resident`` loop refills the resident operand (A+MXSA for RAP=1,
+    B+MXSB for RAP=2) on tile ``reuse=0`` and reuses it from registers on tiles
+    ``reuse in [1, U)``.  Inside each tile, ``iter`` is statically unrolled into
+    ``R = theta.rap_resident_ktiles`` sections with nested early exits ``T > k``
+    and no K back-edge.
+    """
+
+    @classmethod
+    def from_context(cls, context):
+        theta = context.bundle.theta
+        if not theta.reuse_across_persistent:
+            return None
+        return cls()
+
+    def steady(self, program, phases):
+        program = super().steady(program, phases)
+        return phases.rap_prepare_last_section(program)
+
+    def nest(self, program, phases):
+        return phases.rap_pipeline(program)
+
+
+_RAP_SHAPE_REGISTRATION = LoopShape.register(
+    RapLoopShape,
+    priority=250,
+)
 _NESTED_SHAPE_REGISTRATION = LoopShape.register(
     NestedPapShape,
     priority=200,
+)
+_PERSISTENT_SHAPE_REGISTRATION = LoopShape.register(
+    PersistentLoopShape,
+    priority=150,
 )
 _COPY_SHAPE_REGISTRATION = LoopShape.register(
     CopyLoopShape,

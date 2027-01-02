@@ -9,9 +9,22 @@ the plan alone, with no rocisa, no assembler and no GPU.
 
 from __future__ import annotations
 
-from .analyses.cfg import successors
+from .analysis import AnalysisManager
+from .analyses.cfg import BackEdges, reset_edges, successors, tile_successors
+from .analyses.trip_domains import TripDomains
 from .emit_plan import plan_block
-from .nodes import BlockRoleKind, FILL_OPS, Mark, Mma, Move
+from .nodes import (
+    AbsolutePhase,
+    BlockRoleKind,
+    FILL_OPS,
+    Mark,
+    Mma,
+    Move,
+    RelativePhase,
+    chunk_index,
+    first_shared_ref,
+    pipeline_entry,
+)
 from .render import _mma_line, _move_line
 
 
@@ -54,12 +67,30 @@ class _RegFile:
         return _RegFile(self.slots)
 
 
-def _walk(prog, phase, regs, viol, acts=None, raise_wrong_source=False):
+def _fill_chunk(prog, block, action):
+    """Chunk coordinate delivered by a register-fill action when tracking chunks."""
+    source = getattr(action, "source", None)
+    if isinstance(source, Move):
+        shared = first_shared_ref(source.srcs)
+        if shared is not None:
+            if isinstance(shared.phase, AbsolutePhase):
+                return int(shared.phase.value)
+            if isinstance(shared.phase, RelativePhase):
+                return chunk_index(prog, block) + int(shared.phase.delta)
+    return chunk_index(prog, block)
+
+
+def _walk(prog, phase, regs, viol, acts=None, raise_wrong_source=False, track_chunk=False):
     """Walk one block's plan, updating `regs` and appending violations."""
+    block = prog.blocks[phase]
+    blk_chunk = chunk_index(prog, block) if track_chunk else None
     for i, act in enumerate(plan_block(prog, phase) if acts is None else acts):
         at = act.at
         if act.kind in FILL_OPS:
             fills = tuple(_read_fills(at))
+            if track_chunk:
+                fchunk = _fill_chunk(prog, block, act)
+                fills = tuple((*entry, fchunk) for entry in fills)
             units = tuple(at.get("unit_indexes") or
                           (at.get("unit_index", at.get("tile_flat", at["tile"])),))
             # A STRADDLING FOLD LANDS ONE INSTRUCTION'S MEMBERS IN DIFFERENT RING SLOTS, so the
@@ -96,7 +127,11 @@ def _walk(prog, phase, regs, viol, acts=None, raise_wrong_source=False):
             # `emit_plan._plan_mma` already DERIVES which operand each source is and which grid
             for op, grp, buf, unit_index, logical_index in at.get("srcs", ()):
                 u = at["u"]
-                need = (logical_index, u, tuple(at.get("source_issues", {}).get(op, ())))
+                need = (
+                    (logical_index, u, tuple(at.get("source_issues", {}).get(op, ())), blk_chunk)
+                    if track_chunk
+                    else (logical_index, u, tuple(at.get("source_issues", {}).get(op, ())))
+                )
                 # find the live register of this operand whose slot matches the wmma's buffer
                 cand = [n for n in regs.slots
                         if n[0] == op and n[1] == grp and n[2] == buf and n[3] == unit_index]
@@ -158,11 +193,11 @@ def prologue_blocks(prog, entry=None, loop=None):
     The prologue is not one block -- a peeled prefetch generation gets its own, guarded -- so the
     fill this walk models is spread over all of them.
     """
-    entry = prog.entry if entry is None else entry
+    entry = pipeline_entry(prog) if entry is None else entry
     loop = _steady_header(prog) if loop is None else loop
     if entry not in prog.blocks or loop not in prog.blocks:
         return [entry] if entry in prog.blocks else []
-    succ = successors(prog)
+    succ = tile_successors(prog)
 
     def reaches(src, want, seen=None):
         seen = set() if seen is None else seen
@@ -183,7 +218,7 @@ def loop_chain_blocks(prog, loop=None):
     loop = _steady_header(prog) if loop is None else loop
     if loop is None:
         return []
-    succ = successors(prog)
+    succ = tile_successors(prog)
 
     def reaches(src, want, seen=None):
         seen = set() if seen is None else seen
@@ -202,6 +237,78 @@ def loop_chain_blocks(prog, loop=None):
         cur = nxt
 
 
+def _walk_acyclic_cfg(prog, start, plans, raise_wrong_source):
+    """Walk every feasible acyclic CFG path from ``start`` when there is no inner steady loop.
+
+    Uses ``TripDomains`` to prune infeasible branch combinations (e.g. correlated trip guards)
+    and stops on dominance back-edges.  Crossing a ``TILE_CLOSE`` boundary marks prior-tile
+    values as consumed so the next tile may freely reload non-resident registers while still
+    preserving any register values carried across tiles.
+    """
+    am = AnalysisManager()
+    back_edges = {(be.src, be.header) for be in am.get(BackEdges(), prog)}
+    domains = am.get(TripDomains(), prog)
+    resets = reset_edges(prog, am)
+    universe = domains.universe
+    succ = successors(prog)
+    get = (lambda ph: None) if plans is None else (lambda ph: plans.get(ph))
+
+    viol = []
+    limit = 256 * max(1, len(prog.blocks))
+    budget = limit
+    # (label, reg_state, lap_visited, back_taken, trips):
+    # Each dominance back-edge may be crossed at most once so loop-carried
+    # register residency (e.g. reuse -> reuse and reuse -> fill under RAP) is
+    # verified across a second lap while acyclic paths still terminate.
+    work = [(start, _RegFile(), (), frozenset(), universe)]
+    seen = set()
+    while work:
+        if budget <= 0:
+            raise RuntimeError(
+                "verify_dataflow: CFG walk exceeded %u states" % limit
+            )
+        label, state, lap_visited, back_taken, trips = work.pop()
+        if label in lap_visited or label not in prog.blocks:
+            continue
+        key = (label, frozenset(state.slots.items()), back_taken, trips)
+        if key in seen:
+            continue
+        seen.add(key)
+        budget -= 1
+        n_before = len(viol)
+        _walk(prog, label, state, viol, get(label), raise_wrong_source, track_chunk=True)
+        if back_taken:
+            for j in range(n_before, len(viol)):
+                viol[j] = "[loop-carried] " + viol[j]
+        for target in succ.get(label, ()):
+            if target not in prog.blocks:
+                continue
+            edge = (label, target)
+            if edge in back_edges:
+                if edge in back_taken:
+                    continue
+                next_back = back_taken | {edge}
+                next_lap = ()
+            else:
+                next_back = back_taken
+                next_lap = lap_visited + (label,)
+            edge_trips = trips & domains.admits(label, target) if universe else trips
+            if universe and not edge_trips:
+                continue
+            if edge in resets:
+                # Crossing an outer tile reset marks prior-tile values consumed
+                # so non-resident reloads are permitted while resident values
+                # remain held and checked on the next tile.
+                next_state = _RegFile({
+                    name: (held, held, def_ev)
+                    for name, (held, _consumed, def_ev) in state.slots.items()
+                })
+            else:
+                next_state = state.clone()
+            work.append((target, next_state, next_lap, next_back, edge_trips))
+    return viol
+
+
 def check_register_dataflow(prog, entry=None, loop=None, plans=None,
                             raise_wrong_source=False) -> list:
     """USE-BEFORE-DEF / OVERWRITE-BEFORE-USE / WRONG-SOURCE over the pipelined shape.
@@ -209,15 +316,18 @@ def check_register_dataflow(prog, entry=None, loop=None, plans=None,
     `raise_wrong_source` stops at the first WRONG SOURCE instead of collecting: a wmma reading
     another source is a wrong answer, so the build path refuses rather than reports.
     """
-    entry = prog.entry if entry is None else entry
+    entry = pipeline_entry(prog) if entry is None else entry
     loop = _steady_header(prog) if loop is None else loop
+    if loop not in prog.blocks:
+        start = prog.entry if prog.entry in prog.blocks else entry
+        if start not in prog.blocks:
+            return []
+        return _walk_acyclic_cfg(prog, start, plans, raise_wrong_source)
     viol, regs = [], _RegFile()
     blocks = list(prog.blocks)
     get = (lambda ph: None) if plans is None else (lambda ph: plans.get(ph))
     for lab in prologue_blocks(prog, entry, loop):
         _walk(prog, lab, regs, viol, get(lab), raise_wrong_source)
-    if loop not in blocks:
-        return viol
     # THE LOOP BODY IS THE WHOLE CHAIN, not just the header.  Replaying only `steady` models
     # `steady -> steady`, so an unrolled copy's state is read back one copy out of phase -- which
     # for a ring that closes over several copies (HalfPLR's three halves) is every register.
@@ -236,7 +346,7 @@ def check_register_dataflow(prog, entry=None, loop=None, plans=None,
     # compact physical register before the header value's remaining consumers, even though every
     # steady-trip check passed. Explore each acyclic loop-exit path with an independent register
     # snapshot; joins may be visited more than once, which is harmless for a verifier.
-    succ = successors(prog)
+    succ = tile_successors(prog)
     # Every copy can leave the chain, not only the one that closes it, so an exit path has to be
     # explored from each -- a path leaving mid-ring carries a different register state than one
     # leaving at the latch, and walking only the latch's leaves it unchecked.
@@ -471,7 +581,7 @@ def check_drain_continues_rotation(prog, loop=None) -> list:
     for index, source in enumerate(chain):
         resume = chain[(index + 2) % len(chain)]
         want = _read_slot_pattern(prog, resume)
-        for label in (lab for lab in successors(prog).get(source, ()) if lab not in chain):
+        for label in (lab for lab in tile_successors(prog).get(source, ()) if lab not in chain):
             if label not in prog.blocks:
                 continue
             got = _read_slot_pattern(prog, label)

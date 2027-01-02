@@ -24,52 +24,99 @@ class BlockRoleKind(Enum):
     DRAIN = auto()
     SHORT = auto()
     JOIN = auto()
+    PERSIST_GUARD = auto()  # skips the outer loop when there is no tile
+    TILE_SETUP = auto()   # header of the outer loop: every pointer and ring is rebuilt here
+    TILE_CLOSE = auto()   # latch of the outer loop: the tile is finished here
+    PAP_COLD_LOAD = auto()  # first tile's chunk-0 load before entering the outer loop
+    PAP_GUARD = auto()    # skips next-tile PAP prefetch on the last tile
+    PAP_PREFETCH = auto()  # next tile's chunk-0 load inside the last drain stage
+    RAP_REUSE_GUARD = auto()  # outer RAP branch: next reuse tile, next resident group, or exit
+    RAP_SECTION = auto()   # one statically unrolled K-section (k in 0..R-1) inside a RAP tile
     OTHER = auto()
 
 
 @dataclass(frozen=True)
 class BlockRole:
-    """LoopIR-projected role for a Block (opaque id ≠ taxonomy)."""
+    """LoopIR-projected role for a Block (opaque id ≠ taxonomy).
+
+    `variant` distinguishes parallel tile copies within one program (0 for the
+    default / fill copy, 1 for the RAP reuse copy) so emitters never inspect
+    block label strings.
+    """
 
     kind: BlockRoleKind = BlockRoleKind.OTHER
     index: int = 0
     count: int = 1
+    variant: int = 0
 
     @classmethod
-    def prologue(cls, peel_depth=0):
-        return cls(BlockRoleKind.PROLOGUE, count=max(0, int(peel_depth)))
+    def prologue(cls, peel_depth=0, variant: int = 0):
+        return cls(BlockRoleKind.PROLOGUE, count=max(0, int(peel_depth)), variant=int(variant))
 
     @classmethod
-    def steady_copy(cls, i: int, n: int):
-        return cls(BlockRoleKind.STEADY_COPY, index=i, count=n)
+    def steady_copy(cls, i: int, n: int, variant: int = 0):
+        return cls(BlockRoleKind.STEADY_COPY, index=i, count=n, variant=int(variant))
 
     @classmethod
-    def drain(cls, j: int = 0):
-        return cls(BlockRoleKind.DRAIN, index=j)
+    def drain(cls, j: int = 0, variant: int = 0):
+        return cls(BlockRoleKind.DRAIN, index=j, variant=int(variant))
 
     @classmethod
-    def short(cls, j: int = 0):
-        return cls(BlockRoleKind.SHORT, index=j)
+    def short(cls, j: int = 0, variant: int = 0):
+        return cls(BlockRoleKind.SHORT, index=j, variant=int(variant))
 
     @classmethod
-    def prefetch_peel(cls, generation: int, copies: int = 1):
+    def prefetch_peel(cls, generation: int, copies: int = 1, variant: int = 0):
         return cls(
             BlockRoleKind.PREFETCH_PEEL,
             index=int(generation),
             count=max(1, int(copies)),
+            variant=int(variant),
         )
 
     @classmethod
-    def prefetch_skip(cls, generation: int):
-        return cls(BlockRoleKind.PREFETCH_SKIP, index=int(generation))
+    def prefetch_skip(cls, generation: int, variant: int = 0):
+        return cls(BlockRoleKind.PREFETCH_SKIP, index=int(generation), variant=int(variant))
 
     @classmethod
-    def prefetch_skip_entry(cls, generation: int):
-        return cls(BlockRoleKind.PREFETCH_SKIP_ENTRY, index=int(generation))
+    def prefetch_skip_entry(cls, generation: int, variant: int = 0):
+        return cls(BlockRoleKind.PREFETCH_SKIP_ENTRY, index=int(generation), variant=int(variant))
 
     @classmethod
-    def join(cls, generation: int = 0):
-        return cls(BlockRoleKind.JOIN, index=int(generation))
+    def persist_guard(cls):
+        return cls(BlockRoleKind.PERSIST_GUARD)
+
+    @classmethod
+    def tile_setup(cls, variant: int = 0):
+        return cls(BlockRoleKind.TILE_SETUP, variant=int(variant))
+
+    @classmethod
+    def tile_close(cls, variant: int = 0):
+        return cls(BlockRoleKind.TILE_CLOSE, variant=int(variant))
+
+    @classmethod
+    def pap_cold_load(cls, variant: int = 0):
+        return cls(BlockRoleKind.PAP_COLD_LOAD, variant=int(variant))
+
+    @classmethod
+    def pap_guard(cls, variant: int = 0):
+        return cls(BlockRoleKind.PAP_GUARD, variant=int(variant))
+
+    @classmethod
+    def pap_prefetch(cls, variant: int = 0):
+        return cls(BlockRoleKind.PAP_PREFETCH, variant=int(variant))
+
+    @classmethod
+    def rap_reuse_guard(cls):
+        return cls(BlockRoleKind.RAP_REUSE_GUARD)
+
+    @classmethod
+    def rap_section(cls, k: int, n: int, variant: int = 0):
+        return cls(BlockRoleKind.RAP_SECTION, index=int(k), count=int(n), variant=int(variant))
+
+    @classmethod
+    def join(cls, generation: int = 0, variant: int = 0):
+        return cls(BlockRoleKind.JOIN, index=int(generation), variant=int(variant))
 
 
 @dataclass(frozen=True)
@@ -175,6 +222,9 @@ class Move:
     # this region, but it is still one movement; readers key on identity, so it is stated here
     # rather than re-derived from whichever refs survived.
     unit: tuple = ()
+    # True when a global->shared copy targets the NEXT outer tile (PAP prefetch) and therefore
+    # rebuilds its global-read descriptor from scratch rather than advancing the current tile's.
+    next_tile: bool = False
 
 
 @dataclass
@@ -674,23 +724,40 @@ def is_prologue_role(kind) -> bool:
     }
 
 
-def blocks_for_role(prog, kind):
+#: Control of the outer loop around one tile's pipeline.  These blocks hold no operation.
+OUTER_LOOP_ROLES = frozenset({
+    BlockRoleKind.PERSIST_GUARD,
+    BlockRoleKind.TILE_SETUP,
+    BlockRoleKind.TILE_CLOSE,
+    BlockRoleKind.PAP_GUARD,
+    BlockRoleKind.RAP_REUSE_GUARD,
+})
+
+
+def blocks_for_role(prog, kind, variant=None):
     """Blocks with ``kind`` in structural role order, independent of ids."""
     return tuple(sorted(
         (
             block
             for block in prog.blocks.values()
             if block.block_role.kind is kind
+            and (variant is None or int(block.block_role.variant) == int(variant))
         ),
-        key=lambda block: int(block.block_role.index),
+        key=lambda block: (int(block.block_role.variant), int(block.block_role.index)),
     ))
 
 
-def block_for_role(prog, kind, index=0):
-    """The unique block with one structural role/index."""
+def pipeline_entry(prog) -> str:
+    """Where one tile's pipeline starts: its prologue, or the program entry without one."""
+    prologue = blocks_for_role(prog, BlockRoleKind.PROLOGUE)
+    return prologue[0].label if prologue else prog.entry
+
+
+def block_for_role(prog, kind, index=0, variant=None):
+    """The unique block with one structural role/index (and optional tile `variant`)."""
     matches = tuple(
         block
-        for block in blocks_for_role(prog, kind)
+        for block in blocks_for_role(prog, kind, variant=variant)
         if int(block.block_role.index) == int(index)
     )
     if len(matches) != 1:
@@ -734,7 +801,7 @@ def chunk_index(prog, block) -> int:
     role = block.block_role
     if role is None:
         return 0
-    if role.kind is BlockRoleKind.STEADY_COPY:
+    if role.kind in (BlockRoleKind.STEADY_COPY, BlockRoleKind.RAP_SECTION):
         return int(role.index)
     if role.kind is BlockRoleKind.DRAIN:
         return steady_copy_count(prog) + int(role.index)
@@ -808,33 +875,61 @@ def peel_unit_skew(prog):
     }
 
 
-def prefetch_guard(prog):
-    """Derive the split prefetch ladder from block roles."""
-    peel = next(
-        (
-            block for block in prog.blocks.values()
-            if block.block_role.kind is BlockRoleKind.PREFETCH_PEEL
-        ),
-        None,
-    )
-    if peel is None:
-        return None
-    skip = next(
-        (
-            block for block in prog.blocks.values()
-            if block.block_role.kind is BlockRoleKind.PREFETCH_SKIP
-            and block.block_role.index == peel.block_role.index
-        ),
-        None,
-    )
-    join = next(
-        (
-            block for block in prog.blocks.values()
-            if block.block_role.kind is BlockRoleKind.JOIN
-            and block.block_role.index == peel.block_role.index
-        ),
-        None,
-    )
+def prefetch_guard(prog, prologue_label=None):
+    """Derive the split prefetch ladder from block roles.
+
+    When `prologue_label` is given, resolve the diamond rooted at that specific
+    `PROLOGUE` block (needed when multiple prologues exist, e.g. RAP fill and
+    reuse copies).
+    """
+    if prologue_label is not None:
+        entry = prog.blocks.get(prologue_label)
+        if entry is None or not isinstance(entry.term, CondGoto):
+            return None
+        targets = (prog.blocks.get(entry.term.f_target),
+                   prog.blocks.get(entry.term.t_target))
+        peel = next(
+            (b for b in targets
+             if b is not None and b.block_role.kind is BlockRoleKind.PREFETCH_PEEL),
+            None,
+        )
+        if peel is None:
+            return None
+        skip = next(
+            (b for b in targets
+             if b is not None and b.block_role.kind is BlockRoleKind.PREFETCH_SKIP),
+            None,
+        )
+        join = (prog.blocks.get(peel.term.target)
+                if isinstance(peel.term, Goto) else None)
+        if join is not None and join.block_role.kind is not BlockRoleKind.JOIN:
+            join = None
+    else:
+        peel = next(
+            (
+                block for block in prog.blocks.values()
+                if block.block_role.kind is BlockRoleKind.PREFETCH_PEEL
+            ),
+            None,
+        )
+        if peel is None:
+            return None
+        skip = next(
+            (
+                block for block in prog.blocks.values()
+                if block.block_role.kind is BlockRoleKind.PREFETCH_SKIP
+                and block.block_role.index == peel.block_role.index
+            ),
+            None,
+        )
+        join = next(
+            (
+                block for block in prog.blocks.values()
+                if block.block_role.kind is BlockRoleKind.JOIN
+                and block.block_role.index == peel.block_role.index
+            ),
+            None,
+        )
     # The entry guard is a second diamond on the join's own edge, so its two arms are simply
     # where the join's terminator goes -- taken is the short trip's, the other the long trip's.
     entry_skip = entry_long = None

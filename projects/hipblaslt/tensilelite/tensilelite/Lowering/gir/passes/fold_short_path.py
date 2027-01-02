@@ -138,9 +138,14 @@ class FoldShortPathPass(Pass):
 
     def _fold_arm(self, prog, v):
         """FOLD/VACUOUS: rewire every edge into the short arm, then drop its blocks."""
+        from .early_exit import _drain_entry
+
         assert v.verdict in (FOLD, SPLIT, VACUOUS), v.verdict
         short = set(v.short_blocks)
-        first_drain = v.folded_blocks[1] if len(v.folded_blocks) > 1 else EXIT
+        first_drain = (
+            _drain_entry(prog, v.folded_blocks[1])
+            if len(v.folded_blocks) > 1 else EXIT
+        )
 
         # The folded edge's frame is the source block's: rederivation projects it from the
         # source's LoopIR binding, whichever block the edge now lands on.

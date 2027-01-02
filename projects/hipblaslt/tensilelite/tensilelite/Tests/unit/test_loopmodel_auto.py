@@ -44,6 +44,30 @@ def tuned():
   return dict(states[0])
 
 
+@pytest.fixture(scope="module")
+def default_search(tuned):
+  return search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps())
+
+
+@pytest.fixture(scope="module")
+def all_candidates(tuned):
+  return search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), perOrder=None,
+                       band=float("inf"))
+
+
+@pytest.fixture(scope="module")
+def tier0_uncapped(tuned):
+  budget = hw.GFX1250.maxVgpr - resources.fixedVgpr(tuned, hw.GFX1250) - 640
+  ranked, _rejected, _examples = search._tier0(tuned, _SEARCHED_FREE, hw.GFX1250, budget,
+                                               asmCaps=_asm_caps(), maxCopies=None)
+  return ranked
+
+
+@pytest.fixture(scope="module")
+def auto_select_1(tmp_path_factory):
+  return _derive(_free_config(tmp_path_factory.mktemp("auto1"), 1))
+
+
 def _walk(state, order=_TUNED_ORDER):
   kernel, reason = evaluate.applyOrder(state, order)
   assert kernel is not None, reason
@@ -281,6 +305,9 @@ def _dials_from_shapes(kernel, shapes):
     if shape.reloads and auto and not explicitVa:
       clr = 1
     va = value("VgprAlloc" + side)
+    if (auto and explicitVa and shape.residentTiles % shape.unit == 0
+        and va == max(1, shape.residentTiles // shape.unit * vg)):
+      clr = 1
     if va == -1:
       if clr == 0:
         if shape.splitUnit > 1 or vg > 1:
@@ -364,6 +391,135 @@ def test_the_staged_read_ahead_is_the_one_theta_realizes(tuned):
       assert 0 < shortened < checked
     else:
       assert shortened == 0, depth
+
+
+def _one_k_iteration(tmp_path, m, n, autoSelect=0):
+  """The unit-test config at an `m` x `n` tile and LoopIters 1, every searched parameter free."""
+  changes = {name: [-1] for name in _SEARCHED_FREE}
+  # The config's VectorWidthA 8 needs M to be a multiple of 8.
+  changes.update(MatrixInstruction=[[16, 16, 128, 1, 1, m, n, 2, 2]], DepthU=[128],
+                 VectorWidthA=[-1], VectorWidthB=[-1])
+  return _with_forks(tmp_path, "tile%dx%d.yaml" % (m, n), changes, autoSelect)
+
+
+def _unstepped(side):
+  return space.RegisterShape(side=side, unit=1, splitUnit=1, capBase=1, reloads=False,
+                             positions=1, foldFloor=1, residentTiles=1)
+
+
+@pytest.mark.parametrize("side,m,n", [("A", 1, 8), ("A", 1, 2), ("B", 8, 1), ("B", 2, 1)])
+def test_an_operand_the_nest_never_steps_holds_one_tile(tmp_path, side, m, n):
+  # One tile and one K iteration leave the operand no axis to vary over: a unit of one tile,
+  # read once a trip.  Its dials are Solution's and its read-ahead is the one θ realizes.
+  from tensilelite.Components.LoopModel import Order
+  from tensilelite.LoopModel import quantities
+
+  states = _derive(_one_k_iteration(tmp_path, m, n))
+  assert len(states) == 1
+  tile = dict(states[0])
+  walks = search._walks(tile, _SEARCHED_FREE, Counter(), {})
+  assert walks
+  asmCaps = _asm_caps()
+  other = "B" if side == "A" else "A"
+  auto = {name: -1 for name in space.SIDE_REGISTER_PARAMS}
+  for order, kernel, walk in walks:
+    shape = walk.shapes[side]
+    assert shape == _unstepped(side), kernel["LoopOrder"]
+    assert walk.shapes[other].varying
+    assert walk.uses(side, 1) == [(0, walk.wmmas - 1)]
+
+    for scalarPlr in (0, 1, 3):
+      for stated in ({}, {"VgprAlloc" + side: 2}, {"ClusterLocalRead" + side: 0},
+                     {"ClusterLocalRead" + side: 1}):
+        state = dict(kernel, **auto)
+        state.update(stated, PrefetchLocalRead=scalarPlr, ClusterLocalRead=0)
+        expected = quantities.solution_dials(state, Order.axes(state))["operands"][side][:4]
+        assert _dials_from_shapes(state, walk.shapes)[side] == expected, (scalarPlr, stated)
+
+    named = space.SideChoice(1, 0, 1, 2)
+    partner = space.SideChoice(0, 0, 1, walk.shapes[other].positions)
+    registers = (space.RegisterChoice(named, partner) if side == "A"
+                 else space.RegisterChoice(partner, named))
+    for depth in (1, 2):
+      state = dict(tile, PrefetchGlobalRead=depth)
+      ordered, reason = evaluate.applyOrder(state, order)
+      assert ordered is not None, reason
+      ev = evaluate.exact(state, order, registers, hw.GFX1250, asmCaps, orderedKernel=ordered)
+      assert ev.theta is not None, (kernel["LoopOrder"], depth)
+      realized = quantities.requested_read_ahead(ev.theta, ev.theta.op(side), ev.S)
+      assert realized == min(1, perf.stagedLead(ev.kernel, shape, side, 1)), depth
+
+
+@pytest.mark.parametrize("m,n", [(1, 8), (8, 1)], ids=["A", "B"])
+def test_auto_select_picks_kernels_for_a_tile_with_an_unstepped_operand(tmp_path, m, n):
+  states = _derive(_one_k_iteration(tmp_path, m, n, autoSelect=2))
+  assert len(states) == 2
+  chosen = [tuple(int(state[name]) for name in sorted(_SEARCHED_FREE)) for state in states]
+  assert len(set(chosen)) == 2 and all(-1 not in values for values in chosen)
+
+
+@pytest.mark.parametrize("mx", [False, True], ids=["f8", "mxf8"])
+def test_auto_select_picks_kernels_for_the_lsu2_mab_tile(tmp_path, mx):
+  # The tile, workgroup and DepthU of perf_yamls/gfx1250/mab/{f8,mxf8}_tn_mab.yaml: LocalSplitU 2
+  # halves DepthU 256 to one K iteration, and M = 1 then leaves A no axis to step.
+  from tensilelite import LibraryIO
+  import yaml
+
+  def config(name, autoSelect):
+    path = _with_forks(tmp_path, name, {
+        **{free: [-1] for free in _SEARCHED_FREE}, "WorkGroup": [[16, 16, 2]], "DepthU": [256],
+        "MatrixInstruction": [[16, 16, 128, 1, 1, 1, 8, 1, 2]],
+        "VectorWidthA": [-1], "VectorWidthB": [-1]}, autoSelect)
+    if not mx:
+      loaded = LibraryIO.read(path)
+      problemType, group = loaded["BenchmarkProblems"][0]
+      for key in ("MXBlockA", "MXBlockB", "DataTypeMXSA", "DataTypeMXSB"):
+        del problemType[key]
+      group["ForkParameters"] = [entry for entry in group["ForkParameters"]
+                                 if not any("MXS" in key for key in entry)]
+      with open(path, "w") as handle:
+        yaml.safe_dump(loaded, handle, default_flow_style=None)
+    return path
+
+  states = _derive(config("free.yaml", 0))
+  assert len(states) == 1
+  tile = dict(states[0])
+  assert tile["LocalSplitU"] == 2 and bool(tile["ProblemType"]["MXBlockA"]) == mx
+  assert (tile["MIWaveTile"], tile["LoopIters"]) == ([1, 8], 1)
+  assert space.registerShapes(tile)["A"] == _unstepped("A")
+
+  chosen = _derive(config("auto.yaml", 2))
+  assert len(chosen) == 2
+  assert all(int(state[name]) != -1 for state in chosen for name in _SEARCHED_FREE)
+
+
+@pytest.mark.parametrize("depthU,reason", [(128, "the trip is one WMMA"),
+                                           (256, "K is the innermost axis")])
+def test_auto_select_drops_a_1x1_tile_without_crashing(tmp_path, capfd, depthU, reason):
+  # No M or N axis steps, so no nest has one innermost: nothing is picked, at any LoopIters.
+  from tensilelite import LibraryIO
+  import yaml
+  path = _one_k_iteration(tmp_path, 1, 1, autoSelect=2)
+  config = LibraryIO.read(path)
+  for entry in config["BenchmarkProblems"][0][1]["ForkParameters"]:
+    if "DepthU" in entry:
+      entry["DepthU"] = [depthU]
+  with open(path, "w") as handle:
+    yaml.safe_dump(config, handle, default_flow_style=None)
+  assert _derive(path) == []
+  captured = capfd.readouterr()
+  assert reason in captured.out + captured.err
+
+
+def test_a_trip_of_one_wmma_is_refused_with_its_reason(tmp_path):
+  # Neither operand steps: both shapes exist, and the search says why it ranks nothing.
+  states = _derive(_one_k_iteration(tmp_path, 1, 1))
+  assert len(states) == 1
+  state = dict(states[0])
+  assert space.registerShapes(state) == {side: _unstepped(side) for side in ("A", "B")}
+  rejected, examples = Counter(), {}
+  assert search._walks(state, _SEARCHED_FREE, rejected, examples) == []
+  assert rejected["order"] and "the trip is one WMMA" in examples["order"]
 
 
 def test_no_nest_has_k_as_its_innermost_axis(tuned):
@@ -514,8 +670,8 @@ def test_the_search_is_deterministic(tuned):
   assert all(r.vgpr <= hw.GFX1250.maxVgpr for r in first.ranked)
 
 
-def test_the_free_search_ranks_the_tuned_kernel_with_the_best(tuned):
-  result = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps())
+def test_the_free_search_ranks_the_tuned_kernel_with_the_best(default_search):
+  result = default_search
   stated = dict(_TUNED_ORDER.params(), **_TUNED.params())
   places = [at for at, ranked in enumerate(result.ranked)
             if all(ranked.params[name] == value for name, value in stated.items())]
@@ -524,20 +680,18 @@ def test_the_free_search_ranks_the_tuned_kernel_with_the_best(tuned):
   assert result.ranked[places[0]].key() == result.winner.key()
 
 
-def test_a_search_for_the_winner_alone_picks_the_same_winner(tuned):
-  wide = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps())
+def test_a_search_for_the_winner_alone_picks_the_same_winner(tuned, default_search):
   alone = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), topK=1)
-  assert alone.winner.params == wide.winner.params
+  assert alone.winner.params == default_search.winner.params
   assert len(alone.ranked) == 1
 
 
-def test_a_candidate_accept_refuses_gives_its_place_to_the_next(tuned):
-  wide = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), topK=3)
-  refused = wide.ranked[0].params
+def test_a_candidate_accept_refuses_gives_its_place_to_the_next(tuned, default_search):
+  refused = default_search.ranked[0].params
   result = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), topK=2,
                          accept=lambda params: "emit" if params == refused else None)
   assert result.rejected["emit"] == 1
-  assert [r.params for r in result.ranked[:2]] == [r.params for r in wide.ranked[1:3]]
+  assert [r.params for r in result.ranked[:2]] == [r.params for r in default_search.ranked[1:3]]
 
 
 def _order_choice(params):
@@ -545,23 +699,19 @@ def _order_choice(params):
           params["WmmaFactorN"], params["WmmaFactorK"])
 
 
-def test_a_search_refused_everywhere_judges_every_candidate(tuned):
+def test_a_search_refused_everywhere_judges_every_candidate(tuned, all_candidates):
   judged = []
   result = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(),
                          accept=lambda params: judged.append(params) or "emit")
   assert not result.ranked and result.winner is None
   # No cap on attempts, and a refusal takes no order choice's place: every candidate is judged.
-  every = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), perOrder=None,
-                        band=float("inf"))
-  assert len(judged) == result.rejected["emit"] == len(every.ranked) > 48
+  assert len(judged) == result.rejected["emit"] == len(all_candidates.ranked) > 48
   assert max(Counter(_order_choice(p) for p in judged).values()) > search.PER_ORDER_CHOICE
 
 
-def test_a_refused_candidate_leaves_its_order_choice_its_places(tuned):
-  wide = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), perOrder=None,
-                       band=float("inf"))
-  choice = _order_choice(wide.ranked[0].params)
-  ofChoice = [r.params for r in wide.ranked if _order_choice(r.params) == choice]
+def test_a_refused_candidate_leaves_its_order_choice_its_places(tuned, all_candidates):
+  choice = _order_choice(all_candidates.ranked[0].params)
+  ofChoice = [r.params for r in all_candidates.ranked if _order_choice(r.params) == choice]
   assert len(ofChoice) > search.PER_ORDER_CHOICE + 1
   refused = ofChoice[0]
   result = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), band=float("inf"),
@@ -570,16 +720,14 @@ def test_a_refused_candidate_leaves_its_order_choice_its_places(tuned):
   assert kept == ofChoice[1:1 + search.PER_ORDER_CHOICE]
 
 
-def test_tier0_drops_choices_over_the_copies_cap(tuned):
+def test_tier0_drops_choices_over_the_copies_cap(tuned, tier0_uncapped):
   budget = hw.GFX1250.maxVgpr - resources.fixedVgpr(tuned, hw.GFX1250) - 640
-  uncapped, _rejected, _examples = search._tier0(tuned, _SEARCHED_FREE, hw.GFX1250, budget,
-                                                 asmCaps=_asm_caps(), maxCopies=None)
-  assert max(t.copies for t in uncapped) > search.MAX_COPIES
+  assert max(t.copies for t in tier0_uncapped) > search.MAX_COPIES
   capped, _rejected, _examples = search._tier0(tuned, _SEARCHED_FREE, hw.GFX1250, budget,
                                                asmCaps=_asm_caps())
   assert capped and max(t.copies for t in capped) <= search.MAX_COPIES
   # An order keeps its best under the cap, so what the cap does not drop stays.
-  assert set(t for t in uncapped if t.copies <= search.MAX_COPIES) <= set(capped)
+  assert set(t for t in tier0_uncapped if t.copies <= search.MAX_COPIES) <= set(capped)
 
 
 def test_tier0_scores_no_side_choice_over_the_copies_cap(tuned):
@@ -596,16 +744,13 @@ def test_tier0_scores_no_side_choice_over_the_copies_cap(tuned):
                                         if cost.copies <= search.MAX_COPIES]
 
 
-def test_tier0_counts_the_steady_body_copies_theta_unrolls(tuned):
+def test_tier0_counts_the_steady_body_copies_theta_unrolls(tuned, tier0_uncapped):
   from tensilelite.LoopModel.quantities import ring_trip_copies
-  budget = hw.GFX1250.maxVgpr - resources.fixedVgpr(tuned, hw.GFX1250) - 640
-  ranked, _rejected, _examples = search._tier0(tuned, _SEARCHED_FREE, hw.GFX1250, budget,
-                                               asmCaps=_asm_caps(), maxCopies=None)
   # A and B from the walk's units per trip, the MX scale rings from θ.
-  for t in ranked[:400]:
+  for t in tier0_uncapped[:400]:
     ev = evaluate.exact(tuned, t.order, t.registers, hw.GFX1250, _asm_caps())
     assert t.copies == ring_trip_copies(ev.theta, ev.S), (t.order, t.registers)
-  assert len({t.copies for t in ranked[:400]}) > 5
+  assert len({t.copies for t in tier0_uncapped[:400]}) > 5
 
 
 def test_a_writer_exception_refuses_the_candidate_at_emit(monkeypatch):
@@ -1024,10 +1169,9 @@ def _free_config(tmp_path, autoSelect):
   return str(path)
 
 
-def test_auto_select_states_its_choice_in_the_solution(tmp_path):
-  states = _derive(_free_config(tmp_path, 1))
-  assert len(states) == 1
-  state = states[0]
+def test_auto_select_states_its_choice_in_the_solution(auto_select_1):
+  assert len(auto_select_1) == 1
+  state = auto_select_1[0]
   assert state["LoopModelAutoSelect"] == 0
   for name in _SEARCHED_FREE:
     assert int(state[name]) != -1, name
@@ -1035,7 +1179,7 @@ def test_auto_select_states_its_choice_in_the_solution(tmp_path):
   assert state["SuppressNoLoadLoop"] is True
 
 
-def test_auto_select_n_benchmarks_the_n_best_candidates(tmp_path):
+def test_auto_select_n_benchmarks_the_n_best_candidates(tmp_path, auto_select_1):
   states = _derive(_free_config(tmp_path, 3))
   assert len(states) == 3
   chosen = [tuple(int(state[name]) for name in sorted(_SEARCHED_FREE)) for state in states]
@@ -1044,8 +1188,7 @@ def test_auto_select_n_benchmarks_the_n_best_candidates(tmp_path):
     assert state["LoopModelAutoSelect"] == 0
     assert state["SuppressNoLoadLoop"] is True
   # N = 1 picks one kernel alone: tier 0's first that builds and emits.
-  single = _derive(_free_config(tmp_path, 1))
-  assert len(single) == 1 and single[0]["LoopModelAutoSelect"] == 0
+  assert len(auto_select_1) == 1 and auto_select_1[0]["LoopModelAutoSelect"] == 0
 
 
 def test_split_pairs_ranked_together_keep_the_same_candidates_with_fewer_emits(monkeypatch):
@@ -1462,21 +1605,18 @@ def test_a_parameter_outside_tier_0_s_inputs_leaves_tier_0_as_it_is(tmp_path, tu
   assert expand.inputsOf(state) != expand.inputsOf(tuned)
 
 
-def test_a_shared_parameter_can_change_whether_a_kernel_emits(tmp_path):
+@pytest.mark.parametrize("name,value", [(None, None), *sorted(_SHARED_OTHER.items())],
+                         ids=["base", *sorted(_SHARED_OTHER)])
+def test_a_shared_parameter_can_change_whether_a_kernel_emits(tmp_path, name, value):
   from config_harness import emit_kernels_from_config
 
-  def emits(path):
-    (_base, _source, err), = emit_kernels_from_config(path, limit=None, arch=_ARCH,
-                                                      canonical=False)
-    return not err
-
-  assert emits(_CONFIG)
-  refused = [name for name, value in sorted(_SHARED_OTHER.items())
-             if not emits(_with_forks(tmp_path, name + ".yaml", {name: [value]}))]
+  path = _CONFIG if name is None else _with_forks(tmp_path, name + ".yaml", {name: [value]})
+  (_base, _source, err), = emit_kernels_from_config(path, limit=None, arch=_ARCH,
+                                                    canonical=False)
   # The tuned kernel sits at its register budgets, and how C is stored can take it over one,
   # though tier 0 ranks it the same.  That is why a fork that shares a ranking judges each
   # candidate with its own build and emit (`expand.ForkPlan.share`).
-  assert refused == ["StorePriorityOpt"]
+  assert (not err) == (name != "StorePriorityOpt")
 
 
 def test_a_fork_that_shares_a_ranking_keeps_what_its_own_search_would(monkeypatch):
