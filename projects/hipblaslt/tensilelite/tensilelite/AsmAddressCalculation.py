@@ -864,8 +864,14 @@ class AddrCalculation:
             module.add(self.emitScaleToBpe(kernel, ss, tmpVgpr, tmpSgpr, singleUpdate, tc, dim))
             if edge and (not kernel["StoreRemapVectorWidth"] or (kernel["StoreRemapVectorWidth"] and (beta or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"))) and \
                 (tc != 'ScaleAlphaVec' and (not (tc == 'Bias' and self.kernelWriter.states.useBias == DataDirection.READ)) and tc != 'ScaleAVec' and tc != 'ScaleBVec'):
-                module.add(VCndMaskB32(dst=vgpr(addrVgpr), src0=vgpr(bufferOOB), src1=vgpr(addrVgpr), \
-                               src2=sgpr(mask,laneSGPRCount), comment="LD%s clip if OOB. offset" % tc ))
+                clip = VCndMaskB32(
+                    dst=vgpr(addrVgpr), src0=vgpr(bufferOOB), src1=vgpr(addrVgpr),
+                    src2=sgpr(mask, laneSGPRCount), comment="LD%s clip if OOB. offset" % tc,
+                )
+                if not kernel.get("UseSubtileImpl", False):
+                    with logical_region("epilogueBufferStoreOobOffset"):
+                        clip = maybe_logical_leaf(clip)
+                module.add(clip)
             # dot2: for every NumWaveSplitK contiguous threads, only the rightmost (with the largest threadIdx) one need to write value to D matrix.
             if kernel["NumWaveSplitK"] > 1 and (tc == 'D' or tc == 'TD'):
                 kidx = bufferOOB-1
