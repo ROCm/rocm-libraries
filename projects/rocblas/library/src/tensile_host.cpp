@@ -236,6 +236,29 @@ namespace
         }
     }
 
+    /*****************************************************************************
+     * Generic code-object family of a GPU architecture (LLVM "generic" targets).  *
+     * Used when no Tensile library exists for the exact architecture, e.g. gfx90c *
+     * (Vega APU) can use the gfx9-generic library. Returns "" if there is none.   *
+     *****************************************************************************/
+    std::string rocblas_tensile_generic_arch(const std::string& arch)
+    {
+        // generic target and its members, each member enclosed in spaces
+        static constexpr const char* families[][2] = {
+            {"gfx9-generic", " gfx900 gfx902 gfx904 gfx906 gfx909 gfx90c "},
+            {"gfx9-4-generic", " gfx940 gfx941 gfx942 gfx950 "},
+            {"gfx10-1-generic", " gfx1010 gfx1011 gfx1012 gfx1013 "},
+            {"gfx10-3-generic", " gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036 "},
+            {"gfx11-generic", " gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 "},
+            {"gfx12-generic", " gfx1200 gfx1201 "},
+        };
+        const std::string token = " " + arch.substr(0, arch.find(':')) + " ";
+        for(const auto& family : families)
+            if(std::string_view(family[1]).find(token) != std::string_view::npos)
+                return family[0];
+        return "";
+    }
+
     Tensile::LazyLoadingInit getLazyLoadingArch(const std::string& deviceString)
     {
         if(deviceString.find("gfx803") != std::string::npos)
@@ -953,6 +976,53 @@ namespace
                 catalog_key = strict_catalog;
             }
 
+            // Directory that contains the Tensile library of `arch`, probed from most-specific
+            // to least-specific, or "" if there is none. Accepts the same file names as the
+            // loader below.
+            auto find_library_dir = [&](const std::string& arch) -> std::string {
+#ifdef TENSILE_YAML
+                const std::string ext = ".yaml";
+#else
+                const std::string ext = ".dat";
+#endif
+                const std::string        xnack = rocblas_internal_get_xnack_mode();
+                std::vector<std::string> dirs;
+                if(!xnack.empty())
+                    dirs.push_back(base_path + "/" + arch + "-" + xnack);
+                dirs.push_back(base_path + "/" + arch);
+                dirs.push_back(base_path);
+                for(const auto& dir : dirs)
+                    if(TestPath(dir + "/TensileLibrary_lazy_" + arch + ext)
+                       || TestPath(dir + "/TensileLibrary_" + arch + ext)
+                       || TestPath(dir + "/TensileLibrary" + ext))
+                        return dir;
+                return "";
+            };
+
+            // No Tensile library for the exact architecture (e.g. gfx90c): use the
+            // library of its LLVM generic family (e.g. gfx9-generic), whose code
+            // objects the runtime can load on this GPU. Library maps stay keyed by
+            // `processor`; the catalog key selects library path, code objects and
+            // the helper kernel. Architectures that Tensile skipped on purpose keep
+            // using hipBLASLt or source kernels.
+            bool        use_generic_library = false;
+            std::string library_dir         = find_library_dir(catalog_key);
+            if(library_dir.empty() && !rocblas_internal_tensile_arch_skipped(processor)
+               && !rocblas_internal_tensile_arch_skipped(strict_catalog))
+            {
+                const std::string generic = rocblas_tensile_generic_arch(processor);
+                if(!generic.empty())
+                    library_dir = find_library_dir(generic);
+                if(!library_dir.empty())
+                {
+                    rocblas_internal_ostream msg;
+                    print_if_verbose(msg << "No Tensile library for GPU architecture '" << processor
+                                         << "'; using the '" << generic << "' library.");
+                    catalog_key         = generic;
+                    use_generic_library = true;
+                }
+            }
+
             path = base_path;
             // Probe subdirectories from most-specific to least-specific so that shard
             // overlays compose correctly regardless of how TheRock splits arch builds:
@@ -972,6 +1042,11 @@ namespace
             }
             if(!found_subdir && TestPath(path + "/" + catalog_key))
                 path += "/" + catalog_key;
+
+            // Load from the directory in which the library was found; the first existing
+            // directory may be an overlay without library metadata.
+            if(!library_dir.empty())
+                path = library_dir;
 
 #ifdef TENSILE_YAML
             tensileLibraryPath = path + "/TensileLibrary_lazy_" + catalog_key + ".yaml";
@@ -1076,11 +1151,18 @@ namespace
                 std::lock_guard<std::mutex> ftrLock(ftr_lib_map_mutex);
                 if(ftr_lib_map.find(processor) == ftr_lib_map.end())
                 {
+                    // The preload conditions match the hardware architecture suffix, which the
+                    // placeholders of a generic library do not have. That library only contains
+                    // its own family, so preload all of it.
+                    const auto preload
+                        = use_generic_library
+                              ? std::vector<Tensile::LazyLoadingInit>{Tensile::LazyLoadingInit::All}
+                              : m_tensileLazyLoadInit[processor];
                     ftr_lib_map[processor]
                         = std::async(std::launch::async,
                                      Tensile::LoadLibraryFilePreload<Tensile::ContractionProblem>,
                                      tensileLibraryPath,
-                                     m_tensileLazyLoadInit[processor]);
+                                     preload);
                 }
             }
 
