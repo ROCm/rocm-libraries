@@ -25,7 +25,7 @@ On Linux, :doc:`ROCm <rocm:install/rocm>` must be installed before rocThrust is 
 
 rocThrust has the following prerequisites on Linux and Microsoft Windows:
 
-* `CMake <https://cmake.org/>`_ version 3.10.2 or higher
+* `CMake <https://cmake.org/>`_ version 3.18 or higher
 * `hipcc <https://rocm.docs.amd.com/projects/HIPCC/en/latest/index.html>`_
 * `rocPRIM <https://rocm.docs.amd.com/projects/rocPRIM/en/latest/index.html>`_
 * `rocRAND <https://rocm.docs.amd.com/projects/rocRAND/en/latest/index.html>`_
@@ -44,7 +44,7 @@ rocThrust has these additional prerequisites on Windows:
 Get the rocThrust source code
 ==============================
 
-The rocThrust source code is available from the `ROCm libraries GitHub repository <https://github.com/ROCm/rocm-libraries/tree/develop/projects/rocthrust>`_.
+The rocThrust source code is available from the `ROCm libraries GitHub repository <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipccl/hipccl3/rocthrust>`_.
 Use sparse checkout when cloning the rocThrust project:
 
 .. code-block:: shell
@@ -52,7 +52,7 @@ Use sparse checkout when cloning the rocThrust project:
   git clone --no-checkout --filter=blob:none https://github.com/ROCm/rocm-libraries.git
   cd rocm-libraries
   git sparse-checkout init --cone
-  git sparse-checkout set projects/rocthrust
+  git sparse-checkout set projects/hipccl/hipccl3/rocthrust
 
 Then use ``git checkout`` to check out the branch you need.
 

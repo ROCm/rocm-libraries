@@ -1,12 +1,16 @@
 .. meta::
-   :description: hipCUB updates for CCCL 3.0.3
+   :description: hipCUB migration to CCCL 3.0.3
    :keywords: hipCUB, ROCm, migration, CCCL 3.0.3
 
-*****************************
-hipCUB CCCL 3.0.3 updates
-*****************************
+.. _hipcub-cccl-updates:
+
+******************************
+hipCUB migration to CCCL 3.0.3
+******************************
 
 Changes have been made to hipCUB to achieve parity with CCCL 3.0.3, establish a hard dependency on libhipcxx, and align with the changes made in CUB.
+
+Use this page to fix build errors after you update to this version of hipCUB. Build your project, then search this page for each API or macro named in a compiler error or warning. The tables give the replacement where one exists.
 
 
 hipCUB traits
@@ -70,6 +74,13 @@ Removed macros
 
 Removed functions and classes
 ==============================
+
+.. note::
+
+   ``hipcub::Equality`` and ``hipcub::Sum`` still compile, with a deprecation warning, when hipCCL is built with ``HIPCCL_USE_LEGACY_API`` set to ``ON``.
+   This is the default, and the ``amdrocm-ccl-dev`` and ``amdrocm-ccl-devel`` packages are built this way.
+   Replace them anyway, because they're deprecated and might be removed in a future release.
+   For details, see :ref:`hipccl:cccl-legacy-apis`.
 
 .. list-table::
    :header-rows: 1

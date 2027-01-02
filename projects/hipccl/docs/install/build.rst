@@ -81,7 +81,7 @@ There are two entry points.
 
   The difference between the two layouts is documented in :doc:`../conceptual/hipccl-layout`.
 
-Both layouts and the selector share these CMake options.
+These CMake options are available to both layouts and the selector, except where an option says it applies only to one of them.
 
 ``HIPCCL_BUILD_LEGACY``
     Set to ``ON`` to build the ``hipccl2`` layout instead of the default ``hipccl3`` layout.
@@ -117,6 +117,7 @@ Both layouts and the selector share these CMake options.
     Set to ``ON`` to enable the rocPRIM and hipCUB APIs from before CCCL 3.0 parity that are kept for backward compatibility, for example with older PyTorch releases.
     The value is recorded in the installed ``rocprim_version.hpp`` and ``hipcub_version.hpp`` as ``ROCPRIM_USE_LEGACY_API`` and ``HIPCUB_USE_LEGACY_API``.
     The default is ``ON``.
+    For the APIs it covers, see :ref:`cccl-legacy-apis`.
 
 ``HIPCCL_ENABLE_COVERAGE``
     Set to ``ON`` to build rocPRIM, hipCUB, and rocThrust with code coverage enabled.

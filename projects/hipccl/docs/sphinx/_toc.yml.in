@@ -14,7 +14,7 @@ subtrees:
     - file: how-to/use-hipccl
       title: Use hipCCL in a project
     - file: how-to/cccl-3.0-migration-guide
-      title: CCCL 2.x to 3.0 migration guide
+      title: Migrate to hipCCL 3.x
   - caption: Concepts
     entries:
     - file: conceptual/hipccl-layout

@@ -25,7 +25,7 @@ rocPRIM on Linux requires `ROCm <https://rocm.docs.amd.com/en/latest/>`_. rocPRI
 
 rocPRIM uses `HIPCC <https://rocm.docs.amd.com/projects/HIPCC/en/latest/index.html>`_ to build and run examples, tests, and benchmarks.
 
-`CMake version 3.16 or later <https://cmake.org/>`_ and C++17 are required on both Linux and Windows.
+`CMake version 3.18 or later <https://cmake.org/>`_ and C++17 are required on both Linux and Windows.
 
 The following additional prerequisites are needed on Windows only:
 
@@ -38,7 +38,7 @@ The following additional prerequisites are needed on Windows only:
 Get the rocPRIM source code
 ============================
 
-The rocPRIM source code is available from the `ROCm libraries GitHub repository <https://github.com/ROCm/rocm-libraries/tree/develop/projects/rocprim>`_.
+The rocPRIM source code is available from the `ROCm libraries GitHub repository <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipccl/hipccl3/rocprim>`_.
 Use sparse checkout when cloning the rocPRIM project:
 
 .. code-block:: shell
@@ -46,15 +46,13 @@ Use sparse checkout when cloning the rocPRIM project:
   git clone --no-checkout --filter=blob:none https://github.com/ROCm/rocm-libraries.git
   cd rocm-libraries
   git sparse-checkout init --cone
-  git sparse-checkout set projects/rocprim
+  git sparse-checkout set projects/hipccl/hipccl3/rocprim
 
 Then use ``git checkout`` to check out the branch you need.
 
 The develop branch is intended for users who want to preview new features or contribute to the rocPRIM code base.
 
 If you don't intend to contribute to the rocPRIM code base and won't be previewing features, use a branch that matches the version of ROCm installed on your system.
-
-For build instructions, see :doc:`./build`.
 
 .. _rocprim-build-linux:
 
