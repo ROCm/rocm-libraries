@@ -7882,32 +7882,9 @@ class KernelWriterAssembly(KernelWriter):
 
     assert(self.states.unrollIdx == kernel["ProblemType"]["NumIndicesSummation"]-1)
     if loopIdx==self.states.unrollIdx:
-      if self.states.globalReadIncsUseVgpr:
-        with self.allocTmpSgpr(3, tag="graIncrements_tmpSgprInfo") as tmpSgprInfo:
-          tmpSgpr = tmpSgprInfo.idx
-          gsuSgpr = tmpSgpr + 2
-          du = kernel["_DepthU%s"%tc]
-          duBpe = int(du * tP["bpeGR"])
-          module.add(SAndB32(dst=sgpr(tmpSgpr), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
-          module.add(SMulI32(dst=sgpr(gsuSgpr), src0=sgpr(tmpSgpr), src1=duBpe, comment="GSU*_DepthUTc*Bpe"))
-          module.add(SAndB32(dst=sgpr(tmpSgpr), src0=sgpr("GSU"), src1=hex(0x8000), comment="SCC = (GSUC == 1) ?"))
-          module.add(SCMovB32(dst=sgpr(gsuSgpr), src=duBpe, comment="DepthU*Bpe if GSUC = 1"))
-          module.add(SMulI32(dst=sgpr(tmpSgpr+0), src0=sgpr(gsuSgpr), src1=stride, \
-              comment="incr%s%s = %s*DepthU*bpeGR (unrollIdx)"%(tc, loopChar, stride) ))
-          # TODO - this should be mul-H??
-          module.add(SMovB32(
-              dst=sgpr(tmpSgpr+1), \
-              src=0, \
-              comment="(carry)"))
-          module.add(VMovB32(
-              dst=vgpr("GlobalReadIncs%s+%u+0"%(tc, 2*loopIdx)), \
-              src=sgpr(tmpSgpr+0)))
-          module.add(VMovB32(
-              dst=vgpr("GlobalReadIncs%s+%u+1"%(tc, 2*loopIdx)), \
-              src=sgpr(tmpSgpr+1)))
-      else: # not globalReadIncsUseVgpr, ie use SGPR
-        gsuComponent = Component.GSU.find(self)
-        module.add(gsuComponent.graIncrements(self, kernel, loopIdx, tP))
+      # The GSU component emits the unroll step as a 64-bit VGPR pair (flat loads) or as an SGPR.
+      gsuComponent = Component.GSU.find(self)
+      module.add(gsuComponent.graIncrements(self, kernel, loopIdx, tP))
     else:
       # other summation
       if self.states.globalReadIncsUseVgpr:
@@ -7926,7 +7903,6 @@ class KernelWriterAssembly(KernelWriter):
         module.addComment1("compute globalReadInc for higher-level loop")
 
         with self.allocTmpSgpr(3, tag="graIncrements_tmpSgprInfo") as tmpSgprInfo:
-          tmpSgpr = tmpSgprInfo.idx
           # Summations always appear in both A and B, can compute number of iterations just once:
           if loopIdxPrev==self.states.unrollIdx:
             loopCounterName= self.loopCounterName(kernel, self.states.unrollIdx)
