@@ -5,6 +5,15 @@
 
 #include "ck_tile/core/arch/arch.hpp"
 
+// A suite too slow for the gfx1250 emulator smoke stage (under a minute per binary) can build
+// these cases into two executables: one with CK_TILE_GEMM_UT_CASES_SMOKE, without the shape sweeps
+// (SmallM, MidLargeM, LargeMatrix), and one with CK_TILE_GEMM_UT_CASES_LARGE, with only them
+// (listed in REGRESSION_TESTS). With neither defined, every case is built.
+#if defined(CK_TILE_GEMM_UT_CASES_SMOKE) && defined(CK_TILE_GEMM_UT_CASES_LARGE)
+#error "define at most one of CK_TILE_GEMM_UT_CASES_SMOKE and CK_TILE_GEMM_UT_CASES_LARGE"
+#endif
+
+#ifndef CK_TILE_GEMM_UT_CASES_SMOKE
 TYPED_TEST(TEST_SUITE_NAME, SmallM)
 {
     std::vector<int> Ms{1, 2, 3, 4, 5, 6};
@@ -67,6 +76,9 @@ TYPED_TEST(TEST_SUITE_NAME, SmallM)
     }
 }
 
+#endif
+
+#ifndef CK_TILE_GEMM_UT_CASES_LARGE
 TYPED_TEST(TEST_SUITE_NAME, SingleTile)
 {
     this->Run(TestFixture::M_Tile, TestFixture::N_Tile, TestFixture::K_Tile);
@@ -108,6 +120,9 @@ TYPED_TEST(TEST_SUITE_NAME, PartialKTile)
     }
 }
 
+#endif
+
+#ifndef CK_TILE_GEMM_UT_CASES_SMOKE
 TYPED_TEST(TEST_SUITE_NAME, MidLargeM)
 {
     std::vector<int> Ms{127, 255, 312, 799, 1573};
@@ -165,6 +180,9 @@ TYPED_TEST(TEST_SUITE_NAME, MidLargeM)
     }
 }
 
+#endif
+
+#ifndef CK_TILE_GEMM_UT_CASES_LARGE
 TYPED_TEST(TEST_SUITE_NAME, PaddK)
 {
     std::vector<int> Ms{128};
@@ -209,6 +227,9 @@ TYPED_TEST(TEST_SUITE_NAME, Regular)
         this->Run(M, N, K);
 }
 
+#endif
+
+#ifndef CK_TILE_GEMM_UT_CASES_SMOKE
 TYPED_TEST(TEST_SUITE_NAME, LargeMatrix)
 {
     constexpr int M = 2048;
@@ -218,6 +239,9 @@ TYPED_TEST(TEST_SUITE_NAME, LargeMatrix)
     this->Run(M, N, K);
 }
 
+#endif
+
+#ifndef CK_TILE_GEMM_UT_CASES_LARGE
 // Regression guard for the >2GB single-dimension byte extent rejection in
 // UniversalGemmKernel::IsSupportedArgument.
 //
@@ -339,3 +363,4 @@ TYPED_TEST(TEST_SUITE_NAME, NotSupportedArgument)
         EXPECT_THROW((this->template Run<PadM, PadN, PadK>(M, N, K)), std::runtime_error);
     }
 }
+#endif

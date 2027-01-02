@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+// A sweep like those of test_gemm_pipeline_ut_cases.inc, so with them in the large-cases binary.
+#ifndef CK_TILE_GEMM_UT_CASES_SMOKE
 // Every step count from 1 to 2 * NumSlots + 1. That covers fewer steps than RunAhead, every
 // remainder mod NumSlots, and the tail where retire's look-ahead shrinks from RunAhead - 1 to 0.
 // Each runs with K whole, K ending half way into the last K tile, and K ending one element into
@@ -37,6 +39,9 @@ TYPED_TEST(TEST_SUITE_NAME, RingTailCoverage)
     }
 }
 
+#endif
+
+#ifndef CK_TILE_GEMM_UT_CASES_LARGE
 // Host only. Without these checks a policy entry that silently fell back to <4, 3>, or a
 // single-wave entry that still split the fills, would pass every GPU case above.
 TYPED_TEST(TEST_SUITE_NAME, RingConfiguration)
@@ -94,3 +99,4 @@ TYPED_TEST(TEST_SUITE_NAME, TdmEpilogueRejectsSplitK)
         EXPECT_FALSE(TestFixture::IsArgSupported(M, N, K, stride_A, stride_B, stride_C, k_batch))
             << "k_batch=" << k_batch;
 }
+#endif

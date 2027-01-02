@@ -197,6 +197,22 @@ class TestExpandBatchedTdm(unittest.TestCase):
                 if c.pipeline == "comp_tdm_v3":
                     self.assertIn((c.wave_m, c.wave_n, c.wave_k), ((2, 2, 1), (4, 4, 1)))
 
+    def test_persistent_tdm_only(self):
+        # Persistent batched GEMM is enabled for the TDM pipelines only: the TDM sweep,
+        # persistent and not, with compv3 added keeps compv3 non-persistent.
+        with open(_cfg("tdm_config_gfx1250.json")) as f:
+            cfg = json.load(f)
+        cfg["trait_config"]["pipeline"]["values"].append("compv3")
+        cfg["trait_config"]["persistent"]["values"] = [False, True]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cfg.json"
+            path.write_text(json.dumps(cfg))
+            cfgs = bu.expand_sweep(str(path), "gfx1250", "bf16", "rcr")
+        self.assertEqual({c.variant for c in cfgs}, {"batched"})
+        for pipe in {*TDM_PIPELINES, "comp_tdm_pc", "compv3"}:
+            want = {False} if pipe == "compv3" else {False, True}
+            self.assertEqual({c.persistent for c in cfgs if c.pipeline == pipe}, want, pipe)
+
 
 class TestBatchedCompileFlags(unittest.TestCase):
     def _cmd(self, config):

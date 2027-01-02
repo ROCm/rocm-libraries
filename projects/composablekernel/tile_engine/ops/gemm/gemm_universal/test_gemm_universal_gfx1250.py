@@ -67,16 +67,18 @@ GFX1250_LDS = 320 * 1024
 # test_full_dtype_layout_set checks the two halves are the same kernels.
 # comp_tdm_pc also counts a cshuffle twin of every tdm instance (the split-K
 # capable pairing, see vu.tdm_epilogue_allowed), so it splits in thirds.
+# The full config lists persistent on/off, which gemm_universal takes with every
+# pipeline, TDM included: each TDM count is half persistent.
 FULL_COUNTS = {
-    ("fp16", "rcr"): (28041, 348, 348, 174, 291),
-    ("fp16", "rrr"): (27693, 0, 348, 174, 291),
-    ("bf16", "rcr"): (28041, 348, 348, 174, 291),
-    ("bf16", "rrr"): (27693, 0, 348, 174, 291),
+    ("fp16", "rcr"): (28854, 348, 696, 348, 582),
+    ("fp16", "rrr"): (28506, 0, 696, 348, 582),
+    ("bf16", "rcr"): (28854, 348, 696, 348, 582),
+    ("bf16", "rrr"): (28506, 0, 696, 348, 582),
     # fp8/bf8 comp_async keeps only warp_tile_k=128 (the 16x16x64 set is gated).
-    ("fp8", "rcr"): (48177, 288, 720, 360, 729),
-    ("fp8", "rrr"): (47889, 0, 720, 360, 729),
-    ("bf8", "rcr"): (48177, 288, 720, 360, 729),
-    ("bf8", "rrr"): (47889, 0, 720, 360, 729),
+    ("fp8", "rcr"): (49986, 288, 1440, 720, 1458),
+    ("fp8", "rrr"): (49698, 0, 1440, 720, 1458),
+    ("bf8", "rcr"): (49986, 288, 1440, 720, 1458),
+    ("bf8", "rrr"): (49698, 0, 1440, 720, 1458),
 }
 
 
@@ -206,7 +208,8 @@ class _ConfigLintMixin:
             self.assertTrue(
                 vu.tdm_epilogue_allowed(pipeline, epilogue, "gemm_universal"), name
             )
-            self.assertEqual((scheduler, persistent), ("intrawave", False), name)
+            # Intrawave only; gemm_universal takes the persistent kernel or not.
+            self.assertEqual(scheduler, "intrawave", name)
             self.assertEqual((pad_m, pad_n, pad_k), (False, False, False), name)
             c_bytes = t["tile_m"] * t["tile_n"] * vu.element_size(_c_dtype(dtype))
             self.assertLessEqual(c_bytes, GFX1250_LDS, name)
@@ -708,11 +711,11 @@ class TestDispatcherGolden(unittest.TestCase):
         for dtype in DTYPES:
             for layout in LAYOUTS:
                 bridge = {
-                    (c.pipeline, c.epilogue, c.pad_m, c.pad_n, c.pad_k)
+                    (c.pipeline, c.epilogue, c.pad_m, c.pad_n, c.pad_k, c.persistent)
                     for c in expand_sweep(str(_CI_CONFIG), "gfx1250", dtype, layout)
                 }
                 te = {
-                    k["trait_combo"][:2] + k["trait_combo"][3:6]
+                    tuple(k["trait_combo"][:2]) + tuple(k["trait_combo"][3:7])
                     for k in _kernels("gfx1250", dtype, layout, _CI_CONFIG)
                 }
                 self.assertEqual(bridge, te, (dtype, layout))
