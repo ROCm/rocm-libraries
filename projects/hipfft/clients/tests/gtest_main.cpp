@@ -38,6 +38,7 @@
 #include "../../shared/environment.h"
 #include "../../shared/hostbuf.h"
 #include "../../shared/sys_mem.h"
+#include "../../shared/test_seed.h"
 #include "../../shared/work_queue.h"
 #include "../hipfft_params.h"
 #include "../hipfftw_helper.h"
@@ -50,9 +51,8 @@ std::vector<gpubuf> hipfft_params::externally_managed_workareas = std::vector<gp
 // Control output verbosity:
 int verbose;
 
-// User-defined random seed
-size_t             random_seed;
-std::random_device default_seed_dev;
+// Random seed, from select_test_seed()
+size_t random_seed;
 // Overall probability of running conventional tests
 double test_prob;
 // Probability of running tests from the emulation/simulation suite
@@ -534,8 +534,11 @@ int main(int argc, char* argv[])
                    "\"mpirun --np 4 \\\"/path with spaces/to/hipfft_mpi_worker\\\"\"")
         ->default_val("")
         ->needs("--mp_lib");
-    app.add_option("--seed", random_seed, "Random seed; if unset, use an actual random seed")
-        ->default_val(default_seed_dev());
+    std::optional<size_t> user_seed;
+    app.add_option("--seed",
+                   user_seed,
+                   "Random seed; if unset, use an actual random seed, or one common to all "
+                   "shards of the run with gtest sharding");
     app.callback([&]() {
         if(mp_lib == fft_params::fft_mp_lib_mpi)
         {
@@ -720,7 +723,10 @@ int main(int argc, char* argv[])
     // set any "unset" parameters of manual_params before initiating gtests
     // (makes the token reported by gtest less ambiguous)
     manual_params.validate();
-    std::cout << "Using random_seed = " << random_seed << std::endl;
+    const auto seed = select_test_seed(user_seed);
+    random_seed     = seed.value;
+    std::cout << "Using random_seed = " << random_seed << " (from " << seed.origin << ")"
+              << std::endl;
 
     // extract remaining arguments for subsequent gtest initialization
     std::vector<std::string> remaining_args = app.remaining();
