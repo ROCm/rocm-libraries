@@ -251,6 +251,14 @@ namespace
                 return rocblaslt_status_invalid_size;
             }
         }
+        for(auto l : {matA, matB, matC, matD})
+        {
+            if(rocblaslt_is_complex_datatype(l->type))
+            {
+                log_error(__func__, "grouped GEMM does not support complex types");
+                return rocblaslt_status_invalid_value;
+            }
+        }
         if(matC->type != matD->type)
         {
             log_error(__func__, "C and D types differ");

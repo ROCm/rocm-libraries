@@ -1434,7 +1434,11 @@ namespace hipblaslt_ext
      *
      *  \retval 1  The best solution for the problem matches a tuned size exactly.
      *  \retval 0  The problem is valid, but no tuned size matches it exactly.
-     *  \retval -1 An argument is null, or A, B, C, or D uses ``HIPBLASLT_ORDER_ROW``.
+     *  \retval -1 An argument is null; A, B, C, or D uses ``HIPBLASLT_ORDER_ROW``; C or D uses
+     *             any order other than ``HIPBLASLT_ORDER_COL``; A is complex and the
+     *             scale type of matmulDesc is not the complex type that
+     *             \ref hipblasLtMatmulDescCreate describes; or matmulDesc uses a device scalar
+     *             alpha and its scale type is not ``HIP_R_32F``.
      */
     HIPBLASLT_EXPORT
     int matmulIsTuned(hipblasLtHandle_t       handle,

@@ -1077,6 +1077,11 @@ hipblasStatus_t hipblasLtMatrixLayoutGetAttribute(hipblasLtMatrixLayout_t       
  *  scaleType  Enumerant that specifies the data precision for the matrix
  * transform descriptor this function creates. See hipDataType.
  *
+ *  For complex matrices, the scale type must be the complex type that alpha and beta are read in:
+ *  ``HIP_C_64F`` for ``HIP_C_64F`` matrices, and ``HIP_C_32F`` for ``HIP_C_32F``, ``HIP_C_16F``
+ *  and ``HIP_C_16BF`` matrices. \ref hipblasLtMatmulAlgoGetHeuristic and \ref hipblasLtMatmul
+ *  return ``HIPBLAS_STATUS_INVALID_VALUE`` for any other scale type.
+ *
  *  \retval HIPBLAS_STATUS_SUCCESS If the descriptor was created successfully.
  *  \retval HIPBLAS_STATUS_ALLOC_FAILED If the memory could not be allocated.
  */

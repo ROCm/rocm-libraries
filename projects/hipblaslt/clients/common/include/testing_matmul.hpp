@@ -2235,6 +2235,18 @@ void testing_matmul(const Arguments& arg)
         const int32_t gemm_count_pe = std::max(1, arg.grouped_gemm);
         for(int32_t i = 0; i < gemm_count_pe; i++)
         {
+            // B's +/- pattern repeats per column (NN, so B is ldb x N). A strided batch that starts
+            // inside a column of the previous one would not see it from its first row.
+            if(arg.batch_mode == HIPBLASLT_BATCH_MODE_STRIDED && arg.batch_count > 1
+               && arg.stride_b[i] > 0 && arg.stride_b[i] < arg.ldb[i] * arg.N[i]
+               && arg.stride_b[i] % arg.ldb[i] != 0)
+            {
+                hipblaslt_cout
+                    << "Skipping fp16_accumulator_probe: B batches start inside a column "
+                       "(stride_b="
+                    << arg.stride_b[i] << ", ldb=" << arg.ldb[i] << ")" << std::endl;
+                return;
+            }
             // The complex probe needs an even K >= 1024.
             if((arg.K[i] & 1) != 0 || (lowp_probe && arg.K[i] < 1024))
             {
@@ -3157,7 +3169,7 @@ void testing_matmul_with_bias(const Arguments& arg,
 
         if(batchMode == HIPBLASLT_BATCH_MODE_STRIDED)
         {
-            size_A[i] = hipblaslt_bench::rotating_tensor_elements(
+            size_A[i] = hipblaslt_bench::strided_tensor_elements(
                 lda[i], A_col[i], num_batches[i], stride_a[i]);
         }
         else
@@ -3187,7 +3199,7 @@ void testing_matmul_with_bias(const Arguments& arg,
 
         if(batchMode == HIPBLASLT_BATCH_MODE_STRIDED)
         {
-            size_B[i] = hipblaslt_bench::rotating_tensor_elements(
+            size_B[i] = hipblaslt_bench::strided_tensor_elements(
                 ldb[i], B_col[i], num_batches[i], stride_b[i]);
         }
         else
@@ -3216,11 +3228,11 @@ void testing_matmul_with_bias(const Arguments& arg,
         }
         if(batchMode == HIPBLASLT_BATCH_MODE_STRIDED)
         {
-            size_C[i] = hipblaslt_bench::rotating_tensor_elements(
+            size_C[i] = hipblaslt_bench::strided_tensor_elements(
                 ldc[i], N[i], num_batches[i], stride_c[i]);
-            size_D[i] = hipblaslt_bench::rotating_tensor_elements(
+            size_D[i] = hipblaslt_bench::strided_tensor_elements(
                 ldd[i], N[i], num_batches[i], stride_d[i]);
-            size_E[i] = arg.use_e ? hipblaslt_bench::rotating_tensor_elements(
+            size_E[i] = arg.use_e ? hipblaslt_bench::strided_tensor_elements(
                                         lde[i], N[i], num_batches[i], stride_e[i])
                                   : 0;
         }

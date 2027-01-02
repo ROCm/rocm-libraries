@@ -79,37 +79,26 @@ void _set_value(void* ptr, T value)
     *((T*)ptr) = value;
 }
 
-// Helper to check if the matrix type is complex
-bool is_complex_datatype(hipDataType type)
-{
-    return type == HIP_C_32F || type == HIP_C_64F;
-}
-
 /**
- * \brief Correctly sets alpha and beta to 1.0 (real or complex)
- * * This function now uses both compute_type (for precision) and 
- * matrix_type (for real/complex) to set the values correctly,
- * mimicking the cuBLAS behavior.
+ * \brief Sets alpha and beta to 1.0 in the type they are read in: complexScalarType(matrix_type)
+ * for complex matrices, the type of compute_type for real ones.
  */
 inline void assignAlphaBeta1(const rocblaslt_compute_type& compute_type, 
                              hipDataType matrix_type, 
                              void* alpha, 
                              void* beta)
 {
-    if (is_complex_datatype(matrix_type)) 
+    // Complex scalars follow the matrix type, as where they are read; real ones the compute type.
+    const hipDataType complexType = complexScalarType(matrix_type);
+    if(complexType == HIP_C_64F)
     {
-        
-        if (compute_type == rocblaslt_compute_f64)
-        {
-            // 64-bit complex compute
-            _set_value(alpha, hipblaslt_complex_double(1.0, 0.0));
-            _set_value(beta,  hipblaslt_complex_double(1.0, 0.0));
-        }
-        else
-        {
-            _set_value(alpha, hipblaslt_complex_float(1.0f, 0.0f));
-            _set_value(beta,  hipblaslt_complex_float(1.0f, 0.0f));
-        }
+        _set_value(alpha, hipblaslt_complex_double(1.0, 0.0));
+        _set_value(beta, hipblaslt_complex_double(1.0, 0.0));
+    }
+    else if(complexType == HIP_C_32F)
+    {
+        _set_value(alpha, hipblaslt_complex_float(1.0f, 0.0f));
+        _set_value(beta, hipblaslt_complex_float(1.0f, 0.0f));
     }
     else 
     {
@@ -3536,6 +3525,9 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
     auto alphaTypeStatus = validateDeviceScalarAlphaType(matmul_descr);
     if(alphaTypeStatus != rocblaslt_status_continue)
         return alphaTypeStatus;
+    auto scaleTypeStatus = validateComplexScaleType(matmul_descr, matA->type);
+    if(scaleTypeStatus != rocblaslt_status_continue)
+        return scaleTypeStatus;
 
     rocblaslt_status status = rocblaslt_status_success;
     try
@@ -3633,6 +3625,9 @@ rocblaslt_status
                                                            requestedAlgoCount,
                                                            heuristicResultsArray,
                                                            returnAlgoCount);
+    auto scaleTypeStatus = validateComplexScaleType(matmul_desc, matA->type);
+    if(scaleTypeStatus != rocblaslt_status_continue)
+        return scaleTypeStatus;
 
     /* Clamp the workspace limit for native kernel paths (which use 32-bit byte
      * offsets) without affecting the unclamped pref->max_workspace_bytes that
@@ -3889,7 +3884,10 @@ rocblaslt_status rocblaslt_matmul_get_all_algos_cpp(
     matmul_desc.op_A                  = opA;
     matmul_desc.op_B                  = opB;
     matmul_desc.compute_type          = typeCompute;
-    matmul_desc.scale_type            = typeD;
+    // The scale type the complex check accepts, so that enumeration does not log a rejection. For
+    // complex fp16/bf16, D's type is not one.
+    const hipDataType complexScale = complexScalarType(typeA);
+    matmul_desc.scale_type = complexScale != HIPBLASLT_DATATYPE_INVALID ? complexScale : typeD;
     rocblaslt_status status           = rocblaslt_status_success;
     size_t           maxWorkspaceSize = std::numeric_limits<size_t>::max();
     try
@@ -4379,7 +4377,8 @@ extern "C" int rocblaslt_matmul_is_tuned(rocblaslt_handle        handle,
         return -1;
     }
 
-    if(validateDeviceScalarAlphaType(matmul_descr) != rocblaslt_status_continue)
+    if(validateDeviceScalarAlphaType(matmul_descr) != rocblaslt_status_continue
+       || validateComplexScaleType(matmul_descr, matA->type) != rocblaslt_status_continue)
         return -1;
 
     hipDataType            a_type              = matA->type;
@@ -4388,13 +4387,15 @@ extern "C" int rocblaslt_matmul_is_tuned(rocblaslt_handle        handle,
     hipDataType            d_type              = matD->type;
     rocblaslt_compute_type compute_type        = matmul_descr->compute_type;
     auto&                  gemmData            = matmul_descr->m_data;
-    float                  alpha               = 1.f;
-    float                  beta                = 0.f;
     constexpr size_t       max_workspace_bytes = 32 * 1024 * 1024;
-    void*                  alphaf              = &alpha;
-    void*                  betaf               = &beta;
-    auto                   prob                = construct_rocblaslt_problem(
-        handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, max_workspace_bytes);
+    // The lookup reads alpha and beta as the compute type, or as complex values when A is complex.
+    // The query uses alpha = 1 and beta = 0; zero bytes are 0 in each of those types.
+    alignas(16) int8_t alpha[16] = {0};
+    alignas(16) int8_t beta[16]  = {0};
+    assignAlphaBeta1(compute_type, a_type, alpha, beta);
+    std::memset(beta, 0, sizeof(beta));
+    auto prob = construct_rocblaslt_problem(
+        handle, matmul_descr, matA, matB, matC, matD, alpha, beta, max_workspace_bytes);
     auto& tensile_data = matmul_descr->m_data;
     auto  sols         = getBestRawSolutions(prob, handle, tensile_data, 1, max_workspace_bytes);
 

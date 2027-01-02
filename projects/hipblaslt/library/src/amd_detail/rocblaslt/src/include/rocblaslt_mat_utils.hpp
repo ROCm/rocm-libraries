@@ -184,6 +184,37 @@ inline rocblaslt_status validateDeviceScalarAlphaType(const rocblaslt_matmul_des
     return rocblaslt_status_continue;
 }
 
+// The type a GEMM with a complex A reads alpha and beta in, or HIPBLASLT_DATATYPE_INVALID when A is
+// real. Complex fp16/bf16 compute in complex f32, so they use complex-f32 scalars.
+inline hipDataType complexScalarType(hipDataType a_type)
+{
+    switch(a_type)
+    {
+    case HIP_C_16F:
+    case HIP_C_16BF:
+    case HIP_C_32F:
+        return HIP_C_32F;
+    case HIP_C_64F:
+        return HIP_C_64F;
+    default:
+        return HIPBLASLT_DATATYPE_INVALID;
+    }
+}
+
+// The descriptor of a complex GEMM must declare the scale type alpha and beta are read in.
+inline rocblaslt_status validateComplexScaleType(const rocblaslt_matmul_desc descriptor,
+                                                 hipDataType                 a_type)
+{
+    const hipDataType required = complexScalarType(a_type);
+    if(required != HIPBLASLT_DATATYPE_INVALID && descriptor->scale_type != required)
+    {
+        log_error(
+            __func__, "scale type does not match the complex matrices", descriptor->scale_type);
+        return rocblaslt_status_invalid_value;
+    }
+    return rocblaslt_status_continue;
+}
+
 inline bool isFp6Datatype(hipDataType datatype)
 {
     return datatype == static_cast<hipDataType>(HIP_R_6F_E2M3)
@@ -468,9 +499,9 @@ inline hipDataType alphaBetaScalarType(hipDataType             scale_type,
     default:
         break;
     }
-    // Ext API: no scale type. Complex alpha is the A type, not the real compute type.
-    if(type_a == HIP_C_32F || type_a == HIP_C_64F)
-        return type_a;
+    // Ext API: no scale type. A complex alpha follows the A type, not the real compute type.
+    if(auto type = complexScalarType(type_a); type != HIPBLASLT_DATATYPE_INVALID)
+        return type;
     return scalarTypeFromCompute(compute_type);
 }
 
@@ -1009,6 +1040,10 @@ inline rocblaslt_status rocblaslt_matmul_valid_args(const rocblaslt_matmul_desc 
     auto alphaTypeStatus = validateDeviceScalarAlphaType(matmul_descr);
     if(alphaTypeStatus != rocblaslt_status_continue)
         return alphaTypeStatus;
+
+    auto scaleTypeStatus = validateComplexScaleType(matmul_descr, matA->type);
+    if(scaleTypeStatus != rocblaslt_status_continue)
+        return scaleTypeStatus;
 
     if(matmul_status != rocblaslt_status_continue)
         return matmul_status;
