@@ -1,0 +1,154 @@
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+! Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+!
+! SPDX-License-Identifier: MIT
+!
+! Permission is hereby granted, free of charge, to any person obtaining a copy
+! of this software and associated documentation files (the "Software"), to deal
+! in the Software without restriction, including without limitation the rights
+! to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+! copies of the Software, and to permit persons to whom the Software is
+! furnished to do so, subject to the following conditions:
+!
+! The above copyright notice and this permission notice shall be included in
+! all copies or substantial portions of the Software.
+!
+! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+! IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+! FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+! AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+! LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+! THE SOFTWARE.
+!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+
+!!!!!!!!!!!!!/
+! dsptrsv example (double-precision sparse triangular solve, op(A)*y = alpha*x, Fortran 2003 interfaces)
+! see: https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/reference/generic.html
+!
+! Uses the generic spsv API on an upper-triangular U = L^T. Self-verifying: pick a
+! known y, form x = U*y, solve U*y' = x, and confirm y' recovers y.
+! The triangular structure is set via spmat_set_attribute (fill_mode +
+! diag_type). Three stages: buffer_size -> preprocess -> compute.
+!
+! f2003 style: device buffers are type(c_ptr) allocated by byte count and
+! passed directly; host data (and the attribute values) are moved/passed with
+! hipMemcpy + c_loc.
+!!!!!!!!!!!!!!/
+!
+program dsptrsv
+  use iso_c_binding
+  use hip
+  use rocsparse
+
+  implicit none
+  integer :: i
+
+  ! Upper-triangular U = L^T (3x3) in CSR (0-based):
+  !   U = [[2,1,4],[0,3,5],[0,0,6]]
+  integer(c_int), parameter :: M = 3, N = 3, nnz = 6
+
+  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 3, 5, 6/)
+  integer(c_int), target :: h_csr_col_ind(6) = (/0, 1, 2, 1, 2, 2/)
+  real(c_double), target :: h_csr_val(6)     = (/2, 1, 4, 3, 5, 6/)
+
+  real(c_double) :: h_y(3) = (/1, 2, 3/)   ! known solution
+  real(c_double), target :: h_x(3)                  ! rhs = U*y
+  real(c_double), target :: h_yout(3)               ! recovered solution
+
+  real(c_double), target :: alpha = 1.0_c_double
+
+  integer(kind(rocsparse_fill_mode_lower)), target :: fill = rocsparse_fill_mode_upper
+  integer(kind(rocsparse_diag_type_non_unit)), target :: diag = rocsparse_diag_type_non_unit
+
+  integer(c_size_t) :: size_rp = 4, size_ci = 6, size_v = 6
+  integer(c_size_t) :: size_x = 3, size_y = 3
+
+  type(c_ptr) :: d_csr_row_ptr, d_csr_col_ind, d_csr_val
+  type(c_ptr) :: d_x, d_y
+
+  type(c_ptr) :: handle, matL, vecX, vecY, d_buffer
+  integer(c_size_t) :: buffer_size
+
+  real(c_double) :: error
+  real(c_double), parameter :: error_max = 100 * epsilon(error_max)
+
+  write(*,"(a)",advance="no") "-- Running test 'rocsparse_dsptrsv' (Fortran 2003 interfaces) - "
+
+  ! Build a consistent rhs so that U*y = x:  x1=2+2+12=16, x2=6+15=21, x3=18
+  h_x(1) = 16.0_c_double
+  h_x(2) = 21.0_c_double
+  h_x(3) = 18.0_c_double
+
+  ! Allocate device memory and copy inputs
+  call hipCheck(hipMalloc(d_csr_row_ptr, size_rp * 4))
+  call hipCheck(hipMalloc(d_csr_col_ind, size_ci * 4))
+  call hipCheck(hipMalloc(d_csr_val,     size_v * 8))
+  call hipCheck(hipMalloc(d_x,           size_x * 8))
+  call hipCheck(hipMalloc(d_y,           size_y * 8))
+
+  call hipCheck(hipMemcpy(d_csr_row_ptr, c_loc(h_csr_row_ptr(1)), size_rp * 4, hipMemcpyHostToDevice))
+  call hipCheck(hipMemcpy(d_csr_col_ind, c_loc(h_csr_col_ind(1)), size_ci * 4, hipMemcpyHostToDevice))
+  call hipCheck(hipMemcpy(d_csr_val,     c_loc(h_csr_val(1)),     size_v * 8,  hipMemcpyHostToDevice))
+  call hipCheck(hipMemcpy(d_x,           c_loc(h_x(1)),           size_x * 8,  hipMemcpyHostToDevice))
+
+  ! Create rocSPARSE handle
+  call rocsparseCheck(rocsparse_create_handle(handle))
+
+  ! CSR descriptor for U, marked upper-triangular / non-unit-diagonal. The default fill
+  ! mode is lower, which would only see the diagonal of U, so the attribute must apply.
+  call rocsparseCheck(rocsparse_create_csr_descr(matL, int(M,c_int64_t), int(N,c_int64_t), int(nnz,c_int64_t), &
+                          d_csr_row_ptr, d_csr_col_ind, d_csr_val, &
+                          rocsparse_indextype_i32, rocsparse_indextype_i32, &
+                          rocsparse_index_base_zero, rocsparse_datatype_f64_r))
+  call rocsparseCheck(rocsparse_spmat_set_attribute(matL, rocsparse_spmat_fill_mode, c_loc(fill), int(4,c_size_t)))
+  call rocsparseCheck(rocsparse_spmat_set_attribute(matL, rocsparse_spmat_diag_type, c_loc(diag), int(4,c_size_t)))
+
+  ! Dense-vector descriptors for the rhs (x) and the solution (y)
+  call rocsparseCheck(rocsparse_create_dnvec_descr(vecX, int(M,c_int64_t), d_x, rocsparse_datatype_f64_r))
+  call rocsparseCheck(rocsparse_create_dnvec_descr(vecY, int(M,c_int64_t), d_y, rocsparse_datatype_f64_r))
+
+  ! Stage 1: workspace size
+  call rocsparseCheck(rocsparse_spsv(handle, rocsparse_operation_none, c_loc(alpha), matL, vecX, vecY, &
+                          rocsparse_datatype_f64_r, rocsparse_spsv_alg_default, &
+                          rocsparse_spsv_stage_buffer_size, buffer_size, c_null_ptr))
+  call hipCheck(hipMalloc(d_buffer, max(buffer_size, 1_c_size_t)))
+
+  ! Stage 2: preprocess (analysis)
+  call rocsparseCheck(rocsparse_spsv(handle, rocsparse_operation_none, c_loc(alpha), matL, vecX, vecY, &
+                          rocsparse_datatype_f64_r, rocsparse_spsv_alg_default, &
+                          rocsparse_spsv_stage_preprocess, buffer_size, d_buffer))
+
+  ! Stage 3: solve
+  call rocsparseCheck(rocsparse_spsv(handle, rocsparse_operation_none, c_loc(alpha), matL, vecX, vecY, &
+                          rocsparse_datatype_f64_r, rocsparse_spsv_alg_default, &
+                          rocsparse_spsv_stage_compute, buffer_size, d_buffer))
+
+  ! Copy the recovered solution back
+  call hipCheck(hipMemcpy(c_loc(h_yout(1)), d_y, size_y * 8, hipMemcpyDeviceToHost))
+
+  ! Verify y' == y
+  do i = 1,M
+    error = abs(h_yout(i) - h_y(i)) / max(abs(h_y(i)), 1.0_c_double)
+    if(error .gt. error_max) then
+        write(*,*) "FAILED! Error bigger than max! Error = ", error, " y(", i, ") = ", h_yout(i)
+        call exit(1)
+    end if
+  end do
+
+  ! Clean up
+  call rocsparseCheck(rocsparse_destroy_spmat_descr(matL))
+  call rocsparseCheck(rocsparse_destroy_dnvec_descr(vecX))
+  call rocsparseCheck(rocsparse_destroy_dnvec_descr(vecY))
+  call rocsparseCheck(rocsparse_destroy_handle(handle))
+  call hipCheck(hipFree(d_csr_row_ptr))
+  call hipCheck(hipFree(d_csr_col_ind))
+  call hipCheck(hipFree(d_csr_val))
+  call hipCheck(hipFree(d_x))
+  call hipCheck(hipFree(d_y))
+  call hipCheck(hipFree(d_buffer))
+
+  write(*,*) "PASSED!"
+
+end program dsptrsv

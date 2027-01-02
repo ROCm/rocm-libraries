@@ -1,0 +1,104 @@
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+! Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+!
+! SPDX-License-Identifier: MIT
+!
+! Permission is hereby granted, free of charge, to any person obtaining a copy
+! of this software and associated documentation files (the "Software"), to deal
+! in the Software without restriction, including without limitation the rights
+! to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+! copies of the Software, and to permit persons to whom the Software is
+! furnished to do so, subject to the following conditions:
+!
+! The above copyright notice and this permission notice shall be included in
+! all copies or substantial portions of the Software.
+!
+! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+! IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+! FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+! AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+! LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+! THE SOFTWARE.
+!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+
+!!!!!!!!!!!!!!
+! rocsparse dgebsrmv example (general block-sparse matrix-vector multiply, double)
+! see: https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/
+!
+! Computes y = alpha * A * x + beta * y for a general BSR matrix A with
+! rectangular 2x3 blocks (row_block_dim=2 /= col_block_dim=3), so swapping the
+! two block dimensions cannot go unnoticed. mb=2 block rows, nb=2 block columns,
+! nnzb=3 blocks with the block pattern (a 4x6 dense equivalent)
+!   A = [ B1  B2 ]
+!       [ 0   B3 ]
+! Blocks are stored row-major (rocsparse_direction_row); hVal(i) = i, x(i) = i.
+! The result is checked against the dense reference y = A_dense * x.
+!!!!!!!!!!!!!!
+!
+program dgebsrmv
+  use iso_c_binding
+  use hip
+  use rocsparse
+  implicit none
+  integer :: i, ib, k, r, jc
+  integer(c_int), parameter :: mb = 2, nb = 2, nnzb = 3, rbd = 2, cbd = 3
+  integer(c_int), parameter :: mdim = mb * rbd, ndim = nb * cbd   ! 4 x 6
+  integer(c_int), parameter :: nval = nnzb * rbd * cbd           ! 18
+  integer(c_int) :: hRowPtr(mb+1) = (/0, 2, 3/)
+  integer(c_int) :: hColInd(nnzb) = (/0, 1, 1/)
+  real(c_double) :: hVal(nval), hX(ndim), hY(mdim)
+  real(c_double) :: hRef(mdim), hA(mdim, ndim)
+  real(c_double), target :: alpha = 1.0_c_double, beta = 0.0_c_double
+  type(c_ptr) :: handle = c_null_ptr
+  type(c_ptr) :: descr = c_null_ptr
+  real(c_double), pointer :: dVal(:), dX(:), dY(:)
+  integer(c_int), pointer :: dRowPtr(:), dColInd(:)
+  write(*,"(a)",advance="no") "-- Running test 'rocsparse_dgebsrmv' (Fortran 2008 interfaces) - "
+
+  do i = 1, nval
+     hVal(i) = real(i, c_double)
+  end do
+  do i = 1, ndim
+     hX(i) = real(i, c_double)
+  end do
+  hY = 0.0_c_double
+
+  ! Dense reference: expand the rbd x cbd blocks (row-major inside a block), then y = A * x.
+  hA = 0.0_c_double
+  do ib = 1, mb
+     do k = hRowPtr(ib) + 1, hRowPtr(ib+1)
+        do r = 1, rbd
+           do jc = 1, cbd
+              hA((ib-1)*rbd + r, hColInd(k)*cbd + jc) = hVal((k-1)*rbd*cbd + (r-1)*cbd + jc)
+           end do
+        end do
+     end do
+  end do
+  hRef = alpha * matmul(hA, hX) + beta * hY
+
+  call hipCheck(hipMalloc(dVal,    source=hVal))
+  call hipCheck(hipMalloc(dRowPtr, source=hRowPtr))
+  call hipCheck(hipMalloc(dColInd, source=hColInd))
+  call hipCheck(hipMalloc(dX,      source=hX))
+  call hipCheck(hipMalloc(dY,      source=hY))
+
+  call rocsparseCheck(rocsparse_create_handle(handle))
+  call rocsparseCheck(rocsparse_create_mat_descr(descr))
+  call rocsparseCheck(rocsparse_dgebsrmv(handle, rocsparse_direction_row, rocsparse_operation_none, &
+       mb, nb, nnzb, alpha, descr, dVal, dRowPtr, dColInd, rbd, cbd, dX, beta, dY))
+  call hipCheck(hipDeviceSynchronize())
+  call hipCheck(hipMemcpy(hY, dY, hipMemcpyDeviceToHost))
+
+  do i = 1, mdim
+     if (abs(hY(i) - hRef(i)) > 1.0d-12 * max(abs(hRef(i)), 1.0d0)) then
+        write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
+     end if
+  end do
+  call rocsparseCheck(rocsparse_destroy_mat_descr(descr))
+  call rocsparseCheck(rocsparse_destroy_handle(handle))
+  call hipCheck(hipFree(dVal)); call hipCheck(hipFree(dRowPtr)); call hipCheck(hipFree(dColInd))
+  call hipCheck(hipFree(dX)); call hipCheck(hipFree(dY))
+  write(*,*) "PASSED!"
+end program dgebsrmv
