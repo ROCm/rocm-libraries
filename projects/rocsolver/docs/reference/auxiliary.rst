@@ -22,7 +22,7 @@ The auxiliary functions are divided into the following categories:
 * :ref:`unitary`: Generation and application of unitary matrices.
 
 .. note::
-   
+
    The API descriptions use the following notations:
 
    *  ``i``, ``j``, and ``k`` are used as general purpose indices. In some legacy LAPACK APIs, ``k`` can be
@@ -462,6 +462,14 @@ rocsolver_<type>orgtr()
    :outline:
 .. doxygenfunction:: rocsolver_sorgtr
 
+.. _orghr:
+
+rocsolver_<type>orghr()
+---------------------------------------
+.. doxygenfunction:: rocsolver_dorghr
+   :outline:
+.. doxygenfunction:: rocsolver_sorghr
+
 .. _orm2r:
 
 rocsolver_<type>orm2r()
@@ -600,6 +608,14 @@ rocsolver_<type>ungtr()
 .. doxygenfunction:: rocsolver_zungtr
    :outline:
 .. doxygenfunction:: rocsolver_cungtr
+
+.. _unghr:
+
+rocsolver_<type>unghr()
+---------------------------------------
+.. doxygenfunction:: rocsolver_zunghr
+   :outline:
+.. doxygenfunction:: rocsolver_cunghr
 
 .. _unm2r:
 
