@@ -809,7 +809,7 @@ rocblaslt_status rocblaslt_matrix_transform(rocblaslt_handle                 han
 
     if(!transformKernels.count(key))
     {
-        return rocblaslt_status_internal_error;
+        return rocblaslt_status_not_supported;
     }
 
     bool       transA         = desc->opA != HIPBLAS_OP_N;

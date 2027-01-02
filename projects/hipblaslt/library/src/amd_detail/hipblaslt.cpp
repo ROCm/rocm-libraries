@@ -1820,17 +1820,27 @@ catch(...)
 
 hipblasStatus_t hipblasLtMatrixTransformDescCreate(hipblasLtMatrixTransformDesc_t* transformDesc,
                                                    hipDataType                     scaleType)
+try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtMatrixTransformDescCreate");
     static_assert(sizeof(rocblaslt_matrix_transform_desc)
                       <= sizeof(hipblasLtMatrixTransformDescOpaque_t),
                   "hipblasLtMatrixTransformDescOpaque_t must have enough space");
+    if(!transformDesc)
+    {
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
     rocblaslt_matrix_transform_desc desc;
     desc.scaleType = scaleType;
     *transformDesc = new hipblasLtMatrixTransformDescOpaque_t;
     memcpy((*transformDesc)->data, &desc, sizeof(desc));
     rocblaslt::Debug::Instance().markerStop();
     return HIPBLAS_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return exception_to_hipblas_status();
 }
 
 hipblasStatus_t hipblasLtMatrixTransformDescDestroy(hipblasLtMatrixTransformDesc_t transformDesc)
@@ -1849,7 +1859,7 @@ hipblasStatus_t
                                              size_t                                   sizeInBytes)
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtMatrixTransformDescSetAttribute");
-    if(!buf || sizeInBytes != sizeof(int32_t))
+    if(!transformDesc || !buf || sizeInBytes != sizeof(int32_t))
     {
         rocblaslt::Debug::Instance().markerStop();
         return HIPBLAS_STATUS_INVALID_VALUE;
@@ -1902,19 +1912,8 @@ hipblasStatus_t
                                              size_t*                                  sizeWritten)
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtMatrixTransformDescGetAttribute");
-    if(!sizeInBytes && !sizeWritten)
-    {
-        rocblaslt::Debug::Instance().markerStop();
-        return HIPBLAS_STATUS_INVALID_VALUE;
-    }
-
-    if(sizeInBytes && !sizeWritten)
-    {
-        rocblaslt::Debug::Instance().markerStop();
-        return HIPBLAS_STATUS_INVALID_VALUE;
-    }
-
-    if(sizeInBytes != sizeof(int32_t))
+    if(!transformDesc || (!sizeInBytes && !sizeWritten) || (sizeInBytes && (!buf || !sizeWritten))
+       || (sizeInBytes && sizeInBytes != sizeof(int32_t)))
     {
         rocblaslt::Debug::Instance().markerStop();
         return HIPBLAS_STATUS_INVALID_VALUE;
@@ -1953,7 +1952,10 @@ hipblasStatus_t
         break;
     }
 
-    memcpy(buf, &value, sizeInBytes);
+    if(sizeInBytes)
+    {
+        memcpy(buf, &value, sizeInBytes);
+    }
     *sizeWritten = sizeof(int32_t);
     rocblaslt::Debug::Instance().markerStop();
     return HIPBLAS_STATUS_SUCCESS;
@@ -1970,8 +1972,14 @@ hipblasStatus_t hipblasLtMatrixTransform(hipblasLtHandle_t              lightHan
                                          void*                   C,
                                          hipblasLtMatrixLayout_t Cdesc,
                                          hipStream_t             stream)
+try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtMatrixTransform");
+    if(!transformDesc)
+    {
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
     auto status = RocBlasLtStatusToHIPStatus(rocblaslt_matrix_transform(
         (rocblaslt_handle)lightHandle,
         reinterpret_cast<rocblaslt_matrix_transform_desc*>(&transformDesc->data[0]),
@@ -1986,6 +1994,10 @@ hipblasStatus_t hipblasLtMatrixTransform(hipblasLtHandle_t              lightHan
         stream));
     rocblaslt::Debug::Instance().markerStop();
     return status;
+}
+catch(...)
+{
+    return exception_to_hipblas_status();
 }
 
 // Other Utilities
