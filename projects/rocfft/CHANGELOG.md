@@ -5,6 +5,11 @@ Documentation for rocFFT is available at
 
 ## (Unreleased) rocFFT 1.0.43
 
+### Changed
+
+* The planner tracks each node's input and output axes in the same order. Transposes are
+  represented by output strides, and existing solution-map keys remain compatible.
+
 ### Optimized
 
 * Improved performance on devices with at least 320KiB of LDS for some lengths of large 1D FFTs.
