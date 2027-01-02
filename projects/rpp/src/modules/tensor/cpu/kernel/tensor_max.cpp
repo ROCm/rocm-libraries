@@ -759,7 +759,7 @@ RppStatus tensor_max_i8_i8_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* ma
                 int vectorLoopCount = 0;
 #if __AVX2__
                 for (; vectorLoopCount < alignedLength; vectorLoopCount += vectorIncrement) {
-                    __m256i p1 = _mm256_load_si256((__m256i*)srcPtrTemp);
+                    __m256i p1 = _mm256_loadu_si256((__m256i*)srcPtrTemp);
                     pMax = _mm256_max_epi8(
                         p1, pMax);  // compare and store max of 32 values into global max
 
