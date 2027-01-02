@@ -209,9 +209,9 @@ DefaultSolution:
   ScheduleLocalWrite: 1
   SourceSwap: false
   SpaceFillingAlgo: []
-  StaggerU: 32
+  StaggerU: 0
   StaggerUMapping: 0
-  StaggerUStride: 256
+  StaggerUStride: 0
   StorePriorityOpt: false
   StoreRemapVectorWidth: 0
   StoreSyncOpt: 0
@@ -341,7 +341,9 @@ Solutions:
   HalfPLRB: false
   ISA: [9, 5, 0]
   InitCIterWmma: 0
-  InternalSupportParams: {PersistentLoopArgsVersion: 1, SupportCustomStaggerU: true, SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {PersistentLoopArgsVersion: 1, SupportCustomStaggerU: true,
+    SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   KernelNameMin: Cijk_Alik_Bljk_BBS_BH_UserArgs_MT256x256x64_MI16x16x1_CMS_SN_PLAV1_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM1_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA8_GRVWB8_GSU0_GSUASB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA1024_LBSPPB1024_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA16_LPB16_LPMXSA0_LPMXSB0_LPMn1_LRVW8_LWPMn1_MIAV0_MIWT8_8_MXLIBL_MXSFNS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS1_SPO0_SRVW0_SSO0_SVW8_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSDP_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO1_USI0_VSn1_VWA8_VWB8_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0
   LDSSegInterleaveOffsets: null
@@ -454,7 +456,7 @@ Solutions:
   SolutionUID: 0uVzsAvYIQof
   SourceSwap: true
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreVectorWidth: 8
   SubGroup0: 8
@@ -600,7 +602,9 @@ Solutions:
   HalfPLRB: false
   ISA: [9, 5, 0]
   InitCIterWmma: 0
-  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true, SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: true, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: true,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSSegInterleaveOffsets: null
   LSCA: 64
@@ -709,7 +713,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   SourceSwap: true
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreVectorWidth: 8
   SubGroup0: 8
@@ -854,7 +858,9 @@ Solutions:
   HalfPLRB: false
   ISA: [9, 5, 0]
   InitCIterWmma: 0
-  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true, SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: true, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: true,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSSegInterleaveOffsets: null
   LSCA: 64
@@ -963,7 +969,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   SourceSwap: true
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreVectorWidth: 8
   SubGroup0: 8
@@ -1116,7 +1122,9 @@ Solutions:
   HalfPLRB: false
   ISA: [9, 5, 0]
   InitCIterWmma: 0
-  InternalSupportParams: {PersistentLoopArgsVersion: 1, SupportCustomStaggerU: true, SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {PersistentLoopArgsVersion: 1, SupportCustomStaggerU: true,
+    SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSSegInterleaveOffsets: null
   LSCA: 64
@@ -1225,7 +1233,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   SourceSwap: true
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreVectorWidth: 8
   SubGroup0: 8
@@ -1370,7 +1378,9 @@ Solutions:
   HalfPLRB: false
   ISA: [9, 5, 0]
   InitCIterWmma: 0
-  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true, SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: true, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: true, SupportStreamKPerTileExtraIters: false, SupportUserGSU: true,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSSegInterleaveOffsets: null
   LSCA: 64
@@ -1479,7 +1489,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   SourceSwap: true
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreVectorWidth: 8
   SubGroup0: 8
@@ -1554,7 +1564,7 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-  StaggerUMapping: 1
+  StaggerUMapping: 0
   NonTemporalB: 4
 - SolutionIndex: 5
   KernelNameMin: Cijk_Alik_Bljk_BBS_BH_UserArgs_MT256x256x64_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM1_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA8_GRVWB8_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA1024_LBSPPB1024_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA16_LPB16_LPMXSA0_LPMXSB0_LPMn1_LRVW8_LWPMn1_MIAV0_MIWT8_8_MXLIBL_MXSFNS_MO64_MGRIPM1_NTn1_NTA0_NTB4_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS1_SPO0_SRVW0_SSO0_SVW8_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO1_USI0_VSn1_VWA8_VWB8_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0
@@ -1635,7 +1645,9 @@ Solutions:
   HalfPLRB: false
   ISA: [9, 5, 0]
   InitCIterWmma: 0
-  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true, SupportCustomWGM: true, SupportStreamKPerTileExtraIters: true, SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: true, SupportStreamKPerTileExtraIters: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSSegInterleaveOffsets: null
   LSCA: 64
@@ -1744,7 +1756,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   SourceSwap: true
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreVectorWidth: 8
   SubGroup0: 8
@@ -1898,7 +1910,9 @@ Solutions:
   HalfPLRB: false
   ISA: [9, 5, 0]
   InitCIterWmma: 0
-  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true, SupportCustomWGM: true, SupportStreamKPerTileExtraIters: true, SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: true, SupportStreamKPerTileExtraIters: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSSegInterleaveOffsets: null
   LSCA: 64
@@ -2006,7 +2020,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   SourceSwap: true
-  StaggerU: 16
+  StaggerU: 0
   StoreSwapAddr: true
   StoreVectorWidth: 8
   SubGroup0: 8
@@ -2060,7 +2074,7 @@ Solutions:
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: true
   _inputVWB_was_auto: true
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false

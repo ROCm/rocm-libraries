@@ -207,9 +207,9 @@ DefaultSolution:
   ScheduleLocalWrite: 1
   SourceSwap: false
   SpaceFillingAlgo: []
-  StaggerU: 32
+  StaggerU: 0
   StaggerUMapping: 0
-  StaggerUStride: 256
+  StaggerUStride: 0
   StorePriorityOpt: false
   StoreRemapVectorWidth: 0
   StoreSyncOpt: 0
@@ -284,9 +284,9 @@ Solutions:
   NonTemporalD: 4
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreVectorWidth: 8
   ThreadTile: [1, 1]
@@ -462,9 +462,9 @@ Solutions:
   NumElementsPerBatchStore: 16
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreVectorWidth: 4
   ThreadTile: [1, 1]
   TransposeLDS: 1
@@ -812,8 +812,8 @@ Solutions:
   NumElementsPerBatchStore: 12
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
+  StaggerU: 0
+  StaggerUMapping: 0
   StorePriorityOpt: true
   StoreVectorWidth: 8
   ThreadTile: [1, 1]
@@ -955,7 +955,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -998,9 +998,9 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreVectorWidth: 8
   ThreadTile: [1, 1]
   TransposeLDS: 1
@@ -1182,9 +1182,9 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSyncOpt: 1
   StoreVectorWidth: 8
@@ -1551,9 +1551,9 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSyncOpt: 1
   StoreVectorWidth: 8
   ThreadTile: [1, 1]
@@ -2104,8 +2104,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   SourceSwap: true
-  StaggerU: 8
-  StaggerUStride: 512
+  StaggerU: 0
+  StaggerUStride: 0
   StoreSyncOpt: 4
   StoreVectorWidth: 4
   ThreadTile: [1, 1]
@@ -2248,7 +2248,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 2
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -3236,8 +3236,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUStride: 512
+  StaggerU: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSyncOpt: 4
   StoreVectorWidth: 4
@@ -3381,7 +3381,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 2
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -3804,7 +3804,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   SourceSwap: true
-  StaggerU: 16
+  StaggerU: 0
   StoreSyncOpt: 1
   StoreVectorWidth: 4
   ThreadTile: [1, 1]
@@ -3946,7 +3946,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -4750,8 +4750,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   SourceSwap: true
-  StaggerU: 8
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StoreSyncOpt: 1
   StoreVectorWidth: 4
   ThreadTile: [1, 1]
@@ -5125,8 +5125,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   SourceSwap: true
-  StaggerU: 8
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StoreSyncOpt: 1
   StoreVectorWidth: 4
   ThreadTile: [1, 1]
@@ -5311,8 +5311,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 1
   SourceSwap: true
-  StaggerU: 8
-  StaggerUStride: 512
+  StaggerU: 0
+  StaggerUStride: 0
   StoreSyncOpt: 1
   StoreVectorWidth: 2
   ThreadTile: [1, 1]
@@ -5454,7 +5454,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 2
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -5497,8 +5497,8 @@ Solutions:
   PrefetchLocalRead: 0
   ScheduleGROverBarrier: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSyncOpt: 1
   StoreVectorWidth: 8
@@ -5686,8 +5686,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 1
   SourceSwap: true
-  StaggerU: 16
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSyncOpt: 1
   StoreVectorWidth: 8
@@ -5875,8 +5875,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 1
   SourceSwap: true
-  StaggerU: 8
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StoreSyncOpt: 1
   StoreVectorWidth: 2
   ThreadTile: [1, 1]
@@ -6251,8 +6251,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 1
   SourceSwap: true
-  StaggerU: 8
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StoreSyncOpt: 1
   StoreVectorWidth: 4
   ThreadTile: [1, 1]
@@ -6859,7 +6859,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 1
   SourceSwap: true
-  StaggerU: 16
+  StaggerU: 0
   StoreSyncOpt: 1
   StoreVectorWidth: 8
   ThreadTile: [1, 1]
@@ -7022,7 +7022,7 @@ Solutions:
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: true
   _inputVWB_was_auto: true
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -7539,8 +7539,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StoreSyncOpt: 4
   StoreVectorWidth: 16
   ThreadTile: [1, 1]
@@ -7768,8 +7768,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 1
   SourceSwap: true
-  StaggerU: 16
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StoreSyncOpt: 1
   StoreVectorWidth: 8
   ThreadTile: [1, 1]
@@ -7996,7 +7996,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 1
   SourceSwap: true
-  StaggerU: 16
+  StaggerU: 0
   StoreVectorWidth: 8
   ThreadTile: [1, 1]
   TransposeLDS: 1
@@ -8158,7 +8158,7 @@ Solutions:
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: true
   _inputVWB_was_auto: true
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false

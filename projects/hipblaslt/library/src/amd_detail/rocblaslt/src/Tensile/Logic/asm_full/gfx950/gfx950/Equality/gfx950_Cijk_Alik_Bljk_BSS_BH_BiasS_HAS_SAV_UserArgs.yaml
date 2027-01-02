@@ -192,9 +192,9 @@ DefaultSolution:
   ScheduleLocalWrite: 1
   SourceSwap: false
   SpaceFillingAlgo: []
-  StaggerU: 32
+  StaggerU: 0
   StaggerUMapping: 0
-  StaggerUStride: 256
+  StaggerUStride: 0
   StorePriorityOpt: false
   StoreRemapVectorWidth: 0
   StoreSyncOpt: 0
