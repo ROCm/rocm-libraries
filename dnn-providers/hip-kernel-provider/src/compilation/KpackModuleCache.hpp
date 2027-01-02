@@ -5,6 +5,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include "CodeObjectValidation.hpp"
 #include "KpackArchive.hpp"
 #include "KpackModule.hpp"
 #include "ModuleCache.hpp"
@@ -427,6 +428,16 @@ public:
                                          "cannot make device " + std::to_string(deviceOrdinal)
                                              + " current to load toc_key '" + tocKey
                                              + "' from kpack archive '" + archivePath + "'");
+        }
+
+        const CodeObjectValidationResult validation
+            = validateCodeObjectBounds(codeObject.data(), codeObject.size());
+        if(!validation.valid)
+        {
+            throw KpackModuleLoadFailure(KpackLoadStage::MODULE_LOAD,
+                                         "hipModuleLoadData was not called for toc_key '" + tocKey
+                                             + "' at arch '" + matched + "' from kpack archive '"
+                                             + archivePath + "': " + validation.reason);
         }
 
         hipModule_t module = nullptr;

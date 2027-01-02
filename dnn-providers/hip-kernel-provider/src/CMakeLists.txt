@@ -13,6 +13,7 @@ add_library(
     core/Container.cpp
     core/PluginPublic.cpp
     core/Utils.cpp
+    compilation/CodeObjectValidation.cpp
     compilation/Kernel.cpp
     compilation/Program.cpp
     utilities/Digest.cpp
@@ -42,6 +43,8 @@ target_include_directories(hip_kernel_provider_impl PUBLIC
 dnn_provider_generate_version_header(hip_kernel_provider hip_kernel_provider_impl ${CMAKE_CURRENT_LIST_DIR}/..)
 target_link_libraries(hip_kernel_provider_impl PUBLIC hip::host hipdnn_data_sdk hipdnn_flatbuffers_sdk hipdnn_plugin_sdk hiprtc::hiprtc Threads::Threads)
 if(KPACK_NEEDED)
+    target_sources(hip_kernel_provider_impl PRIVATE compilation/KpackArchive.cpp)
+    target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_HAS_KPACK=1)
     target_link_libraries(hip_kernel_provider_impl PRIVATE rocm::rocm_kpack)
     if(NOT WIN32)
         target_link_libraries(hip_kernel_provider_impl PRIVATE dl)
@@ -69,6 +72,7 @@ if(ENABLE_ASM_SDPA_ENGINE)
     target_compile_definitions(hip_kernel_provider_private PUBLIC HIPDNN_ENGINE_ASM_SDPA=1)
 endif()
 if(KPACK_NEEDED)
+    target_compile_definitions(hip_kernel_provider_private PUBLIC HIPDNN_HAS_KPACK=1)
     target_link_libraries(hip_kernel_provider_private PUBLIC rocm::rocm_kpack)
     if(NOT WIN32)
         target_link_libraries(hip_kernel_provider_private PUBLIC dl)
@@ -115,13 +119,11 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR="${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}"
     )
 
-    # The kpack kernel source adapter, and the loader for saved code objects. Listed here
-    # rather than beside Kernel.cpp above because they do not compile without the
-    # ingestor: KpackArchive.cpp is the only translation unit in the provider that
-    # includes <rocm_kpack/kpack.h>.
+    # The ingestor kpack kernel source adapter and loader for saved code objects.
+    # KpackArchive.cpp itself is compiled under if(KPACK_NEEDED) above so both ASM SDPA
+    # and the kernel ingestor share one translation unit that includes <rocm_kpack/kpack.h>.
     target_sources(hip_kernel_provider_impl PRIVATE
         compilation/CodeObjectLoad.cpp
-        compilation/KpackArchive.cpp
         compilation/KpackKernelLoader.cpp
         compilation/KpackProgram.cpp
     )

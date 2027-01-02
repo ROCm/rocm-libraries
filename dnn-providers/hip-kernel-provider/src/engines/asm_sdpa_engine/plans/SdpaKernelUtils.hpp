@@ -5,6 +5,7 @@
 
 #include "SdpaBwdParams.hpp"
 #include "SdpaPlanUtils.hpp"
+#include "compilation/CodeObjectValidation.hpp"
 #include "device/ScopedDevice.hpp"
 
 #include <algorithm>
@@ -378,55 +379,26 @@ private:
 };
 
 // =============================================================================
-// Kernel module loading helper
-// =============================================================================
-//
-// Combines hipModuleLoad + hipModuleGetFunction into a single call.
-// Returns std::nullopt on failure (with error logging); on success returns
-// a HipModuleGuard that owns the module and holds the function pointer.
-
-inline std::optional<HipModuleGuard> loadKernelModule(const std::string& coPath,
-                                                      const char* funcName)
-{
-    hipModule_t rawModule = nullptr;
-    hipError_t err = hipModuleLoad(&rawModule, coPath.c_str());
-    if(err != hipSuccess)
-    {
-        HIPDNN_PLUGIN_LOG_ERROR(
-            "Failed to load kernel module: " << coPath << " error: " << hipGetErrorString(err));
-        return std::nullopt;
-    }
-    HipModuleGuard guard(rawModule, hip_kernel_provider::device::currentDeviceOrdinal());
-
-    hipFunction_t func = nullptr;
-    err = hipModuleGetFunction(&func, guard.module(), funcName);
-    if(err != hipSuccess)
-    {
-        HIPDNN_PLUGIN_LOG_ERROR("Failed to get kernel function '"
-                                << funcName << "' error: " << hipGetErrorString(err));
-        return std::nullopt; // guard destructor unloads module
-    }
-    guard.setFunction(func);
-
-    return guard; // moved out
-}
-
-// =============================================================================
 // Kernel module loading from in-memory image
 // =============================================================================
 //
-// Same as loadKernelModule but takes a pre-loaded HSACO image (e.g. extracted
-// from a .kpack archive) instead of a filesystem path, and loads it on
-// @p deviceOrdinal rather than on whichever device is current.
+// Combines hipModuleLoadData + hipModuleGetFunction into a single call for a
+// pre-loaded HSACO image (e.g. extracted from a .kpack archive), loading it on
+// @p deviceOrdinal rather than on whichever device is current. Returns
+// std::nullopt on failure (with error logging); on success returns a
+// HipModuleGuard that owns the module and holds the function pointer.
 
 inline std::optional<HipModuleGuard> loadKernelModuleFromMemory(const void* data,
                                                                 size_t size,
                                                                 const char* funcName,
                                                                 int deviceOrdinal)
 {
-    if(data == nullptr || size == 0)
+    if(const auto validation
+       = hip_kernel_provider::compilation::validateCodeObjectBounds(data, size);
+       !validation.valid)
     {
-        HIPDNN_PLUGIN_LOG_ERROR("Cannot load kernel module from null/empty image");
+        HIPDNN_PLUGIN_LOG_ERROR("Cannot load kernel module from invalid image ("
+                                << size << " bytes): " << validation.reason);
         return std::nullopt;
     }
 

@@ -108,6 +108,58 @@ void consumeRefusedHipError(const std::string& refusal)
         << "hipExtGetLastError gave " << command << ", the refusal is: " << refusal;
 }
 
+std::vector<uint8_t> makeStrippedElf64(uint16_t machine)
+{
+    std::vector<uint8_t> elf(64, 0);
+    elf[0] = 0x7f;
+    elf[1] = 'E';
+    elf[2] = 'L';
+    elf[3] = 'F';
+    elf[4] = 2; // ELFCLASS64
+    elf[5] = 1; // ELFDATA2LSB
+    elf[6] = 1; // EV_CURRENT
+    elf[18] = static_cast<uint8_t>(machine & 0xffU);
+    elf[19] = static_cast<uint8_t>((machine >> 8U) & 0xffU);
+    elf[52] = 64; // e_ehsize
+    return elf;
+}
+
+TEST(TestIngestorPlanRoundTrip, RefusesOutOfBoundsCodeObjectBeforeDriver)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const ScopedDirectory scratch = claimScratchDirectory(SCRATCH_LABEL);
+    PackedPlan built;
+    IngestorPlanPayload payload;
+    ASSERT_NO_FATAL_FAILURE(captureConvFwd(scratch, built, payload));
+    if(built.plan == nullptr)
+    {
+        GTEST_SKIP() << "nothing was packed for this device (" << built.deviceProperties.gcnArchName
+                     << ")";
+    }
+
+    const std::vector<uint8_t> notACodeObject(256, 0xAB);
+    std::vector<uint8_t> truncatedElf = makeStrippedElf64(0);
+    truncatedElf[40] = 64; // e_shoff = 64
+    truncatedElf[58] = 64; // e_shentsize = 64
+    truncatedElf[60] = 1; // e_shnum = 1 (OOB for 64-byte buffer)
+
+    for(const auto& badBytes : {notACodeObject, truncatedElf})
+    {
+        payload.codeObject = badBytes;
+        payload.sha256 = utilities::sha256Hex(payload.codeObject.data(), payload.codeObject.size());
+        const auto encoded = serialization::encodeIngestorPlan(payload);
+        const Handle handle;
+
+        static_cast<void>(hipGetLastError());
+        serialization::expectIngestorPlanRefusal(
+            [&]() { static_cast<void>(restore(encoded, handle)); },
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            "hipModuleLoadData");
+        EXPECT_EQ(hipPeekAtLastError(), hipSuccess);
+    }
+}
+
 TEST(TestIngestorPlanRoundTrip, RefusesBytesTheDriverRejectsAtRestore)
 {
     SKIP_IF_NO_DEVICES();
@@ -122,7 +174,7 @@ TEST(TestIngestorPlanRoundTrip, RefusesBytesTheDriverRejectsAtRestore)
                      << ")";
     }
 
-    payload.codeObject = std::vector<uint8_t>(256, 0xAB);
+    payload.codeObject = makeStrippedElf64(0); // EM_NONE
     payload.sha256 = utilities::sha256Hex(payload.codeObject.data(), payload.codeObject.size());
     const auto encoded = serialization::encodeIngestorPlan(payload);
     const Handle handle;

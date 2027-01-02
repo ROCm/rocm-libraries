@@ -3,7 +3,7 @@
 
 #pragma once
 
-#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+#ifdef HIPDNN_HAS_KPACK
 
 #include <cstddef>
 #include <cstdint>
@@ -139,4 +139,4 @@ private:
 
 } // namespace hip_kernel_provider::compilation
 
-#endif // HIPDNN_ENABLE_KERNEL_INGESTOR
+#endif // HIPDNN_HAS_KPACK
