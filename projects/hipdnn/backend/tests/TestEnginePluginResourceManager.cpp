@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <filesystem>
 #include <limits>
@@ -18,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "FinishesWithin.hpp"
 #include "HipdnnException.hpp"
 #include "PlatformUtils.hpp"
 #include "ScopedBackendWarningCapture.hpp"
@@ -1974,6 +1976,9 @@ TEST(TestEnginePluginResourceManager, ConstructorWithNullPluginManagerHoldsNoPlu
     const std::shared_ptr<EnginePluginManager> noPluginManager;
     const EnginePluginResourceManager resourceManager(noPluginManager);
 
+    // Lookups first, so they fill the empty index on the path without a plugin manager.
+    EXPECT_EQ(resourceManager.findEngineIdByName("0x0000000000000064"), std::nullopt);
+    EXPECT_EQ(resourceManager.findEngineNameById(100), std::nullopt);
     EXPECT_TRUE(resourceManager.getEngineInfos().empty());
 
     MockGraphDescriptor mockGraphDesc;
@@ -2405,6 +2410,158 @@ TEST(TestEnginePluginResourceManager, GetEngineInfosNoPlugins)
         const auto infos = resourceManager.getEngineInfos();
 
         EXPECT_TRUE(infos.empty());
+    }
+}
+
+// A plugin getter that logs can reach a synchronous log callback that queries the same handle
+// while the first query is still building the engine index.
+TEST(TestEnginePluginResourceManager, EngineInfosQueryFromPluginGetterDoesNotDeadlock)
+{
+    const auto plugin = std::make_shared<NiceMock<MockEnginePlugin>>();
+    const auto plugins = std::make_shared<std::vector<std::shared_ptr<EnginePlugin>>>(
+        std::vector<std::shared_ptr<EnginePlugin>>{plugin});
+    const auto pluginManager = std::make_shared<NiceMock<MockEnginePluginManager>>();
+    ON_CALL(*pluginManager, getPlugins()).WillByDefault(ReturnRef(*plugins));
+    ON_CALL(*plugin, createHandle()).WillByDefault(Return(hipdnnEnginePluginHandle_t(0xdeadbeef)));
+    ON_CALL(*plugin, getAllEngineIds()).WillByDefault(Return(std::vector<int64_t>{100, 101}));
+    ON_CALL(*plugin, name()).WillByDefault(Return("reentrant-plugin"));
+    ON_CALL(*plugin, type()).WillByDefault(Return(HIPDNN_PLUGIN_TYPE_ENGINE));
+
+    const auto resourceManager = std::make_shared<EnginePluginResourceManager>(pluginManager);
+
+    const auto armed = std::make_shared<std::atomic<bool>>(true);
+    const auto nested = std::make_shared<std::vector<EngineInfo>>();
+    const EnginePluginResourceManager* const target = resourceManager.get();
+    // The nested query builds and stores first. The outer build reads a different version, so
+    // the rows show which index was kept: the first stored one, as callers may hold references.
+    ON_CALL(*plugin, version()).WillByDefault([armed, nested, target]() -> std::string_view {
+        if(armed->exchange(false))
+        {
+            *nested = target->getEngineInfos();
+            return "outer-build";
+        }
+        return "nested-build";
+    });
+
+    const auto outer = std::make_shared<std::vector<EngineInfo>>();
+    const bool finished = finishesWithin(
+        std::chrono::seconds(30), [resourceManager, pluginManager, plugins, plugin, outer]() {
+            *outer = resourceManager->getEngineInfos();
+        });
+    if(!finished)
+    {
+        // The blocked thread keeps both mocks alive.
+        Mock::AllowLeak(plugin.get());
+        Mock::AllowLeak(pluginManager.get());
+    }
+    ASSERT_TRUE(finished) << "getEngineInfos() deadlocked when a plugin getter queried it again";
+
+    EXPECT_FALSE(armed->load());
+    ASSERT_EQ(nested->size(), 2u);
+    ASSERT_EQ(outer->size(), 2u);
+    for(size_t i = 0; i < outer->size(); ++i)
+    {
+        EXPECT_EQ((*outer)[i].engineId, (*nested)[i].engineId);
+        EXPECT_EQ((*outer)[i].engineName, (*nested)[i].engineName);
+        EXPECT_EQ((*nested)[i].version, "nested-build");
+        EXPECT_EQ((*outer)[i].version, "nested-build");
+    }
+    EXPECT_EQ(resourceManager->findEngineIdByName((*outer)[0].engineName), (*outer)[0].engineId);
+}
+
+namespace
+{
+
+/// MockEnginePluginManager rebuilds its live-engine map on every call, which races when several
+/// threads read it. A real manager fills that map once at load, so freeze it before the threads.
+class FrozenLiveEnginePluginManager : public MockEnginePluginManager
+{
+public:
+    void freezeLiveEngines()
+    {
+        _frozen = MockEnginePluginManager::liveEngines();
+    }
+
+    const std::unordered_map<int64_t, const EnginePlugin*>& liveEngines() const override
+    {
+        return _frozen;
+    }
+
+private:
+    std::unordered_map<int64_t, const EnginePlugin*> _frozen;
+};
+
+} // namespace
+
+TEST(TestEnginePluginResourceManager, ConcurrentFirstEngineQueriesAgree)
+{
+    constexpr int THREAD_COUNT = 8;
+    constexpr int ROUNDS = 200;
+
+    for(int round = 0; round < ROUNDS; ++round)
+    {
+        const auto plugin = std::make_shared<NiceMock<MockEnginePlugin>>();
+        std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
+        const auto pluginManager = std::make_shared<NiceMock<FrozenLiveEnginePluginManager>>();
+        ON_CALL(*pluginManager, getPlugins()).WillByDefault(ReturnRef(plugins));
+        ON_CALL(*plugin, createHandle())
+            .WillByDefault(Return(hipdnnEnginePluginHandle_t(0xdeadbeef)));
+        ON_CALL(*plugin, getAllEngineIds())
+            .WillByDefault(Return(std::vector<int64_t>{100, 101, 102}));
+        ON_CALL(*plugin, name()).WillByDefault(Return("concurrent-plugin"));
+        ON_CALL(*plugin, version()).WillByDefault(Return("1.0"));
+        ON_CALL(*plugin, type()).WillByDefault(Return(HIPDNN_PLUGIN_TYPE_ENGINE));
+        pluginManager->freezeLiveEngines();
+        const EnginePluginResourceManager resourceManager(pluginManager);
+
+        std::atomic<int> ready{0};
+        std::atomic<bool> start{false};
+        std::vector<std::vector<EngineInfo>> infos(THREAD_COUNT);
+        std::vector<std::optional<int64_t>> ids(THREAD_COUNT);
+        std::vector<std::thread> threads;
+        threads.reserve(THREAD_COUNT);
+        for(int i = 0; i < THREAD_COUNT; ++i)
+        {
+            threads.emplace_back([&, i]() {
+                ready.fetch_add(1, std::memory_order_acq_rel);
+                while(!start.load(std::memory_order_acquire))
+                {
+                    std::this_thread::yield();
+                }
+                // Half the threads fill through the name lookup, half through the enumeration.
+                const auto index = static_cast<size_t>(i);
+                if(i % 2 == 0)
+                {
+                    ids[index] = resourceManager.findEngineIdByName("0x0000000000000065");
+                    infos[index] = resourceManager.getEngineInfos();
+                }
+                else
+                {
+                    infos[index] = resourceManager.getEngineInfos();
+                    ids[index] = resourceManager.findEngineIdByName("0x0000000000000065");
+                }
+            });
+        }
+        while(ready.load(std::memory_order_acquire) < THREAD_COUNT)
+        {
+            std::this_thread::yield();
+        }
+        start.store(true, std::memory_order_release);
+        for(auto& thread : threads)
+        {
+            thread.join();
+        }
+
+        for(size_t i = 0; i < infos.size(); ++i)
+        {
+            ASSERT_EQ(infos[i].size(), 3u);
+            EXPECT_EQ(ids[i], std::optional<int64_t>(101));
+            for(size_t j = 0; j < infos[i].size(); ++j)
+            {
+                EXPECT_EQ(infos[i][j].engineId, infos[0][j].engineId);
+                EXPECT_EQ(infos[i][j].engineName, infos[0][j].engineName);
+            }
+        }
     }
 }
 

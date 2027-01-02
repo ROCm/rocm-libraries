@@ -282,11 +282,17 @@ void HeuristicPluginResourceManager::setDevicePropertiesOnAllHandles(
 
 std::vector<HeuristicPolicyInfo> HeuristicPluginResourceManager::getHeuristicPolicyInfos() const
 {
-    if(_cachedPolicyInfos)
     {
-        return *_cachedPolicyInfos;
+        const std::lock_guard<std::mutex> lock(_policyInfosMutex);
+
+        if(_cachedPolicyInfos)
+        {
+            return *_cachedPolicyInfos;
+        }
     }
 
+    // Built without the lock: the plugin getters below can log, and a synchronous log callback
+    // that queries this handle again would otherwise lock the mutex twice on one thread.
     std::vector<HeuristicPolicyInfo> infos;
     infos.reserve(_policyIdToHandle.size());
 
@@ -305,8 +311,14 @@ std::vector<HeuristicPolicyInfo> HeuristicPluginResourceManager::getHeuristicPol
         }
     }
 
-    _cachedPolicyInfos = infos;
-    return infos;
+    // A concurrent or re-entrant call may have stored its list first; both read the same loaded
+    // plugins, so keeping the first one changes nothing.
+    const std::lock_guard<std::mutex> lock(_policyInfosMutex);
+    if(!_cachedPolicyInfos)
+    {
+        _cachedPolicyInfos = std::move(infos);
+    }
+    return *_cachedPolicyInfos;
 }
 
 std::string HeuristicPluginResourceManager::toString() const

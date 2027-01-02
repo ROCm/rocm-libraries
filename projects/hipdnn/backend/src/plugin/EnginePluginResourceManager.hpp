@@ -256,14 +256,18 @@ private:
     /// Both memos are filled in the same pass so they can never disagree about
     /// which engine carries which name.
     ///
-    /// Safe to call concurrently: the fill happens once under _engineIndexMutex
-    /// and is never invalidated, so the returned reference stays valid.
+    /// Safe to call concurrently and from a log callback while plugin getters run:
+    /// the index is built without _engineIndexMutex held, the first one built is
+    /// stored under it, and the stored index is never replaced or invalidated, so
+    /// the returned reference stays valid.
     const std::vector<EngineInfo>& buildEngineIndex() const;
 
     std::unordered_map<hipdnnEnginePluginHandle_t, const EnginePlugin*> _handleToPlugin;
     std::unordered_map<int64_t, hipdnnEnginePluginHandle_t> _engineIdToHandle;
 
-    /// Guards the one-time fill of the two memos below. Not the class-static
+    /// Guards the check and the one-time store of the two memos below. Lookups read them after
+    /// it is released, which is safe only because a stored memo is never replaced or reset; a
+    /// future reset path would have to change that. Not the class-static
     /// getMutex(), which is already held across getOrCreatePluginManager() and
     /// would deadlock a future path that indexes while loading.
     mutable std::mutex _engineIndexMutex;
