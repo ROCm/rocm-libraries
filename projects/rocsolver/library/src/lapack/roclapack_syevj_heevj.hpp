@@ -440,7 +440,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(SYEVJ_BDIM) syevj_small_kernel(const roc
 
     // array pointers
     T* A = load_ptr_batch<T>(AA, bid, shiftA, strideA);
-    T* Acpy = AcpyA + bid * n * n;
+    T* Acpy = AcpyA + rocblas_stride(bid) * n * n;
     S* W = WW + bid * strideW;
     S* residual = residualA + bid;
     rocblas_int* n_sweeps = n_sweepsA + bid;
@@ -502,7 +502,7 @@ ROCSOLVER_KERNEL void syevj_init(const rocblas_evect evect,
 
     // array pointers
     T* A = load_ptr_batch<T>(AA, bid, shiftA, strideA);
-    T* Acpy = AcpyA + bid * n * n;
+    T* Acpy = AcpyA + rocblas_stride(bid) * n * n;
 
     // shared memory
     extern __shared__ double lmem[];
@@ -645,7 +645,7 @@ ROCSOLVER_KERNEL void syevj_diag_kernel(const rocblas_int n,
 
     // array pointers
     T* A = load_ptr_batch<T>(AA, bid, shiftA, strideA);
-    T* J = (JA ? JA + (jid * nb_max * nb_max) : nullptr);
+    T* J = (JA ? JA + (rocblas_stride(jid) * nb_max * nb_max) : nullptr);
 
     // shared memory
     extern __shared__ double lmem[];
@@ -832,7 +832,7 @@ ROCSOLVER_KERNEL void syevj_diag_rotate_org(const bool skip_block,
 
     // array pointers
     T* A = load_ptr_batch<T>(AA, bid, shiftA, strideA);
-    T* J = JA + (jid * nb_max * nb_max);
+    T* J = JA + (rocblas_stride(jid) * nb_max * nb_max);
 
     // apply J to the current block
     if(!APPLY_LEFT)
@@ -938,7 +938,7 @@ ROCSOLVER_KERNEL void syevj_diag_rotate(const bool skip_block,
         {
             auto const jid = bix + bid * blocks;
 
-            T* const J_ = JA + (jid * (nb_max * nb_max));
+            T* const J_ = JA + (rocblas_stride(jid) * (nb_max * nb_max));
 
             T* Jmat_ = (use_Jsh) ? Jsh_ : J_;
             auto Jmat = [=](auto i, auto j) -> const T {
@@ -1144,7 +1144,7 @@ ROCSOLVER_KERNEL void syevj_offd_kernel_org(const rocblas_int blocks,
 
     // array pointers
     T* A = load_ptr_batch<T>(AA, bid, shiftA, strideA);
-    T* J = (JA ? JA + (jid * 4 * nb_max * nb_max) : nullptr);
+    T* J = (JA ? JA + (rocblas_stride(jid) * 4 * nb_max * nb_max) : nullptr);
 
     // shared memory
     extern __shared__ double lmem[];
@@ -1356,7 +1356,8 @@ ROCSOLVER_KERNEL void syevj_offd_kernel(const rocblas_int nb_max,
             auto const ncolsJ = nrowsJ;
 
             auto const jid = ipair + bid * npairs;
-            T* const J_ = ((JA != nullptr) ? JA + (jid * (4 * nb_max * nb_max)) : nullptr);
+            T* const J_
+                = ((JA != nullptr) ? JA + (rocblas_stride(jid) * (4 * nb_max * nb_max)) : nullptr);
 
             auto const ldj = (2 * nb_max);
             auto J = [=](auto i, auto j) -> T& { return (J_[i + j * ldj]); };
@@ -1647,7 +1648,7 @@ ROCSOLVER_KERNEL void syevj_offd_rotate_org(const bool skip_block,
 
     // array pointers
     T* A = load_ptr_batch<T>(AA, bid, shiftA, strideA);
-    T* J = JA + (jid * 4 * nb_max * nb_max);
+    T* J = JA + (rocblas_stride(jid) * 4 * nb_max * nb_max);
 
     // apply J to the current block
     if(!APPLY_LEFT)
@@ -1777,7 +1778,7 @@ ROCSOLVER_KERNEL void syevj_offd_rotate(const bool skip_block,
             auto const ncolsJ = nrowsJ;
 
             auto const jid = ipair + bid * half_blocks;
-            T const* const __restrict__ J_ = JA + (jid * 4 * nb_max * nb_max);
+            T const* const __restrict__ J_ = JA + (rocblas_stride(jid) * 4 * nb_max * nb_max);
 
             // ---------------------------------
             // store J into shared memory only if
@@ -2017,7 +2018,7 @@ ROCSOLVER_KERNEL void syevj_calc_norm(const rocblas_int n,
     rocblas_int i, j;
 
     // array pointers
-    T* Acpy = AcpyA + bid * n * n;
+    T* Acpy = AcpyA + rocblas_stride(bid) * n * n;
 
     // shared memory
     extern __shared__ double lmem[];
@@ -2077,7 +2078,7 @@ ROCSOLVER_KERNEL void syevj_finalize(const rocblas_esort esort,
     // array pointers
     T* A = load_ptr_batch<T>(AA, bid, shiftA, strideA);
     S* W = WW + bid * strideW;
-    T* Acpy = AcpyA + bid * n * n;
+    T* Acpy = AcpyA + rocblas_stride(bid) * n * n;
 
     // finalize outputs
     if(tid == 0)

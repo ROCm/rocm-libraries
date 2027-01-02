@@ -94,6 +94,11 @@ ROCSOLVER_BEGIN_NAMESPACE
 // ---------------------------------------------------------
 // explicitly check for valid grid and block in launch
 // configuration
+//
+// HIP has no limit on the total number of threads. The limit on
+// x * y is for kernels that use one thread for each element of a
+// matrix and a 32-bit element index. The matrices of a batch (z)
+// have separate pointers, thus z does not count.
 // ---------------------------------------------------------
 #ifdef NDEBUG
 
@@ -114,9 +119,8 @@ ROCSOLVER_BEGIN_NAMESPACE
         bool const isvalid_block = (1 <= block_.x) && (block_.x <= 1024) && (1 <= block_.y)         \
             && (block_.y <= 1024) && (1 <= block_.z) && (block_.z <= 1024)                          \
             && ((block_.x * block_.y * block_.z) <= 1024);                                          \
-        bool const isvalid_threads = (((long)grid_.x) * ((long)grid_.y) * ((long)grid_.z)           \
-                                          * ((long)block_.x) * ((long)block_.y) * ((long)block_.z)  \
-                                      <= INT32_MAX);                                                \
+        bool const isvalid_threads                                                                  \
+            = (((size_t)grid_.x) * grid_.y * block_.x * block_.y <= INT32_MAX);                     \
         bool const isvalid_config = (isvalid_grid && isvalid_block && isvalid_threads);             \
         if(!isvalid_config)                                                                         \
         {                                                                                           \
@@ -142,9 +146,8 @@ ROCSOLVER_BEGIN_NAMESPACE
         bool const isvalid_block = (1 <= block_.x) && (block_.x <= 1024) && (1 <= block_.y)         \
             && (block_.y <= 1024) && (1 <= block_.z) && (block_.z <= 1024)                          \
             && ((block_.x * block_.y * block_.z) <= 1024);                                          \
-        bool const isvalid_threads = (((long)grid_.x) * ((long)grid_.y) * ((long)grid_.z)           \
-                                          * ((long)block_.x) * ((long)block_.y) * ((long)block_.z)  \
-                                      <= INT32_MAX);                                                \
+        bool const isvalid_threads                                                                  \
+            = (((size_t)grid_.x) * grid_.y * block_.x * block_.y <= INT32_MAX);                     \
         bool const isvalid_config = (isvalid_grid && isvalid_block && isvalid_threads);             \
         if(!isvalid_config)                                                                         \
         {                                                                                           \
