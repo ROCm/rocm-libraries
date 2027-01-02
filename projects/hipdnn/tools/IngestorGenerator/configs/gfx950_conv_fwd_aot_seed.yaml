@@ -43,6 +43,7 @@ engine:
   - waves_per_eu
   - group_merge
   - split_c
+  - runtime_pad
   - prefetch_rows
   - w_fold
   heuristic: native
@@ -216,6 +217,10 @@ kmd_fields:
   type: int
   default_value: 1
   builder_default: true
+- name: runtime_pad
+  type: int
+  default_value: 0
+  builder_default: true
 - name: prefetch_rows
   type: int
   default_value: 0
@@ -284,6 +289,7 @@ specialization:
   - waves_per_eu
   - group_merge
   - split_c
+  - runtime_pad
   - prefetch_rows
   - w_fold
   matcher_only_fields: []
@@ -394,6 +400,8 @@ specialization:
       field: group_merge
     split_c:
       field: split_c
+    runtime_pad:
+      field: runtime_pad
     prefetch_rows:
       field: prefetch_rows
     w_fold:
