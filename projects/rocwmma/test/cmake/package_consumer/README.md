@@ -76,13 +76,13 @@ class and variable traits. The standard class traits must match the expected
 compatibility mode. Standard-library variable templates can bypass class
 specializations, so their answers are not asserted.
 
-The expected rocWMMA 3.0 default comes from a HIP compiler probe that attempts to
-specialize the standard traits without including rocWMMA. The probe treats the
-prohibition diagnostic as an error even when compiler flags suppress it. A
-separate control probe verifies that standard traits compile at all. This avoids
-deriving the expectation from the implementation being tested or duplicating its
-compiler/STL version checks. On an STL that prohibits specialization, the default
-must be off and the explicit-on positive target is unavailable. Configuration
+In rocWMMA 4.0 the default is off on every toolchain. Whether the explicit-on
+target is built comes from a HIP compiler probe that attempts to specialize the
+standard traits without including rocWMMA. The probe treats the prohibition
+diagnostic as an error even when compiler flags suppress it. A separate control
+probe verifies that standard traits compile at all. This avoids deriving the
+expectation from the implementation being tested. On an STL that prohibits
+specialization, the explicit-on positive target is unavailable. Configuration
 prints which targets will be built.
 
 These checks detect a lost legacy specialization and an incorrect shipped

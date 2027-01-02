@@ -5,6 +5,16 @@ Documentation for rocWMMA is available at
 
 ## Unreleased
 
+### Changed
+
+* rocWMMA 4.0.0 no longer specializes `std::is_arithmetic`, `std::is_floating_point`, or `std::is_signed` for the FP8/BF8 types and XF32 by default on any toolchain. The `std::` class traits are now false for these types. Use the corresponding `rocwmma::` traits to keep their classification, overload selection, and negative input generation. See the [migration guide](docs/conceptual/migration-guide.rst).
+
+### Upcoming changes
+
+* In rocWMMA 4.0.0, `ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS=1` remains a deprecated, temporary opt-in on standard libraries that accept the specializations. It does not repair standard `_v` implementations that bypass class traits. rocWMMA 5.0.0 is planned to remove it.
+
+## rocWMMA 3.0.0 for ROCm 10.4
+
 ### Added
 
 * Added gfx1251 wave32 WMMA support, including native FP64 16x16x4 operations and repeated operations for larger K, with target detection, sample support, and focused validation tests.
