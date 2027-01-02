@@ -29971,6 +29971,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(rocsolver_sgetrs(
         (rocblas_handle)handle, hipblasConvertOperation(trans), n, nrhs, A, lda, ipiv, B, ldb)));
 }
@@ -30012,6 +30015,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(rocsolver_dgetrs(
         (rocblas_handle)handle, hipblasConvertOperation(trans), n, nrhs, A, lda, ipiv, B, ldb)));
 }
@@ -30052,6 +30058,9 @@ try
         *info = -8;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_cgetrs((rocblas_handle)handle,
@@ -30101,6 +30110,9 @@ try
         *info = -8;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_zgetrs((rocblas_handle)handle,
@@ -30154,6 +30166,9 @@ try
         *info = -10;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_sgetrs_batched((rocblas_handle)handle,
@@ -30209,6 +30224,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_dgetrs_batched((rocblas_handle)handle,
                                                       hipblasConvertOperation(trans),
@@ -30263,6 +30281,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_cgetrs_batched((rocblas_handle)handle,
                                                       hipblasConvertOperation(trans),
@@ -30316,6 +30337,9 @@ try
         *info = -10;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_zgetrs_batched((rocblas_handle)handle,
@@ -30374,6 +30398,9 @@ try
         *info = -13;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_sgetrs_strided_batched((rocblas_handle)handle,
@@ -30434,6 +30461,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_dgetrs_strided_batched((rocblas_handle)handle,
                                                               hipblasConvertOperation(trans),
@@ -30493,6 +30523,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_cgetrs_strided_batched((rocblas_handle)handle,
                                                               hipblasConvertOperation(trans),
@@ -30551,6 +30584,9 @@ try
         *info = -13;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_zgetrs_strided_batched((rocblas_handle)handle,
@@ -30722,6 +30758,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_sgeqrf((rocblas_handle)handle, m, n, A, lda, tau)));
 }
@@ -30754,6 +30793,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_dgeqrf((rocblas_handle)handle, m, n, A, lda, tau)));
 }
@@ -30785,6 +30827,9 @@ try
         *info = -5;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_cgeqrf((rocblas_handle)handle,
@@ -30822,6 +30867,9 @@ try
         *info = -5;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_zgeqrf((rocblas_handle)handle,
@@ -30864,6 +30912,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(
         rocsolver_sgeqrf_ptr_batched((rocblas_handle)handle, m, n, A, lda, tau, batch_count)));
 }
@@ -30899,6 +30950,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(
         rocsolver_dgeqrf_ptr_batched((rocblas_handle)handle, m, n, A, lda, tau, batch_count)));
 }
@@ -30933,6 +30987,9 @@ try
         *info = -7;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_cgeqrf_ptr_batched((rocblas_handle)handle,
@@ -30974,6 +31031,9 @@ try
         *info = -7;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_zgeqrf_ptr_batched((rocblas_handle)handle,
@@ -31019,6 +31079,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(rocsolver_sgeqrf_strided_batched(
         (rocblas_handle)handle, m, n, A, lda, strideA, tau, strideT, batch_count)));
 }
@@ -31056,6 +31119,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(rocsolver_dgeqrf_strided_batched(
         (rocblas_handle)handle, m, n, A, lda, strideA, tau, strideT, batch_count)));
 }
@@ -31092,6 +31158,9 @@ try
         *info = -9;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_cgeqrf_strided_batched((rocblas_handle)handle,
@@ -31137,6 +31206,9 @@ try
         *info = -9;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_zgeqrf_strided_batched((rocblas_handle)handle,
@@ -31191,6 +31263,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(rocsolver_sgels((rocblas_handle)handle,
                                                                      hipblasConvertOperation(trans),
                                                                      m,
@@ -31242,6 +31317,9 @@ try
         *info = -10;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(rocsolver_dgels((rocblas_handle)handle,
                                                                      hipblasConvertOperation(trans),
@@ -31295,6 +31373,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(rocsolver_cgels((rocblas_handle)handle,
                                                                      hipblasConvertOperation(trans),
                                                                      m,
@@ -31346,6 +31427,9 @@ try
         *info = -10;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(hipblasConvertStatus(rocsolver_zgels((rocblas_handle)handle,
                                                                      hipblasConvertOperation(trans),
@@ -31402,6 +31486,9 @@ try
         *info = -11;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_sgels_batched((rocblas_handle)handle,
@@ -31460,6 +31547,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_dgels_batched((rocblas_handle)handle,
                                                      hipblasConvertOperation(trans),
@@ -31517,6 +31607,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_cgels_batched((rocblas_handle)handle,
                                                      hipblasConvertOperation(trans),
@@ -31573,6 +31666,9 @@ try
         *info = -11;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_zgels_batched((rocblas_handle)handle,
@@ -31633,6 +31729,9 @@ try
         *info = -13;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_sgels_strided_batched((rocblas_handle)handle,
@@ -31695,6 +31794,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_dgels_strided_batched((rocblas_handle)handle,
                                                              hipblasConvertOperation(trans),
@@ -31756,6 +31858,9 @@ try
     else
         *info = 0;
 
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
+
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_cgels_strided_batched((rocblas_handle)handle,
                                                              hipblasConvertOperation(trans),
@@ -31816,6 +31921,9 @@ try
         *info = -13;
     else
         *info = 0;
+
+    if(*info != 0)
+        return HIPBLAS_STATUS_INVALID_VALUE;
 
     return HIPBLAS_DEMAND_ALLOC(
         hipblasConvertStatus(rocsolver_zgels_strided_batched((rocblas_handle)handle,
