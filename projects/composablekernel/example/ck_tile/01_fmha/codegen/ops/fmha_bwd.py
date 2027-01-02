@@ -7,7 +7,7 @@ import itertools
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Tuple, Dict, Literal, Any
+from typing import List, Tuple, Dict, Literal, Any, Optional
 
 from codegen.arch import ArchTrait, get_factories_for_targets
 from codegen.cmake_config import GEN_DIR
@@ -318,6 +318,30 @@ FMHA_BWD_API_INNER_DISPATCH_LAUNCHER = """
 M0_1D = 64
 
 
+@dataclass(frozen=True)
+class MinGridPerCu:
+    """Dispatch only when batch * nhead_q >= num/den workgroups per CU of the running device,
+    scaled by clamp(seqlen_k - k_lo, 0, k_hi - k_lo) / (k_hi - k_lo)."""
+
+    num: int
+    den: int
+    k_lo: int
+    k_hi: int
+
+    def __post_init__(self):
+        assert self.num > 0 and self.den > 0 and 0 <= self.k_lo < self.k_hi, self
+
+    @property
+    def name(self) -> str:
+        return (
+            f"{self.num / self.den:g}".replace(".", "p") + f"k{self.k_lo}to{self.k_hi}"
+        )
+
+
+# One workgroup per (batch, head): 2.75 workgroups per CU from seqlen_k 768, none at 128 or below.
+GFX950_DECODE_MIN_GRID = MinGridPerCu(11, 4, 128, 768)
+
+
 # GEMM0: Q@K=S^T
 # GEMM1: P^T@dO^T=dV(This was chosen as G1 to match fwd, but N1 must be equal to headdim_v)
 # GEMM2: dO@V=dP^T(This was chosen as G2 because of the calculation order)
@@ -355,6 +379,7 @@ class FmhaBwdDQDKDVTileSize:
     dispatch_max_seq_q: int = 0
     dispatch_max_seq_k: int = 0
     dispatch_min_grid: int = 0
+    dispatch_min_grid_per_cu: Optional[MinGridPerCu] = None
     allow_mask: bool = False
     tdm_kr_ktr: bool = False
     qdo_slots: int = 0
@@ -374,6 +399,11 @@ class FmhaBwdDQDKDVTileSize:
             + (f"_q{self.qdo_slots}" if self.qdo_slots else "")
             + (f"_dmaxk{self.dispatch_max_seq_k}" if self.dispatch_max_seq_k else "")
             + (f"_dmingrid{self.dispatch_min_grid}" if self.dispatch_min_grid else "")
+            + (
+                f"_dmingridcu{self.dispatch_min_grid_per_cu.name}"
+                if self.dispatch_min_grid_per_cu
+                else ""
+            )
             + ("_tdm" if self.tdm_kr_ktr else "")
         )
 
@@ -556,9 +586,9 @@ class KernelComponentFactoryGfx950(KernelComponentFactoryGfx9):
                 FmhaBwdDQDKDVTileSize( 32, 128, 128,  32, 128,  32,  32, 128, 128, 1, 4, 1, 4, 1, 1, 1, 4, 1, 16, 16, 32, 16, 16, 32, 1),
                 FmhaBwdDQDKDVTileSize( 16, 192, 128,  16, 128,  16,  32, 128, 128, 1, 4, 1, 4, 1, 1, 1, 4, 1, 16, 16, 32, 16, 16, 16, 1),
                 # FmhaBwdDQDKDVTileSize( 32,  32,  64, 32,  64, 32, 32,  64,  64, 1, 1, 1, 1, 1, 1, 1, 1, 1, 16, 16, 32, 16, 16, 32, 1, 32),
-                FmhaBwdDQDKDVTileSize( 32,  16,  64,  32,  64,  32,  16,  64,  64, 1, 1, 1, 1, 1, 1, 1, 1, 1, 16, 16, 32, 16, 16, 16, 2, 32),
+                FmhaBwdDQDKDVTileSize( 32,  16,  64,  32,  64,  32,  16,  64,  64, 1, 1, 1, 1, 1, 1, 1, 1, 1, 16, 16, 32, 16, 16, 16, 2, 32, dispatch_min_grid_per_cu=GFX950_DECODE_MIN_GRID),
                 # FmhaBwdDQDKDVTileSize( 16, 32, 128, 16, 128, 16, 32, 128, 128, 1, 1, 1, 1, 1, 1, 1, 1, 1, 16, 16, 32, 16, 16, 16, 1, 16),
-                FmhaBwdDQDKDVTileSize( 16,  16, 128,  16, 128,  16,  16, 128, 128, 1, 1, 1, 1, 1, 1, 1, 1, 1, 16, 16, 32, 16, 16, 16, 2, 16),
+                FmhaBwdDQDKDVTileSize( 16,  16, 128,  16, 128,  16,  16, 128, 128, 1, 1, 1, 1, 1, 1, 1, 1, 1, 16, 16, 32, 16, 16, 16, 2, 16, dispatch_min_grid_per_cu=GFX950_DECODE_MIN_GRID),
             ])  # fmt: skip
         return results
 
@@ -978,6 +1008,12 @@ class FmhaBwdApiTrait:
             cond += f" && (t.{prefix}seqlen_k <= {self.tile.dispatch_max_seq_k})"
         if self.tile.dispatch_min_grid != 0:
             cond += f" && (t.batch * t.nhead_q >= {self.tile.dispatch_min_grid})"
+        g = self.tile.dispatch_min_grid_per_cu
+        if g is not None:
+            span = g.k_hi - g.k_lo
+            cus = "static_cast<long long>(ck_tile::get_num_cus())"
+            k = f"ck_tile::min(ck_tile::max(t.{prefix}seqlen_k - {g.k_lo}, 0), {span})"
+            cond += f" && ({g.den * span}LL * t.batch * t.nhead_q >= {g.num}LL * {cus} * {k})"
         return cond
 
     @property

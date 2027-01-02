@@ -329,6 +329,7 @@ class TestFmhaBwdReceipt4Deterministic(unittest.TestCase):
                         and t.tile.seq_q_limit == 0
                         and not t.tile.dispatch_max_seq_k
                         and not t.tile.dispatch_min_grid
+                        and not t.tile.dispatch_min_grid_per_cu
                         and t.extra_cond == ""
                     ):
                         fallbacks[key(t)] += 1
