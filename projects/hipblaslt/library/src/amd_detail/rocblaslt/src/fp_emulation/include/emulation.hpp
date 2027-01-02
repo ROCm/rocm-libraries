@@ -291,6 +291,20 @@ bool fixedPointEmulationWouldApply(const _rocblaslt_handle*       h,
                                    int64_t                        k,
                                    int32_t                        batch_count);
 
+/* Returns true when the matmul descriptor and batch mode allow the emulation
+ * path at all.  rocblaslt_matmul_impl only emulates a plain GEMM:
+ *   - default epilogue (no activation, no bias, no auxiliary output E),
+ *   - host pointer mode (host alpha/beta scalars, no alpha vector),
+ *   - strided (not pointer-array) batch mode.
+ * Bias and E are only read when the epilogue enables them, and the alpha
+ * vector only in an alpha-vector pointer mode, so these three descriptor
+ * fields decide eligibility without the per-call pointers.  Callers that
+ * report an emulation workspace (hipblasLtMatmulAlgoGetHeuristic) must use
+ * the same check as the dispatch so they never size a path that is not run.
+ * desc may be nullptr, which is treated as not eligible.                    */
+bool fixedPointEmulationDescriptorEligible(const _rocblaslt_matmul_desc* desc,
+                                           hipblasLtBatchMode_t          batch_mode);
+
 /* Returns the workspace size in bytes for the given problem and input type.
  * Always uses S_MAX (= 20) moduli for the layout (always ADP mode).
  * When decision.workspace_bytes != ~size_t{0}, the returned size is capped at

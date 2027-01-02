@@ -156,12 +156,16 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     // On success the emulated result is returned directly; the native path
     // is used as fall-back when emulation returns non-success.
     // -----------------------------------------------------------------------
-    if(bias          == nullptr
+    // The descriptor-level conditions (epilogue, pointer mode, batch mode) are
+    // shared with hipblasLtMatmulAlgoGetHeuristic through
+    // fixedPointEmulationDescriptorEligible, so the heuristic only reports an
+    // emulation workspace for calls that this dispatch can emulate.  bias, E
+    // and scaleAlphaVec are already null when the descriptor is eligible; the
+    // pointer checks are kept as a defensive guard.
+    if(fixedPointEmulationDescriptorEligible(matmul_descr, batch_mode)
+       && bias          == nullptr
        && scaleAlphaVec == nullptr
-       && E             == nullptr
-       && !matmul_descr->pointermode
-       && epilogue      == ROCBLASLT_EPILOGUE_DEFAULT
-       && batch_mode    == HIPBLASLT_BATCH_MODE_STRIDED)
+       && E             == nullptr)
     {
         FixedPointEmulationSettings emulDecision
             = fixedPointEmulationDecision(handle,
