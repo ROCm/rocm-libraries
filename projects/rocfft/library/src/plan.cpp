@@ -876,6 +876,7 @@ static std::unique_ptr<ExecPlan> transpose_brick(int                        loca
         return execPlanMultiItem;
 
     rocfft_scoped_device dev(location.device);
+    execPlan.rootPlan->getLeafNode().BuildKernelView();
     execPlan.rootPlan->CreateDevKernelArgs();
 
     execPlan.rootPlan->comments.emplace_back(std::move(description));
@@ -5473,7 +5474,7 @@ void TreeNode::DetermineBufferMemory(size_t& tmpBufSize,
             = blue && blue->get_conv_buf_layout(io_data_label::OUTPUT)
                   ? blue->get_conv_buf_layout(io_data_label::OUTPUT)->buffer_element_count()
                         + (obOut == OB_TEMP_BLUESTEIN ? blue->get_padded_length() : 0)
-                  : compute_ptrdiff(outputLength, outStride, batch, oDist);
+                  : getLeafNode().GetKernelView().output_elements;
 
         if(scheme == CS_KERNEL_CHIRP && blue)
             chirpSize = std::max(blue->get_padded_length(), chirpSize);
@@ -6070,8 +6071,8 @@ std::unique_ptr<SchemeTree>
         execPlan.solution_kernels.push_back(kernel_node.kernel_key);
         curScheme->numKernels = 1;
 
-        // Keep the references, and after buffer-assignment and collapse-batch-dim,
-        // we can save some info back to the kernel-configurations
+        // Keep the references, so we can save the prepared kernel geometry
+        // back to the kernel configurations after buffer assignment.
         if(TuningBenchmarker::GetSingleton().IsProcessingTuning())
         {
             execPlan.sol_kernel_configs.push_back(&(kernel_node.kernel_key.kernel_config));
@@ -6177,8 +6178,8 @@ void ProcessNode(ExecPlan& execPlan)
     // add padding if necessary
     policy.PadPlan(execPlan);
 
-    // Collapse high dims on leaf nodes where possible
-    execPlan.rootPlan->CollapseContiguousDims();
+    for(auto* node : execPlan.execSeq)
+        node->getLeafNode().BuildKernelView();
 
     // Check the buffer, param and tree integrity, Note we do this after fusion
     // rootScheme might be nullptr and solution_kernels might be empty (when no solution)

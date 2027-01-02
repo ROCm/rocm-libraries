@@ -28,6 +28,7 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -134,6 +135,8 @@ struct data_set_t
      * @param[in] strides in-buffer strides associated with all length axes.
      * @param[in] batch span of the logical index range along its batch axis.
      * @param[in] distance in-buffer stride associated with the batch axis.
+     * @param[in] batch_rank total batch rank, including any trailing axes in
+     * `lengths`/`strides` and the final `batch`/`distance` axis.
      * 
      * @throw An `std::invalid_argument` is thrown if `lengths` or `strides`
      * are empty or have different sizes.
@@ -141,7 +144,8 @@ struct data_set_t
     static data_set_t full_range(const std::vector<size_t>& lengths,
                                  const std::vector<size_t>& strides,
                                  size_t                     batch,
-                                 size_t                     distance);
+                                 size_t                     distance,
+                                 size_t                     batch_rank = 1);
 
     /**
      * @return The number of length axes.
@@ -350,6 +354,31 @@ struct data_set_t
     bool has_representable_buffer_size() const;
 
     /**
+     * @return The largest in-buffer position (in elements, relative to the start of the
+     * buffer holding it, offsets included) of an element of the data set, over all its
+     * parts (see `data_part`), i.e., the maximum over all parts of
+     * `get_offset(part) + sum_d (span_d - 1) * stride_d` (equivalently, the maximum over
+     * parts of `buffer_element_count(part) - 1`). Lower bounds do not contribute: as for
+     * `buffer_element_count`, the logical range's first element sits at
+     * `get_offset(part)`. `max_offset() - get_offset(part)` is thus the largest index
+     * reached relative to the start of part `part`, for any part.
+     * @note Computed in `size_t`, so values above 32-bit limits are represented exactly
+     * (wrap-around beyond `size_t` is not detected).
+     * @throw An `std::logic_error` is thrown if the logical index range is empty
+     * (see `is_empty`) or if the array type is unset.
+     */
+    size_t max_offset() const;
+
+    /**
+     * @return The largest in-buffer stride (in elements) over all axes, length and batch
+     * axes alike, including axes of unit or zero logical span (their strides are still
+     * well-defined values a kernel may be given). `0` if the object has no axis.
+     * @note Not bounded by `max_offset`: the stride of a unit-span axis may be arbitrarily
+     * large without contributing to any position.
+     */
+    size_t max_stride() const;
+
+    /**
      * @param[in] new_array_type array type to be given to the returned object.
      * @return A copy of this object relabeled with `new_array_type`. Only relabeling
      * is supported, i.e., the array type must be unchanged or switch between the
@@ -439,6 +468,56 @@ struct data_set_t
      */
     static data_set_t make_contiguous_intersection_of(const data_set_t& first,
                                                       const data_set_t& second);
+
+    /**
+     * @brief Merges batch axes of all `data_sets` simultaneously, as long as some
+     * pair of batch axes can be merged into one in every data set.
+     *
+     * Any pair of batch axes `(a, b)` is considered, regardless of their positions.
+     * In a given data set, `a` may be merged as the outer axis over the inner axis
+     * `b` iff `stride(a) == stride(b) * span(b)` or `a` is trivial (unit span and
+     * zero lower bound). The merge is done iff it is valid with the same outer/inner
+     * roles in every data set and neither axis is a length axis of the embedding
+     * data set of any (embedded) data set. The merged axis has `b`'s stride, the
+     * span `span(a) * span(b)` and the lower bound `lower(b) + span(b) * lower(a)`,
+     * which keeps the in-buffer location of every logical element unchanged (partial
+     * ranges included). It takes the position of the higher-indexed axis of the pair
+     * and the other one is erased (embedding maps are updated accordingly). Merging
+     * is repeated until no pair can be merged. Length axes are never modified.
+     *
+     * @param[in] data_sets data sets that must all be dimensionally consistent
+     * with one another and have the same spans along all batch axes.
+     * @return The compressed data sets, in the order of `data_sets` (empty if
+     * `data_sets` is empty).
+     *
+     * @throw An `std::invalid_argument` is thrown if `data_sets` are not dimensionally
+     * consistent with one another or have different spans along any batch axis.
+     */
+    static std::vector<data_set_t>
+        compress_batch_axes_consistently_in(std::vector<data_set_t> data_sets);
+
+    /**
+     * @brief Merges length axes of all `data_sets` simultaneously, as long as some
+     * pair of length axes can be merged into one in every data set.
+     *
+     * Same as `compress_batch_axes_consistently_in` with the roles of length and
+     * batch axes swapped: only length axes are merged (with the same rules) and
+     * batch axes are never modified. Unlike batch axes, length axes may have
+     * different spans across `data_sets` (e.g., real vs. complex data): a pair of
+     * length axes is merged only if both have the same spans in every data set.
+     * Length axes of an embedded data set are length axes of its embedding data
+     * set, so they are never merged.
+     *
+     * @param[in] data_sets data sets that must all be dimensionally consistent
+     * with one another.
+     * @return The compressed data sets, in the order of `data_sets` (empty if
+     * `data_sets` is empty).
+     *
+     * @throw An `std::invalid_argument` is thrown if `data_sets` are not dimensionally
+     * consistent with one another.
+     */
+    static std::vector<data_set_t>
+        compress_length_axes_consistently_in(std::vector<data_set_t> data_sets);
 
     /**
      * @param[in] other data set against which ranks are to be compared
@@ -625,6 +704,14 @@ private:
     // Stores the underlying value of `p`; used by friends.
     void set_precision(rocfft_precision p);
 
+    // The legacy kernel ABI used packed output spans to test collapse, permitting
+    // unequal spans only when the merge did not change the shared final batch count.
+    static void compress_batch_axes_consistently_in(std::span<data_set_t> data_sets,
+                                                    bool                  legacy_packed_spans);
+    static void compress_axes_consistently_in(std::span<data_set_t> data_sets,
+                                              bool                  length_axes,
+                                              bool                  legacy_packed_spans = false);
+
     /**
      * @brief Sets the array type of the data set.
      * @throw An `std::invalid_argument` is thrown (and nothing is modified) if
@@ -757,6 +844,8 @@ private:
     friend struct NodeMetaData;
     // Temporary friend so Bluestein convolution-buffer layouts are typed.
     friend class CC1DNode;
+    // LeafNode builds its kernel-only layouts from legacy length/stride members.
+    friend class LeafNode;
     // rocfft-internal-test drives private members directly (see tests/data_set_test_access.h),
     // e.g., reorder_length_axes, or setting array types and precisions as friends do.
     friend struct data_set_test_access;

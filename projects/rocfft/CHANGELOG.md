@@ -9,6 +9,7 @@ Documentation for rocFFT is available at
 
 * The planner tracks each node's input and output axes in the same order. Transposes are
   represented by output strides, and existing solution-map keys remain compatible.
+* Leaf kernels use a separate view for compressed batch axes instead of rewriting the planning tree.
 
 ### Optimized
 
