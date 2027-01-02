@@ -221,26 +221,38 @@ BatchedGemmKernelConfig.name = property(_batched_name)  # type: ignore[assignmen
 # ============================================================================
 
 
+_BATCH_STRIDES = ("batch_stride_A", "batch_stride_B", "batch_stride_C")
+
+
 @dataclass
 class BatchedGemmProblem:
-    """A batched GEMM problem: C[b,M,N] = A[b,M,K] @ B[b,K,N] for b in [0,batch)."""
+    """A batched GEMM problem: C[b,M,N] = A[b,M,K] @ B[b,K,N] for b in [0,batch).
+
+    Batch strides are optional and measured in elements. ``None`` means packed.
+    A batch stride of 0 shares one A or B matrix across the batch.
+    """
 
     batch_count: int
     M: int
     N: int
     K: int
+    batch_stride_A: Optional[int] = None
+    batch_stride_B: Optional[int] = None
+    batch_stride_C: Optional[int] = None
 
     @property
     def flops(self) -> float:
         return 2.0 * self.batch_count * self.M * self.N * self.K
 
     def to_dict(self) -> Dict[str, int]:
-        return {
+        d = {
             "batch_count": self.batch_count,
             "M": self.M,
             "N": self.N,
             "K": self.K,
         }
+        d.update({k: getattr(self, k) for k in _BATCH_STRIDES if getattr(self, k) is not None})
+        return d
 
     @classmethod
     def from_dict(cls, d: Dict[str, int]) -> "BatchedGemmProblem":
@@ -249,6 +261,7 @@ class BatchedGemmProblem:
             M=int(d["M"]),
             N=int(d["N"]),
             K=int(d["K"]),
+            **{k: int(d[k]) for k in _BATCH_STRIDES if d.get(k) is not None},
         )
 
 
@@ -362,9 +375,9 @@ class BatchedGemmDispatcherLib:
         stride_A: int = 0,
         stride_B: int = 0,
         stride_C: int = 0,
-        batch_stride_A: int = 0,
-        batch_stride_B: int = 0,
-        batch_stride_C: int = 0,
+        batch_stride_A: int = -1,
+        batch_stride_B: int = -1,
+        batch_stride_C: int = -1,
         warmup: int = 50,
         repeat: int = 100,
         flush_cache: bool = True,
@@ -396,6 +409,21 @@ class BatchedGemmDispatcherLib:
 
     def cleanup(self) -> None:
         self._lib.dispatcher_cleanup()
+
+
+def _resolve_batch_stride(name: str, given: Optional[int], pad: int, slab: int) -> int:
+    """Batch stride of operand ``name``: the problem's, else the packed slab plus ``pad``."""
+    if pad < 0:
+        raise ValueError(f"batch_pad_{name}={pad} must be non-negative")
+    if given is None:
+        return slab + int(pad)
+    if pad:
+        raise ValueError(
+            f"batch_pad_{name} cannot be combined with the problem's batch_stride_{name}"
+        )
+    if given < 0:
+        raise ValueError(f"batch_stride_{name}={given} must be non-negative")
+    return int(given)
 
 
 # ============================================================================
@@ -449,12 +477,14 @@ class GpuBatchedGemmRunner:
 
         ``k_batch`` selects split-K (default 1 == no split, matching Old-TE).
 
-        ``batch_pad_{A,B,C}`` add padding elements between consecutive per-batch
-        slabs so the batch stride is NON-packed
-        (batch_stride = packed_slab + pad). When any pad is > 0 the host buffer
-        is over-allocated to slab*batch + pad*(batch) and each logical slab is
-        scattered into its padded slot, exercising the batch_stride path in the
-        .so (B2). With all pads 0 this is the packed case (batch stride 0).
+        Matrices are packed by default. ``batch_pad_{A,B,C}`` adds a gap in
+        elements between consecutive matrices, with no padding after the last.
+        Alternatively, set the operand's batch stride directly in ``problem``.
+        Do not specify both a stride and nonzero padding for the same operand.
+
+        Each host buffer spans ``(batch_count - 1) * batch_stride + matrix_size``
+        elements. A batch stride of 0 shares one input matrix across the batch:
+        pass A as ``(1, M, K)`` or B as ``(1, K, N)``.
 
         ``warmup/repeat/flush_cache/rotating_count`` are threaded into the .so's
         stream_config so timing matches the Tile Engine batched_gemm profiler
@@ -462,15 +492,11 @@ class GpuBatchedGemmRunner:
         """
         batch, M, N, K = problem.batch_count, problem.M, problem.N, problem.K
 
-        # E: validate the logical tensor shapes BEFORE any layout transform. The
-        # C bridge copies batch*M*K (A) and batch*K*N (B) elements verbatim from
-        # the host pointers regardless of the actual NumPy allocation, so a
-        # smaller same-rank input would trigger an out-of-bounds host read. A/B
-        # are always passed in logical (batch, M, K) / (batch, K, N) order (the
-        # column-major transpose below happens after this check), so validate
-        # against those shapes up front.
-        expected_A = (batch, M, K)
-        expected_B = (batch, K, N)
+        # Validate logical shapes before any layout transform. The bridge derives
+        # copy sizes from dimensions and strides, not the NumPy buffer sizes.
+        # A shared input supplies one matrix; other inputs supply one per batch item.
+        expected_A = (1 if problem.batch_stride_A == 0 else batch, M, K)
+        expected_B = (1 if problem.batch_stride_B == 0 else batch, K, N)
         if A.shape != expected_A:
             raise ValueError(
                 f"A has shape {A.shape}, expected logical (batch, M, K) "
@@ -509,23 +535,23 @@ class GpuBatchedGemmRunner:
         slab_B = K * N
         slab_C = M * N
 
-        if batch_pad_A or batch_pad_B or batch_pad_C:
-            # NON-PACKED (B2): interleave a padding gap between per-batch slabs.
-            # Batch stride = packed slab + pad; host buffer is over-allocated to
-            # batch_stride * batch and each slab is copied into its slot. The .so
-            # sizes its device allocation from the same batch stride.
-            bsa = slab_A + int(batch_pad_A)
-            bsb = slab_B + int(batch_pad_B)
-            bsc = slab_C + int(batch_pad_C)
+        problem_bs = (problem.batch_stride_A, problem.batch_stride_B, problem.batch_stride_C)
+        if batch_pad_A or batch_pad_B or batch_pad_C or any(s is not None for s in problem_bs):
+            # Place matrix b at b * batch_stride, using the explicit stride
+            # or the packed matrix size plus padding.
+            bsa = _resolve_batch_stride("A", problem.batch_stride_A, batch_pad_A, slab_A)
+            bsb = _resolve_batch_stride("B", problem.batch_stride_B, batch_pad_B, slab_B)
+            bsc = _resolve_batch_stride("C", problem.batch_stride_C, batch_pad_C, slab_C)
 
-            A_flat = A_h.reshape(batch, slab_A)
-            B_flat = B_h.reshape(batch, slab_B)
-            A_buf = np.zeros(bsa * batch, dtype=A_h.dtype)
-            B_buf = np.zeros(bsb * batch, dtype=B_h.dtype)
-            for b in range(batch):
+            A_flat = A_h.reshape(-1, slab_A)
+            B_flat = B_h.reshape(-1, slab_B)
+            A_buf = np.zeros((len(A_flat) - 1) * bsa + slab_A, dtype=A_h.dtype)
+            B_buf = np.zeros((len(B_flat) - 1) * bsb + slab_B, dtype=B_h.dtype)
+            for b in range(len(A_flat)):
                 A_buf[b * bsa : b * bsa + slab_A] = A_flat[b]
+            for b in range(len(B_flat)):
                 B_buf[b * bsb : b * bsb + slab_B] = B_flat[b]
-            C_buf = np.zeros(bsc * batch, dtype=c_np)
+            C_buf = np.zeros((batch - 1) * bsc + slab_C, dtype=c_np)
 
             status, time_ms = self.lib.run(
                 A_buf,
@@ -553,7 +579,7 @@ class GpuBatchedGemmRunner:
                 C_h[b] = C_buf[b * bsc : b * bsc + slab_C]
             C_h = C_h.reshape(C_shape)
         else:
-            # PACKED: batch strides default (0) -> kernel/.so derive them.
+            # PACKED: batch strides default (-1) -> the .so derives them.
             C_h = np.zeros(C_shape, dtype=c_np)
             status, time_ms = self.lib.run(
                 A_h,

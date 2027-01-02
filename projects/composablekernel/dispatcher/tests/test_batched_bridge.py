@@ -20,6 +20,7 @@ Run: python3 -m pytest tests/test_batched_bridge.py -v
 
 import ctypes
 import importlib.util
+import inspect
 import json
 import sys
 import unittest
@@ -148,6 +149,85 @@ class TestBatchedProblem(unittest.TestCase):
         self.assertEqual(back.batch_count, 3)
         self.assertEqual((back.M, back.N, back.K), (64, 48, 16))
 
+    def test_batch_strides_default_to_packed(self):
+        p = BatchedGemmProblem(batch_count=3, M=64, N=48, K=16)
+        self.assertIsNone(p.batch_stride_A)
+        self.assertEqual(set(p.to_dict()), {"batch_count", "M", "N", "K"})
+
+    def test_from_dict_reads_batch_strides_and_ignores_other_keys(self):
+        # A batch stride of 0 shares B across the batch.
+        d = {
+            "batch_count": 3, "M": 4, "N": 5, "K": 6,
+            "batch_stride_A": 24, "batch_stride_B": 0, "batch_stride_C": 20,
+        }
+        p = BatchedGemmProblem.from_dict({**d, "extra": "ignored"})
+        self.assertEqual((p.batch_stride_A, p.batch_stride_B, p.batch_stride_C), (24, 0, 20))
+        self.assertEqual(p.to_dict(), d)
+        self.assertEqual(BatchedGemmProblem.from_dict(p.to_dict()), p)
+
+
+class TestBatchedRunnerStrides(unittest.TestCase):
+    """The runner lays out A/B/C at the problem's batch strides (mocked .so)."""
+
+    BATCH, M, N, K = 3, 4, 5, 6
+
+    def _run(self, problem, A_batch, B_batch, **kw):
+        lib = mock.MagicMock(kernel_names=["gemm_fp16_rcr_compv3_batched"])
+        lib.run.return_value = (0, 1.0)
+        with mock.patch.object(
+            batched_gemm_utils, "BatchedGemmDispatcherLib", return_value=lib
+        ):
+            runner = GpuBatchedGemmRunner(Path("/nonexistent/batched.so"), "gfx942")
+            A = np.ones((A_batch, self.M, self.K), np.float32)
+            B = np.ones((B_batch, self.K, self.N), np.float32)
+            result = runner.run(A, B, problem, **kw)
+        # Resolve positional and keyword arguments using the real wrapper's defaults.
+        args, kwargs = lib.run.call_args
+        call = inspect.signature(BatchedGemmDispatcherLib.run).bind(lib, *args, **kwargs)
+        call.apply_defaults()
+        return result, call.arguments
+
+    def _problem(self, **strides):
+        return BatchedGemmProblem(batch_count=self.BATCH, M=self.M, N=self.N, K=self.K, **strides)
+
+    def test_packed_uses_default_batch_strides(self):
+        _, args = self._run(self._problem(), self.BATCH, self.BATCH)
+        self.assertEqual(args["batch_stride_A"], -1)
+        self.assertEqual(args["batch_stride_B"], -1)
+        self.assertEqual(args["batch_stride_C"], -1)
+
+    def test_shared_a_passes_one_slab_and_zero_stride(self):
+        result, args = self._run(self._problem(batch_stride_A=0), 1, self.BATCH)
+        self.assertEqual(args["A"].size, self.M * self.K)
+        self.assertEqual(args["batch_stride_A"], 0)
+        self.assertEqual(result.output.shape, (self.BATCH, self.M, self.N))
+
+    def test_shared_b_passes_one_slab_and_zero_stride(self):
+        _, args = self._run(self._problem(batch_stride_B=0), self.BATCH, 1)
+        self.assertEqual(args["B"].size, self.K * self.N)
+        self.assertEqual(args["batch_stride_B"], 0)
+
+    def test_gap_between_batches_scatters_slabs(self):
+        bsb = 2 * self.K * self.N
+        _, args = self._run(self._problem(batch_stride_B=bsb), self.BATCH, self.BATCH)
+        self.assertEqual(args["B"].size, (self.BATCH - 1) * bsb + self.K * self.N)
+        self.assertEqual(args["batch_stride_B"], bsb)
+
+    def test_shared_operand_needs_one_matrix(self):
+        with self.assertRaises(ValueError):
+            self._run(self._problem(batch_stride_A=0), self.BATCH, self.BATCH)
+
+    def test_pad_and_problem_stride_are_exclusive(self):
+        with self.assertRaises(ValueError):
+            self._run(self._problem(batch_stride_B=0), self.BATCH, 1, batch_pad_B=4)
+
+    def test_negative_pad_is_rejected(self):
+        # A pad of -slab would otherwise yield stride 0 and share the last matrix.
+        with self.assertRaises(ValueError):
+            self._run(self._problem(), self.BATCH, self.BATCH, batch_pad_A=-self.M * self.K)
+        with self.assertRaises(ValueError):
+            self._run(self._problem(), self.BATCH, self.BATCH, batch_pad_B=-self.K * self.N)
+
 
 class TestBatchedShippedConfigs(unittest.TestCase):
     """The configs/*.json the bridge codegens from must be well-formed sweeps."""
@@ -264,6 +344,15 @@ class TestBatchedAbiMarshalling(unittest.TestCase):
         self.assertEqual((args[6], args[7]), (2, 1))
         # flush_cache marshals to the int 1 (position 16), not the bool True.
         self.assertEqual(args[16], 1)
+
+    def test_run_defaults_batch_strides_to_packed_sentinel(self):
+        # -1 selects the packed slab in the .so; 0 means a shared A or B.
+        lib, fake = self._make_lib(status=0)
+        A = np.zeros((2, 2, 2), np.float16)
+        lib.run(A, A, A, M=2, N=2, K=2, batch_count=2)
+        self.assertEqual(fake.dispatcher_run_batched.call_args[0][11:14], (-1, -1, -1))
+        lib.run(A, A, A, M=2, N=2, K=2, batch_count=2, batch_stride_A=0)
+        self.assertEqual(fake.dispatcher_run_batched.call_args[0][11], 0)
 
     def test_run_forwards_nonzero_status(self):
         # A thin shim must surface the C error code verbatim (e.g. -2 launch).
