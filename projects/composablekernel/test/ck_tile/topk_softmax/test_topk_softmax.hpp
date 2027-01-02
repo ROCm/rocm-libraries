@@ -3,6 +3,8 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <random>
+#include <set>
 #include <time.h>
 
 #include "test_topk_softmax_api.hpp"
@@ -93,6 +95,28 @@ auto get_elimit<ck_tile::fp8_t>(std::string init_method)
     }
 }
 
+template <typename InputType, typename IndexType>
+bool check_tied_indices(const ck_tile::HostTensor<InputType>& x,
+                        const ck_tile::HostTensor<IndexType>& indices,
+                        const ck_tile::HostTensor<IndexType>& indices_ref,
+                        int row)
+{
+    const int experts = static_cast<int>(x.get_length(1));
+    const int topk    = static_cast<int>(indices.get_length(1));
+    std::set<IndexType> picked;
+    for(int i = 0; i < topk; i++)
+    {
+        const IndexType expert = indices(row, i);
+        if(expert < 0 || expert >= experts || !picked.insert(expert).second ||
+           x(row, expert) != x(row, indices_ref(row, i)))
+        {
+            printf("[%d] Index Error: out[%d] = %d\n", row, i, static_cast<int>(expert));
+            return false;
+        }
+    }
+    return true;
+}
+
 auto create_args(int argc, char* argv[])
 {
     ck_tile::ArgParser arg_parser;
@@ -108,7 +132,8 @@ auto create_args(int argc, char* argv[])
         .insert("kname", "0", "when set to 1 it will print kernel name")
         .insert("warmup", "5", "number of iterations before benchmark the kernel")
         .insert("repeat", "20", "number of iterations to benchmark the kernel")
-        .insert("activation", "softmax", "activation function to use: softmax or sigmoid");
+        .insert("activation", "softmax", "activation function to use: softmax or sigmoid")
+        .insert("ties", "0", "when set to 1 the experts of a row have tied inputs");
 
     bool result = arg_parser.parse(argc, argv);
     return std::make_tuple(result, arg_parser);
@@ -130,6 +155,7 @@ bool test_topk_softmax(ck_tile::ArgParser args)
     int warmup              = args.get_int("warmup");
     int repeat              = args.get_int("repeat");
     std::string activation  = args.get_str("activation");
+    bool ties               = args.get_bool("ties");
 
     if(stride_input < 0)
     {
@@ -160,6 +186,19 @@ bool test_topk_softmax(ck_tile::ArgParser args)
     ck_tile::HostTensor<WeightType> value_host({tokens, topk}, {stride_output, 1});
     ck_tile::HostTensor<IndexType> index_host({tokens, topk}, {stride_output, 1});
 
+    if(ties)
+    {
+        std::mt19937 gen(static_cast<uint32_t>(seed));
+        const float values[] = {-200.f, 0.f, 1.f};
+        for(int i_t = 0; i_t < tokens; i_t++)
+        {
+            for(int i_e = 0; i_e < experts; i_e++)
+            {
+                x_host(i_t, i_e) = ck_tile::type_convert<InputType>(values[gen() % 3]);
+            }
+        }
+    }
+    else
     {
         // random require per-row unique
         auto rand_gen = ck_tile::FillUniformDistribution_Unique<InputType>{
@@ -254,6 +293,11 @@ bool test_topk_softmax(ck_tile::ArgParser args)
                                           std::string("] Value Error:"),
                                       rtol,
                                       atol);
+            if(ties)
+            {
+                rtn &= check_tied_indices(x_host, index_host, index_ref, i_t);
+                continue;
+            }
             auto s_index_host = index_host.slice(s_begin, s_end);
             auto s_index_ref  = index_ref.slice(s_begin, s_end);
             rtn &= ck_tile::check_err(s_index_host,
@@ -294,7 +338,12 @@ int run_gemm_combinations(std::string const& data_type)
         {"-t=333", "-e=99", "-k=13", "-st_i=191", "-st_o=17"},
         {"-t=20", "-e=5", "-k=2", "-activation=sigmoid"},
         {"-t=220", "-e=9", "-k=3", "-activation=sigmoid"},
-        {"-t=500", "-e=21", "-k=13", "-activation=sigmoid"}};
+        {"-t=500", "-e=21", "-k=13", "-activation=sigmoid"},
+        {"-t=64", "-e=8", "-k=2", "-ties=1"},
+        {"-t=64", "-e=5", "-k=5", "-ties=1"},
+        {"-t=99", "-e=100", "-k=100", "-ties=1"},
+        {"-t=99", "-e=180", "-k=13", "-ties=1"},
+        {"-t=64", "-e=19", "-k=19", "-ties=1", "-activation=sigmoid"}};
 
     bool result      = true;
     std::string pr_i = "-pr_i=" + data_type;
