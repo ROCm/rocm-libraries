@@ -36,3 +36,8 @@ add_gtest_executable(unit_tensor_descriptor_element_space_size
 if(result EQUAL 0)
   target_link_libraries(unit_tensor_descriptor_element_space_size PRIVATE utility)
 endif()
+
+add_gtest_executable(unit_buffer_blocked_atomic unit_buffer_blocked_atomic.cpp)
+if(result EQUAL 0)
+  target_link_libraries(unit_buffer_blocked_atomic PRIVATE utility)
+endif()
