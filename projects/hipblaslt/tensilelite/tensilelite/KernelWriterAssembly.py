@@ -21769,47 +21769,42 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # Release any resources used by the global write
   def cleanupGlobalWrite(self, kernel):
-    self.vgprPool.checkIn(self.vgprs.coord0)
-    self.vgprPool.checkIn(self.vgprs.coord1)
+    def checkInIfValid(reg):
+      if reg is not None and reg >= 0:
+        self.vgprPool.checkIn(reg)
+
+    def checkInAttrIfValid(attr):
+      reg = getattr(self.vgprs, attr, -1)
+      if reg is not None and reg >= 0:
+        self.vgprPool.checkIn(reg)
+        setattr(self.vgprs, attr, -1)
+
+    checkInIfValid(self.vgprs.coord0)
+    checkInIfValid(self.vgprs.coord1)
 
     if kernel["StoreRemapVectorWidth"]:
-      self.vgprPool.checkIn(self.vgprs.storeRemapLW)
-      self.vgprPool.checkIn(self.vgprs.storeRemapLR)
-      self.vgprPool.checkIn(self.vgprs.storeRemapCoord0)
-      self.vgprPool.checkIn(self.vgprs.storeRemapCoord1)
-      self.vgprPool.checkIn(self.vgprs.storeRemapOffsetCoord1)
-      for v in self.vgprs.storeRemapAS:
-        self.vgprPool.checkIn(v)
+      checkInIfValid(self.vgprs.storeRemapLW)
+      checkInIfValid(self.vgprs.storeRemapLR)
+      checkInIfValid(self.vgprs.storeRemapCoord0)
+      checkInIfValid(self.vgprs.storeRemapCoord1)
+      checkInIfValid(self.vgprs.storeRemapOffsetCoord1)
+      for v in getattr(self.vgprs, "storeRemapAS", None) or ():
+        checkInIfValid(v)
     if kernel["BufferStore"]:
-      self.vgprPool.checkIn(self.vgprs.cinRowPtr)
-      self.vgprPool.checkIn(self.vgprs.coutRowPtrD)
-      if self.vgprs.coutRowPtrE != -1:
-        self.vgprPool.checkIn(self.vgprs.coutRowPtrE)
-        self.vgprs.coutRowPtrE = -1
-      if self.vgprs.coutRowPtrBias != -1:
-        self.vgprPool.checkIn(self.vgprs.coutRowPtrBias)
-        self.vgprs.coutRowPtrBias = -1
-      if self.vgprs.coutRowPtrGate != -1:
-        self.vgprPool.checkIn(self.vgprs.coutRowPtrGate)
-        self.vgprs.coutRowPtrGate = -1
+      checkInIfValid(self.vgprs.cinRowPtr)
+      checkInIfValid(self.vgprs.coutRowPtrD)
+      checkInAttrIfValid("coutRowPtrE")
+      checkInAttrIfValid("coutRowPtrBias")
+      checkInAttrIfValid("coutRowPtrGate")
     if not kernel["BufferStore"]:
-      self.vgprPool.checkIn(self.vgprs.addrD)
-      self.vgprPool.checkIn(self.vgprs.addrC)
-      if self.vgprs.addrE != -1:
-        self.vgprPool.checkIn(self.vgprs.addrE)
-        self.vgprs.addrE = -1
+      checkInIfValid(self.vgprs.addrD)
+      checkInIfValid(self.vgprs.addrC)
+      checkInAttrIfValid("addrE")
       if self.states.useBias == DataDirection.READ:
-        self.vgprPool.checkIn(self.vgprs.addrBias)
-        self.vgprs.addrBias = -1
-      if self.vgprs.addrScaleAVec != -1:
-        self.vgprPool.checkIn(self.vgprs.addrScaleAVec)
-        self.vgprs.addrScaleAVec = -1
-      if self.vgprs.addrScaleBVec != -1:
-        self.vgprPool.checkIn(self.vgprs.addrScaleBVec)
-        self.vgprs.addrScaleBVec = -1
-      if self.vgprs.addrScaleAlphaVec != -1:
-        self.vgprPool.checkIn(self.vgprs.addrScaleAlphaVec)
-        self.vgprs.addrScaleAlphaVec = -1
+        checkInAttrIfValid("addrBias")
+      checkInAttrIfValid("addrScaleAVec")
+      checkInAttrIfValid("addrScaleBVec")
+      checkInAttrIfValid("addrScaleAlphaVec")
 
   ##############################################################################
   # Return max global write vector width, in elements
