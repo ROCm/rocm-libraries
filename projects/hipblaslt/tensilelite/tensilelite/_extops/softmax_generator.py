@@ -616,6 +616,12 @@ class SoftmaxKernelGenerator:
                 self.vgpr_pool.checkIn(max_reg_idx)
 
             mod.add(self.exp(data_reg_idx))
+
+            if self.numerically_stable:
+                # A row can span several waves, and each reads the row maximum from the row's
+                # first LDS element. Wait for every wave before the exponentials overwrite the row.
+                mod.add(ri.SBarrier())
+
             mod.add(self.local_write(data_reg_idx, 1, local_offset_byte_offset_reg_idx, True))
             mod.add(self.reduction_sum(n_reg_idx))
             sum_elem_mod, sum_reg_idx = self.sum_elem()

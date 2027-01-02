@@ -129,7 +129,7 @@ struct AMaxTestData
     uint32_t    n;
 };
 
-class ExtOpSoftmaxTest : public testing::TestWithParam<uint32_t>
+class ExtOpSoftmaxTest : public testing::TestWithParam<std::tuple<uint32_t, uint32_t>>
 {
 };
 class ExtOpSoftmaxUnsupportedDatatypeTest : public testing::TestWithParam<hipDataType>
@@ -152,8 +152,7 @@ class ExtOpAMaxUnsupportedDatatypeTest : public testing::TestWithParam<hipDataTy
 
 TEST_P(ExtOpSoftmaxTest, softmaxSuccess)
 {
-    uint32_t           m = GetParam();
-    uint32_t           n = 16;
+    const auto [m, n] = GetParam();
     std::vector<float> input(m * n, 0.f);
     std::vector<float> output(m * n, 0.f);
     hipblaslt_uniform_int_1_10_run_float(input.data(), input.size());
@@ -366,7 +365,12 @@ TEST(ExtOpTest, amaxFailureInvalidValue)
     EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_INVALID_VALUE);
 }
 
-INSTANTIATE_TEST_SUITE_P(ExtOpTest, ExtOpSoftmaxTest, testing::Values<uint32_t>(1, 16, 1335));
+// A row wider than a wave is shared by several waves: 64 columns with 32-lane waves and
+// 256 columns with either wave size.
+INSTANTIATE_TEST_SUITE_P(ExtOpTest,
+                         ExtOpSoftmaxTest,
+                         testing::Combine(testing::Values<uint32_t>(1, 16, 1335),
+                                          testing::Values<uint32_t>(16, 64, 256)));
 INSTANTIATE_TEST_SUITE_P(ExtOpTest,
                          ExtOpSoftmaxUnsupportedDatatypeTest,
                          testing::Values<hipDataType>(HIP_R_16F, HIP_R_16BF));
