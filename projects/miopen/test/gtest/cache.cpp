@@ -220,4 +220,11 @@ TEST_P(CPU_Cache_NONE, check_cache_file)
     EXPECT_TRUE(p.filename() == miopen::make_object_file_name("base"));
 }
 
+TEST_P(CPU_Cache_NONE, RejectsOversizedBz2Decompression)
+{
+    const std::vector<char> dummy{'B', 'Z'};
+    EXPECT_THROW(miopen::decompress(dummy, miopen::kMaxBz2DecompressedSize + 1U),
+                 miopen::Exception);
+}
+
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_Cache_NONE, testing::Values(0));

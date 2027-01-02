@@ -25,6 +25,7 @@
  *******************************************************************************/
 
 #include <miopen/bz2.hpp>
+#include <miopen/errors.hpp>
 #include <string>
 #include <vector>
 #include <stdexcept>
@@ -85,6 +86,8 @@ std::vector<char> compress(const std::vector<char>& v, bool* compressed)
 
 std::vector<char> decompress(const std::vector<char>& v, unsigned int size)
 {
+    if(size > kMaxBz2DecompressedSize)
+        MIOPEN_THROW(miopenStatusInvalidValue, "Decompressed size exceeds maximum allowed limit");
     std::vector<char> result(size, 0);
     unsigned int len = result.size();
     // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)

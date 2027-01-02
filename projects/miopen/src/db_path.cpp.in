@@ -31,6 +31,7 @@
 #include <miopen/filesystem_checker.hpp>
 #include <miopen/logger.hpp>
 #include <miopen/filesystem.hpp>
+#include <miopen/secure_fs.hpp>
 
 #include <cstdlib>
 #include <memory>
@@ -167,7 +168,7 @@ fs::path PrepareUserDbPath()
         // For defaults, prefer temporary storage even though tuning results may not persist.
         if(p.empty())
         {
-            const auto fallback = fs::temp_directory_path() / ".config" / "miopen";
+            const auto fallback = GetUserScopedTempDir("miopen") / ".config" / "miopen";
             MIOPEN_LOG_NQ_(miopen::LoggingLevel::Warning,
                            "User find/performance database path '"
                                << result.string()

@@ -5,6 +5,7 @@
 #include <miopen/lock_file.hpp>
 #include <miopen/logger.hpp>
 #include <miopen/md5.hpp>
+#include <miopen/secure_fs.hpp>
 #include <miopen/stringutils.hpp>
 
 namespace miopen {
@@ -22,13 +23,10 @@ fs::path LockFilePath(const fs::path& filename_)
 {
     try
     {
-        const auto directory = fs::temp_directory_path() / "miopen-lockfiles";
+        const auto directory = GetUserScopedTempDir("miopen-lockfiles");
 
-        if(!fs::exists(directory))
-        {
-            fs::create_directories(directory);
-            fs::permissions(directory, fs::perms::all);
-        }
+        if(!EnsureSecureDirectory(directory, /*enforce_strict_perms=*/true))
+            MIOPEN_THROW("Error creating secure lockfile directory <" + directory.string() + ">.");
         const auto hash = md5(filename_.parent_path().string());
         const auto file = directory / (hash + "_" + filename_.filename() + ".lock");
 
@@ -45,12 +43,6 @@ LockFile::LockFile(const fs::path& path_, PassKey) : path(path_)
 {
     try
     {
-        if(!fs::exists(path))
-        {
-            if(!std::ofstream{path})
-                MIOPEN_THROW("Error creating file <" + path + "> for locking.");
-            fs::permissions(path, fs::perms::all);
-        }
 
         flock = decltype(flock)(path.string());
     }

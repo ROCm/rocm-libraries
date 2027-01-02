@@ -27,6 +27,7 @@
 #include <miopen/env.hpp>
 #include <miopen/expanduser.hpp>
 #include <miopen/filesystem.hpp>
+#include <miopen/secure_fs.hpp>
 
 #include <string>
 #ifdef _WIN32
@@ -61,7 +62,7 @@ std::string GetHomeDir()
     // need to figure out what is the correct thing to do here
     // in tensoflow unit tests run via bazel, $HOME is not set, so this can happen
     // setting home_dir to the /tmp for now
-    p = fs::temp_directory_path().string();
+    p = GetUserScopedTempDir("miopen-home").string();
     return p;
 }
 } // namespace
