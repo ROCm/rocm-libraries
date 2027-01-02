@@ -443,7 +443,13 @@ def merge(
     run_silent_command(cmd)
 
 
-def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str | Path, version: str = "5") -> None:
+def create(
+    hipblaslt_path: str | Path,
+    library_dir: str | Path,
+    output_dir: str | Path,
+    version: str = "5",
+    cwd: str | Path | None = None,
+) -> None:
     """Create a TensileLite library from YAML library logic files using TensileCreateLibrary.
 
     Args:
@@ -451,6 +457,8 @@ def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str 
         library_dir (str | Path): Directory containing YAML library logic files.
         output_dir (str | Path): Output directory for created library.
         version (str, optional): Code object version to use. Defaults to "5".
+        cwd (str | Path, optional): Working directory for TensileCreateLibrary, which
+            is where it writes MatchTable.yaml. Defaults to the current one.
 
     Raises:
         ValueError: If no valid YAML library logic files found.
@@ -467,6 +475,13 @@ def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str 
 
     arch = load_library(lib_paths[0]).schedule
 
+    # A relative path would be resolved against cwd by TensileCreateLibrary.
+    kwargs = {}
+    if cwd is not None:
+        hipblaslt_path = hipblaslt_path.resolve()
+        output_dir = Path(output_dir).resolve()
+        kwargs["cwd"] = cwd
+
     logger.info(f"Calling TensileCreateLibrary on '{library_dir}'")
     run_silent_command(
         [
@@ -480,7 +495,8 @@ def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str 
             library_dir.resolve(),
             output_dir,
             "HIP",
-        ]
+        ],
+        **kwargs,
     )
 
 def normalize(library_path: str | Path, output_path: str | Path, hipblaslt_path: ( str | Path) | None = None) -> None:
