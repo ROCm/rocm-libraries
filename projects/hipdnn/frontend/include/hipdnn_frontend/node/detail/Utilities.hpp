@@ -427,6 +427,23 @@ inline Error validateChannelOnlyShapeIfSet(const std::shared_ptr<graph::TensorAt
     return validateChannelOnlyTensorShape(tensor, expectedChannels, fallbackName);
 }
 
+// Strides inferred from the input's stride order exist only for ranks up to the input's, so a
+// tensor of higher rank must be rejected before its strides are generated.
+inline Error validateRankNotAboveInput(const std::shared_ptr<graph::TensorAttributes>& tensor,
+                                       const std::shared_ptr<graph::TensorAttributes>& input,
+                                       const std::string& nodeName,
+                                       const std::string& fallbackName = "Tensor")
+{
+    const auto rank = tensor->get_dim().size();
+    const auto inputRank = input->get_stride().size();
+    HIPDNN_RETURN_IF_TRUE(rank > inputRank,
+                          ErrorCode::INVALID_VALUE,
+                          nodeName + ": " + getTensorNameForError(tensor, fallbackName)
+                              + " has rank " + std::to_string(rank)
+                              + ", higher than the rank of x (" + std::to_string(inputRank) + ")");
+    return {ErrorCode::OK, ""};
+}
+
 // Validates normalization statistics tensor shape (e.g., inv_rms) against input and scale tensors.
 // Where scale has a non-1 dim (normalized axis), stats must be 1;
 // where scale has dim 1 (non-normalized axis), stats must match input.

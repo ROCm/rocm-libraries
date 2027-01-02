@@ -205,7 +205,8 @@ public:
             dx->set_stride(x->get_stride());
         }
 
-        const auto inferCTensor = [&](std::shared_ptr<TensorAttributes>& tensorToInfer) {
+        const auto inferCTensor = [&](std::shared_ptr<TensorAttributes>& tensorToInfer,
+                                      const std::string& fallbackName) -> Error {
             if(tensorToInfer->get_dim().empty())
             {
                 std::vector<int64_t> tensorDims(x->get_dim().size(), 1);
@@ -215,15 +216,18 @@ public:
 
             if(tensorToInfer->get_stride().empty())
             {
+                HIPDNN_CHECK_ERROR(detail::validateRankNotAboveInput(
+                    tensorToInfer, x, "BatchnormBackwardNode", fallbackName));
                 const auto strideOrder
                     = hipdnn_data_sdk::utilities::extractStrideOrder(x->get_stride());
                 tensorToInfer->set_stride(hipdnn_data_sdk::utilities::generateStrides(
                     tensorToInfer->get_dim(), strideOrder));
             }
+            return {};
         };
 
-        inferCTensor(dscale);
-        inferCTensor(dbias);
+        HIPDNN_CHECK_ERROR(inferCTensor(dscale, "Scale gradient tensor (dscale)"));
+        HIPDNN_CHECK_ERROR(inferCTensor(dbias, "Bias gradient tensor (dbias)"));
 
         return {};
     }

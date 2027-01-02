@@ -206,7 +206,8 @@ public:
             y->set_stride(x->get_stride());
         }
 
-        const auto inferCTensor = [&](std::shared_ptr<TensorAttributes>& tensorToInfer) {
+        const auto inferCTensor = [&](std::shared_ptr<TensorAttributes>& tensorToInfer,
+                                      const std::string& fallbackName) -> Error {
             if(tensorToInfer->get_dim().empty())
             {
                 std::vector<int64_t> tensorDims(x->get_dim().size(), 1);
@@ -216,11 +217,14 @@ public:
 
             if(tensorToInfer->get_stride().empty())
             {
+                HIPDNN_CHECK_ERROR(detail::validateRankNotAboveInput(
+                    tensorToInfer, x, "BatchnormNode", fallbackName));
                 const auto strideOrder
                     = hipdnn_data_sdk::utilities::extractStrideOrder(x->get_stride());
                 tensorToInfer->set_stride(hipdnn_data_sdk::utilities::generateStrides(
                     tensorToInfer->get_dim(), strideOrder));
             }
+            return {};
         };
 
         auto mean = attributes.get_mean();
@@ -228,12 +232,12 @@ public:
 
         if(mean)
         {
-            inferCTensor(mean);
+            HIPDNN_CHECK_ERROR(inferCTensor(mean, "Mean tensor"));
         }
 
         if(invVar)
         {
-            inferCTensor(invVar);
+            HIPDNN_CHECK_ERROR(inferCTensor(invVar, "Inverse variance tensor"));
         }
 
         const auto prevRunningMean = attributes.get_prev_running_mean();
@@ -244,8 +248,8 @@ public:
 
         if(prevRunningMean && prevRunningVar && nextRunningMean && nextRunningVar)
         {
-            inferCTensor(nextRunningMean);
-            inferCTensor(nextRunningVar);
+            HIPDNN_CHECK_ERROR(inferCTensor(nextRunningMean, "Next running mean tensor"));
+            HIPDNN_CHECK_ERROR(inferCTensor(nextRunningVar, "Next running variance tensor"));
         }
 
         return {};
