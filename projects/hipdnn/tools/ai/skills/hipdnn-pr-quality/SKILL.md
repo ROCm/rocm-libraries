@@ -1,6 +1,6 @@
 ---
 name: hipdnn-pr-quality
-description: "hipDNN supplements to the ROCm PR quality base skill. Use for hipDNN PR author, review, or pre-merge gating (target branch develop; product paths under projects/hipdnn/** and the providers under dnn-providers/**). Adds and tightens base rules; never relaxes a base MUST."
+description: "hipDNN supplements to the ROCm PR quality base skill. Use for hipDNN PR author, review, or pre-merge gating (target branch develop; product paths under projects/hipdnn/**, bindings/python/hipdnn-frontend/**, and the providers under dnn-providers/**). Adds and tightens base rules; never relaxes a base MUST."
 argument-hint: "[author | review | pre-merge] [PR URL | branch:<name> | local]"
 extends: rocm-pr-quality
 allowed-tools: Bash, Read, Grep, Glob, Task, WebFetch
@@ -53,8 +53,8 @@ ______________________________________________________________________
 ## Scope
 
 - **Target branch:** `develop`.
-- **Product paths:** `projects/hipdnn/**` (the hipDNN component root) and the providers under
-  `dnn-providers/**`.
+- **Product paths:** `projects/hipdnn/**` (the hipDNN component root),
+  `bindings/python/hipdnn-frontend/**`, and the providers under `dnn-providers/**`.
 - Paths below are written relative to the repo root; in a standalone hipDNN checkout the
   `projects/hipdnn/` paths are relative to the checkout root.
 - Changes outside these (docs, repo tooling) follow the base bar only.
@@ -82,7 +82,7 @@ ______________________________________________________________________
 
 Bind the base scope buckets to hipDNN's component layout:
 
-- **Frontend:** `projects/hipdnn/frontend/`, `projects/hipdnn/python/`, public frontend headers,
+- **Frontend:** `projects/hipdnn/frontend/`, `bindings/python/hipdnn-frontend/`, public frontend headers,
   graph/node/attribute wrappers, public C++/Python API.
 - **Backend:** `projects/hipdnn/backend/`, descriptors, engines, plugin loading, pack/unpack logic,
   the backend C API.

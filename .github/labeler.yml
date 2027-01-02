@@ -60,6 +60,7 @@
 "project: hipdnn":
 - changed-files:
   - any-glob-to-any-file: 'projects/hipdnn/**/*'
+  - any-glob-to-any-file: 'bindings/python/hipdnn-frontend/**/*'
 
 "project: hipfft":
 - changed-files:
