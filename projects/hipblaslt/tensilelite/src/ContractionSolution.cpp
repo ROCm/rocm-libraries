@@ -2328,6 +2328,115 @@ namespace TensileLite
         }
     }
 
+    DataPrefetch::Regions ContractionSolution::dataPrefetch(DataPrefetch::Mode       mode,
+                                                            Problem const&           problem,
+                                                            ContractionInputs const& inputs,
+                                                            Hardware const&          hardware,
+                                                            LaunchOrder const&       order) const
+    {
+        // The id of an AMDGPU is its processor.
+        if(mode == DataPrefetch::Mode::Off
+           || hardware.id() != static_cast<size_t>(AMDGPU::Processor::gfx1250))
+            return {};
+        auto const& gpu = static_cast<AMDGPU const&>(hardware);
+        if(gpu.maxDataPrefetchRegions() < 2)
+            return {};
+
+        // inputs.a and inputs.b have to be the plain matrices the kernel reads.
+        if(!problemType.stridedBatched || problemType.groupedGemm
+           || problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY
+           || problemType.sparse || problemType.swizzleTensorA || problemType.swizzleTensorB
+           || problemType.fusedA2A != FusedA2A::Disabled || sizeMapping.depthU == 0)
+            return {};
+
+        // One index each for M, N, K and the batch, the batch last.
+        auto const& bound = problem.boundIndices();
+        auto const& batch = problem.batchIndices();
+        if(bound.size() != 1 || problem.freeIndicesA().size() != 1
+           || problem.freeIndicesB().size() != 1 || batch.size() != 1 || bound[0].aMirror
+           || bound[0].bMirror || batch[0].a != 2 || batch[0].b != 2
+           || problem.a().strides()[0] != 1 || problem.b().strides()[0] != 1
+           || problem.transposeC01())
+            return {};
+        // The rows of a large matrix are prefetched if K is contiguous in both: A[K, M, batch],
+        // B[K, N, batch].
+        bool const rowsOfK = bound[0].a == 0 && bound[0].b == 0;
+
+        // The kernel reads neither matrix if K or alpha is 0; they may even be null then.
+        size_t const K = problem.boundSize(0);
+        if(problem.freeSizeA(0) == 0 || problem.freeSizeB(0) == 0 || K == 0
+           || (!problem.getParams().deviceScalarAlpha() && CompareValue(inputs.alpha, (double)0)))
+            return {};
+
+        // The work-groups that run at once. Those of a persistent launch go on with other tiles.
+        size_t const fitting = static_cast<size_t>(gpu.computeUnitCount)
+                               * static_cast<size_t>(std::max(sizeMapping.CUOccupancy, 1));
+        size_t       count   = std::min(fitting, order.workGroups);
+        // With more work-groups than tiles, Stream-K splits all tiles along K from the start.
+        // Without a uniform summation order it also does with fewer than two tiles per work-group.
+        // It hands out whole clusters, also at the edges of the matrix.
+        size_t const batches = order.tiles.z;
+        size_t const tiles   = RoundUpToMultiple(order.tiles.x, sizeMapping.clusterDim.x)
+                             * RoundUpToMultiple(order.tiles.y, sizeMapping.clusterDim.y) * batches;
+        bool const   uniform = problem.getParams().uniformSummationOrder() != 0;
+        bool const   splits  = sizeMapping.isStreamK() && tiles != order.workGroups
+                             && tiles < (uniform ? 1 : 2) * order.workGroups;
+        if(splits)
+            count = std::max(count, tiles);
+        DataPrefetch::FirstTiles const first
+            = DataPrefetch::firstTiles(count,
+                                       {order.tiles.x, order.tiles.y},
+                                       batches,
+                                       order.gsu,
+                                       {sizeMapping.macroTile.x, sizeMapping.macroTile.y},
+                                       {sizeMapping.clusterDim.x, sizeMapping.clusterDim.y},
+                                       order.wgm);
+
+        // A work-group reads two K tiles first. StaggerU starts some up to (StaggerU - 1) << shift
+        // tiles further in.
+        size_t tilesK = 2;
+        if(order.staggerU > 1)
+            tilesK += (order.staggerU - 1) << order.staggerUStrideShift;
+
+        // Split tiles and a coalesced GSU cut K into parts, one after the other, and some
+        // work-groups start with each. Any other GSU deals the K tiles out in turn, so that all
+        // work-groups start at the front.
+        size_t const gsu   = std::max(order.gsu, 1u);
+        size_t       parts = 1;
+        if(splits)
+            parts = order.workGroups / std::gcd(order.workGroups, tiles);
+        else if(problem.getParams().gsuc() || sizeMapping.globalSplitUCoalesced)
+            parts = gsu;
+        else
+            tilesK *= gsu;
+
+        auto operand = [&](TensorDescriptor const& t, void const* base, size_t firstRows) {
+            auto const bytes
+                = [&](size_t elements) { return multiplyElementSize(elements, t.elementBytes()); };
+            size_t const rows = t.sizes()[1];
+            size_t const ld   = t.strides()[1];
+            // Equal parts that fill the leading dimension count as rows of their own. Else the rows
+            // are loaded whole.
+            size_t const part = CeilDivide(K, sizeMapping.depthU) / parts * sizeMapping.depthU;
+            size_t const n    = part * parts == ld ? parts : 1;
+            size_t const read = n == parts ? std::min(K, tilesK * sizeMapping.depthU) : K;
+            return DataPrefetch::Operand{
+                .base         = base,
+                .rows         = rows * n,
+                .rowBytes     = bytes(t.sizes()[0]) - bytes(ld / n) * (n - 1),
+                .stride       = bytes(ld / n),
+                .firstRows    = rowsOfK ? std::min(rows, firstRows) * n : 0,
+                .firstBytes   = bytes(read),
+                .batches      = batches,
+                .batchStride  = batches > 1 ? bytes(t.strides()[2]) : 0,
+                .firstBatches = rowsOfK ? first.batches : 1};
+        };
+        return DataPrefetch::regions(
+            mode,
+            operand(problem.a(), inputs.a, first.last.m * sizeMapping.macroTile.x),
+            operand(problem.b(), inputs.b, first.last.n * sizeMapping.macroTile.y));
+    }
+
     // Temporary: restored from develop. Builds the kernarg buffer via the
     // hand-written per-feature path (singleCallArgs) rather than the generic
     // CustomKernel.args iteration in generateCustomCall. Used for all
@@ -2490,6 +2599,21 @@ namespace TensileLite
                                             autoStaggerUStrideShift,
                                             autoGsuVal,
                                             ntab);
+            }
+
+            if(auto const mode = DataPrefetch::currentMode(); mode != DataPrefetch::Mode::Off)
+            {
+                auto const& wg  = rv.numWorkGroups;
+                rv.dataPrefetch = dataPrefetch(mode,
+                                               problem,
+                                               inputs,
+                                               hardware,
+                                               {.tiles               = problemNumGroupTiles,
+                                                .workGroups          = wg.x * wg.y * wg.z,
+                                                .wgm                 = autoWGM,
+                                                .gsu                 = gsu,
+                                                .staggerU            = autoStaggerU,
+                                                .staggerUStrideShift = autoStaggerUStrideShift});
             }
         }
         singleCallArgs<T_Debug, true>(problem,

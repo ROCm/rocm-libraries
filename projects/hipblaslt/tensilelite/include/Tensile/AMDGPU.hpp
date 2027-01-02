@@ -335,6 +335,12 @@ namespace TensileLite
             return _pciChipId;
         }
 
+        // How many regions a launch on this device can prefetch into GL2 (DataPrefetch.hpp).
+        virtual int maxDataPrefetchRegions() const
+        {
+            return 0;
+        }
+
         virtual std::string description() const override;
 
         const int getPersistentDynamicGrid() const

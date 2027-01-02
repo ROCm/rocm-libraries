@@ -93,6 +93,7 @@ cd hipBLASLt; cd build/release
 --wgm <value>              [Tuning parameter] Set workgroup mapping for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
 --flush                    Flush icache
 --icache_rotate <value>    Load every code object N more times and run each kernel launch from the next copy, so no launch finds its code in the instruction cache. Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 leaves the value as it is. (Default value is: 0)
+--launch_prefetch_AB <value> With every GEMM launch, ask the command processor to load A and B, or the first rows of large ones, into GL2 before the kernel starts (gfx1250). Options: 0, 1, 2; see below. Sets HIPBLASLT_LAUNCH_PREFETCH_AB; without the option it keeps its value.
 --sm_count_target <value>  Target compute-unit (CU) count for the matmul kernel selection and persistent-grid sizing. 0 (default) means use all CUs the device exposes. Negative values are rejected. (Default value is: 0)
 --hybrid_assignment_policy <value>  Select the assignment policy for a Hybrid kernel: Default, DynamicWorkQueue, or Auto (case-sensitive). (Default value is: unset)
 --streamk_tile_scheduling <value>  Legacy alias for hybrid_assignment_policy: off|0, on|1, or auto|2 (case-insensitive). (Default value is: unset)
@@ -176,6 +177,36 @@ A GEMM launched back to back finds its code in the instruction cache, which a wo
 - `--icache_rotate N` makes the library load every code object N more times and run each kernel launch from the next copy, so each launch's code is at an address the instruction cache does not hold, the way a GEMM is launched after other kernels. No kernel runs between the GEMM launches. Each copy takes device memory for every code object loaded, and the library loads the copies when it loads the code object, outside the timed launches. If a copy cannot be loaded, the library warns and launches from the original code objects. A GEMM that runs on the rocRoller backend fails with this option, since rocRoller loads its kernels itself; set `HIPBLASLT_USE_ROCROLLER=0` to run it on TensileLite.
 
 The two can be combined. `--icache_rotate` sets the environment variable `HIPBLASLT_ICACHE_ROTATE_COPIES`, which applies to every hipBLASLt process that reads it, such as `hipblaslt-test`. With rotation on, whether from the option or from the variable, the bench adds an `icache_rotate` column to the results, and the `hipblaslt-bench` command that the library logs for each GEMM includes `--icache_rotate N`; without it, the columns and the command are unchanged. With `HIPBLASLT_LOG_LEVEL=4` (info), the library also logs the number of copies when it sets up each device.
+
+### Data prefetch at launch: `--launch_prefetch_AB`
+
+On gfx1250 the command processor (CP) can load memory into the GL2 cache when it reads a kernel launch, while the previous kernel still runs. With `--launch_prefetch_AB` every GEMM launch asks it for A and B. Of a matrix of more than 4 MB, padding included, it asks for the rows that the first work-groups read, as many work-groups as can run at once. The kernels and their selection stay the same. This loads data, not instructions.
+
+| Value | Prefetch of A and of B | Status |
+|---|---|---|
+| `0` | None | The default, the same as without the option and the variable |
+| `1` | 1-D: a matrix of up to 4 MB whole. Of a larger one the rows as one contiguous range. Both in bursts of up to 512 KB, the most that a burst can hold | Works for up to 512 KB of A and of B, more needs the stride fix below |
+| `2` | 2-D: a matrix of up to 4 MB whole, as with `1`. Of a larger one rows of up to 512 KB in total as one burst, else one burst per row, with the K tiles that are read first | The same as `1` up to 512 KB, more needs the stride fix below |
+
+Stride fix: the launch descriptor defines the stride between bursts in units of 256 bytes, and HIP converts the bytes of its API to that. Current firmware reads the field as bytes, so all bursts of a region land on or right behind the first one. The unit has to be fixed in the firmware or in HIP. The library passes what the HIP API asks for.
+
+It is off by default for three reasons. Without the stride fix only small GEMMs become faster. A launch with a prefetch takes the CP 0.44 us longer with the runtime of ROCm 10.3.0rc1, which makes the shortest GEMMs slower. And HIP cannot report whether the firmware prefetches at all, so a value other than `0` does not prove that it did: current firmware ignores, without an error, what the runtime of ROCm 10.2 sends.
+
+- A matrix of more than 4 MB is prefetched only if K is contiguous in both A and B, as with `--transA T --transB N`.
+- For first rows of more than 512 KB in total, `2` takes one contiguous range as well if the leading dimension is not a multiple of 256 bytes, or if the K tiles that are read first fill it.
+- A strided batch without gaps, as with `stride_a` = m * `lda`, is prefetched like one matrix with the rows of all. Of a batch with gaps, `1` prefetches the first matrix only, and `2` one burst per matrix if the matrix is not larger than 512 KB and the stride is a multiple of 256 bytes.
+- A and B together get at most 96 MB, the capacity of the GL2 cache.
+- An array of batch pointers gets no prefetch, nor does a grouped GEMM or a launch that is captured into a HIP graph.
+
+The K tiles that are read first, and what `2` takes of each row:
+
+| Launch | Read first | Taken by `2` |
+|---|---|---|
+| GSU 1, or Stream-K without split tiles | The first 2 K tiles | These |
+| GSU above 1 | The first 2 * GSU K tiles | These |
+| K cut into consecutive parts: Stream-K with more work-groups than tiles, or a coalesced GSU | The first 2 K tiles of every part | These, as one burst per part, if the parts are equal and fill the leading dimension. Else the whole row, of a row longer than 512 KB the first 512 KB |
+
+The option sets the environment variable `HIPBLASLT_LAUNCH_PREFETCH_AB`, which also works for every other hipBLASLt process, such as `hipblaslt-test`. When either one is set, the bench adds a `launch_prefetch_AB` column to the results, and with a prefetch the `hipblaslt-bench` command that the library logs for each GEMM includes the option.
 
 Show the frequency with environment variable
 ```

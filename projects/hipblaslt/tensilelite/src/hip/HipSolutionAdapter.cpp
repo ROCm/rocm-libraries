@@ -46,6 +46,12 @@
 
 #include <regex>
 
+// KernelInvocation::dataPrefetch needs HIP headers with hipLaunchAttributeExtDynDataPrefetch, which
+// come with this macro, and goes through the same launch call as a cluster.
+#if defined(HIP_HAS_CLUSTER_LAUNCH) && defined(HIP_EXT_DYN_DATA_PREFETCH_MAX_REGIONS)
+#define TENSILELITE_HAS_DATA_PREFETCH
+#endif
+
 namespace TensileLite
 {
     namespace hip
@@ -1243,6 +1249,21 @@ namespace TensileLite
                 bool stopSwallowed = false;
                 return recordLaunchEvent(stopEvent, stream, recording, stopSwallowed);
             }
+
+#ifdef TENSILELITE_HAS_DATA_PREFETCH
+            // HIP cannot capture a launch with a data prefetch: it returns an error and
+            // invalidates the capture. The null and legacy streams are never captured, and asking
+            // about them during another stream's capture leaves an error behind.
+            bool mayBeCapturing(hipStream_t stream)
+            {
+                if(stream == nullptr || stream == hipStreamLegacy)
+                    return false;
+
+                hipStreamCaptureStatus status = hipStreamCaptureStatusNone;
+                return hipStreamIsCapturing(stream, &status) != hipSuccess
+                       || status != hipStreamCaptureStatusNone;
+            }
+#endif
         }
 
         hipError_t SolutionAdapter::launchKernel(KernelInvocation const& kernel,
@@ -1357,6 +1378,11 @@ namespace TensileLite
                 std::cout << " l" << kernel.workGroupSize << " x g" << kernel.numWorkGroups << " = "
                           << kernel.numWorkItems << std::endl;
                 std::cout << kernel.args;
+                for(auto const& region : kernel.dataPrefetch)
+                    if(region.height > 0)
+                        std::cout << " data prefetch " << region.address << ": " << region.height
+                                  << " x " << region.width << " bytes, stride " << region.stride
+                                  << std::endl;
             }
             if(m_debugSkipLaunch)
             {
@@ -1419,10 +1445,18 @@ namespace TensileLite
             }
 #endif
 
+#ifdef TENSILELITE_HAS_DATA_PREFETCH
+            const bool enablePrefetch
+                = kernel.dataPrefetch[0].height > 0 && !mayBeCapturing(stream);
+#else
+            [[maybe_unused]] const bool enablePrefetch = false;
+#endif
+
             HIP_CHECK_RETURN(recordLaunchEvent(startEvent, stream, recording, startSwallowed));
 
 #ifdef HIP_HAS_CLUSTER_LAUNCH
-            if(enableCluster)
+            // hipExtModuleLaunchKernel takes no attributes, so a prefetch goes this way too.
+            if(enableCluster || enablePrefetch)
             {
                 HIP_LAUNCH_CONFIG config = {0};
                 // The grid dimension is not affected by cluster launch, and is still enumerated
@@ -1435,13 +1469,36 @@ namespace TensileLite
                 config.blockDimY = kernel.workGroupSize.y;
                 config.blockDimZ = kernel.workGroupSize.z;
 
-                hipLaunchAttribute attribute[1];
-                attribute[0].id                 = hipLaunchAttributeClusterDimension;
-                attribute[0].val.clusterDim.x = kernel.clusterDim.x;
-                attribute[0].val.clusterDim.y = kernel.clusterDim.y;
-                attribute[0].val.clusterDim.z = 1;
+                hipLaunchAttribute attribute[2];
+                unsigned int       numAttrs = 0;
+                if(enableCluster)
+                {
+                    attribute[numAttrs].id               = hipLaunchAttributeClusterDimension;
+                    attribute[numAttrs].val.clusterDim.x = kernel.clusterDim.x;
+                    attribute[numAttrs].val.clusterDim.y = kernel.clusterDim.y;
+                    attribute[numAttrs].val.clusterDim.z = 1;
+                    ++numAttrs;
+                }
+#ifdef TENSILELITE_HAS_DATA_PREFETCH
+                hipExtDynDataPrefetchConfig prefetch;
+                if(enablePrefetch)
+                {
+                    prefetch.numRegions = 0;
+                    prefetch.temporal   = hipExtDynDataPrefetchTemporalRegular;
+                    for(auto const& region : kernel.dataPrefetch)
+                        if(region.height > 0)
+                            prefetch.regions[prefetch.numRegions++]
+                                = {const_cast<void*>(region.address),
+                                   region.stride,
+                                   region.width,
+                                   region.height};
+                    attribute[numAttrs].id                  = hipLaunchAttributeExtDynDataPrefetch;
+                    attribute[numAttrs].val.dynDataPrefetch = &prefetch;
+                    ++numAttrs;
+                }
+#endif
                 config.attrs = attribute;
-                config.numAttrs = 1;
+                config.numAttrs = numAttrs;
                 config.sharedMemBytes = kernel.sharedMemBytes;
                 config.hStream = stream;
 

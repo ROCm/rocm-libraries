@@ -57,6 +57,12 @@ namespace TensileLite
             std::shared_ptr<origami::hardware_t> analyticalHardware;
 
             virtual std::string archName() const override;
+
+            // Asks HIP once, on the first call.
+            virtual int maxDataPrefetchRegions() const override;
+
+            // -1: HIP was not asked yet.
+            mutable LazyFlag dataPrefetchRegions;
         };
 
         TENSILELITEHOST_EXPORT std::shared_ptr<Hardware> GetCurrentDevice();

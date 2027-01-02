@@ -108,6 +108,33 @@ namespace TensileLite
             return properties.gcnArchName;
         }
 
+        int HipAMDGPU::maxDataPrefetchRegions() const
+        {
+            int regions = dataPrefetchRegions.value.load();
+            if(regions != -1)
+                return regions;
+
+            regions = 0;
+#ifdef HIP_EXT_DYN_DATA_PREFETCH_MAX_REGIONS
+            if(deviceId >= 0)
+            {
+                // A runtime older than the headers does not know the attribute. That error is not
+                // the caller's; one that was already pending is.
+                bool const pending = hipPeekAtLastError() != hipSuccess;
+                if(hipDeviceGetAttribute(
+                       &regions, hipDeviceAttributeMaxDynDataPrefetchRegions, deviceId)
+                   != hipSuccess)
+                {
+                    regions = 0;
+                    if(!pending)
+                        static_cast<void>(hipGetLastError());
+                }
+            }
+#endif
+            dataPrefetchRegions.value.store(regions);
+            return regions;
+        }
+
         std::shared_ptr<Hardware> GetCurrentDevice()
         {
             int deviceId = 0;
