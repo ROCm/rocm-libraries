@@ -7,7 +7,9 @@
  * rocke_fmha_mfma_spec_t identically to the Python emitter fmha_mfma_emit.py,
  * builds the kernel via rocke_build_fmha_fwd_mfma (the C build entry, arch
  * gfx950), lowers via rocke_lower_kernel_to_llvm (flavor AUTO) and prints the .ll
- * to stdout so the two outputs can be byte-compared.
+ * to stdout so the two outputs can be byte-compared. Configs 5-7 take a sliding
+ * window at the edge of I32_FAR (2**30): 5 builds, 6 and 7 are refused with the
+ * reason the Python emitter pins.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,6 +84,24 @@ static int make_spec(int idx, rocke_fmha_mfma_spec_t* spec)
         spec->sliding_window = 0;
         spec->scale_log2 = 0.0;
         break;
+    case 5:
+    case 6:
+    case 7:
+    {
+        /* The largest window below I32_FAR (built), I32_FAR and INT32_MAX
+         * (refused): the Python emitter's _WINDOWS_AROUND_I32_FAR. */
+        static const int windows_around_i32_far[] = {(1 << 30) - 1, 1 << 30, 2147483647};
+        spec->head_size = 64;
+        spec->num_query_heads = 8;
+        spec->num_kv_heads = 8;
+        spec->seqlen_q = 256;
+        spec->seqlen_k = 1024;
+        spec->dtype = "f16";
+        spec->mask_mode = ROCKE_FMHA_MASK_SLIDING_WINDOW;
+        spec->sliding_window = windows_around_i32_far[idx - 5];
+        spec->scale_log2 = 0.0;
+        break;
+    }
     default:
         return -1;
     }
@@ -93,7 +113,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..4>\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..7>\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);

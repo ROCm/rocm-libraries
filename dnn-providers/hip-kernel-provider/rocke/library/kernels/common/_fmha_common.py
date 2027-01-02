@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Literal, Optional, Tuple
 
 from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType, Value
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.io import io_ir_type
 from rocke.helpers.spec import SignatureBuilder, require_annotated_bool_fields
 from rocke.helpers.transforms import (
@@ -135,6 +136,9 @@ def validate_common_spec(spec: FmhaCommonSpec) -> Tuple[bool, str]:
       standard {32, 64, 128, 192, 256} canon)
     * unsupported dtype outside {f16, fp16, bf16}
     * sliding_window mask with no window
+    * a window at or past ``I32_FAR`` (2**30), in any mask mode: the window
+      rule of every attention spec, which keeps this family's window domain
+      and refusal text those of the others (see the check below)
     * GQA divisibility mismatch
 
     Specs that pass this check are guaranteed to map onto **some**
@@ -164,6 +168,15 @@ def validate_common_spec(spec: FmhaCommonSpec) -> Tuple[bool, str]:
         return False, (
             f"sliding_window mask requires window > 0 (got {spec.sliding_window})"
         )
+    # The attention specs whose kernels read a window refuse one at or past
+    # I32_FAR (is_sliding_window_below_i32_far), and so does this one, in every
+    # mask mode: such a window is past every key, the band of no window (0). The
+    # FMHA masks only compare context_len + query_pos - key_pos with the
+    # window's i32 literal, so no i32 sum here overflows; the rule keeps the
+    # window domain and the refusal text those of the other attention families.
+    ok, reason = is_sliding_window_below_i32_far(spec.sliding_window)
+    if not ok:
+        return False, reason
     if spec.use_sinks and spec.dtype not in ("f16", "fp16"):
         return False, "use_sinks=True only supports f16 in v1"
     return True, "ok"

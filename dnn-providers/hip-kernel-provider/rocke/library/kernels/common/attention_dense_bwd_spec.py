@@ -95,10 +95,15 @@ from dataclasses import dataclass, fields
 from types import MappingProxyType
 from typing import ClassVar, Optional
 
+from rocke.helpers.attention_band import (
+    is_left_or_right_bound_in_range,
+    is_sliding_window_below_i32_far,
+)
 from rocke.helpers.spec import (
     non_default_fields,
     require_annotated_bool_fields,
     salted_kernel_name,
+    store_integral_fields_as_int,
 )
 
 from kernels.common.attention_bwd import (
@@ -327,9 +332,20 @@ class AttentionDenseBwdSpec:
         _check_in("oob", self.oob, DENSE_OOB_MODES)
         _check_in("ws_layout", self.ws_layout, WS_LAYOUTS)
         _check_in("persist_decode", self.persist_decode, DENSE_PERSIST_DECODES)
+        # A spec field of the wrong type is a bad value of the spec, which
+        # dispatch reads as "cannot serve" (PYTHON_STYLE 13.3); the band fields
+        # take an integer by one rule and are stored as ints, which the band
+        # arithmetic of the kernel builders needs
+        # (rocke.helpers.spec.store_integral_fields_as_int).
+        store_integral_fields_as_int(self, "sliding_window")
         sw = self.sliding_window
-        if isinstance(sw, bool) or not isinstance(sw, int) or sw < 0:
+        if sw < 0:
             raise ValueError(f"sliding_window={sw!r} must be an int >= 0")
+        # The backward band adds every bound to a row or key position in i32
+        # (kernels.common._attention_bwd_band), the window as left = W - 1.
+        ok, why = is_sliding_window_below_i32_far(sw)
+        if not ok:
+            raise ValueError(why)
         if sw and not self.causal:
             raise ValueError("sliding_window > 0 requires causal=True")
         explicit = self.window_left is not None or self.window_right is not None
@@ -339,12 +355,16 @@ class AttentionDenseBwdSpec:
                     "window_left / window_right give the band themselves: "
                     "causal must be False and sliding_window 0"
                 )
+            store_integral_fields_as_int(
+                self, "window_left", "window_right", allow_none=True
+            )
             for fname in ("window_left", "window_right"):
                 v = getattr(self, fname)
-                if v is not None and (
-                    isinstance(v, bool) or not isinstance(v, int) or v < -1
-                ):
-                    raise ValueError(f"{fname}={v!r} must be None or an int >= -1")
+                if v is None:
+                    continue
+                ok, why = is_left_or_right_bound_in_range(fname, v)
+                if not ok:
+                    raise ValueError(why)
         if self.persistent and self.xcd_remap:
             raise ValueError("xcd_remap applies to the non-persistent grid only")
         if self.persist_decode != "kv_tile_major" and not self.persistent:

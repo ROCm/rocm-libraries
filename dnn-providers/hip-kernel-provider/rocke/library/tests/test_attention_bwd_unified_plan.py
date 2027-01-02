@@ -27,6 +27,11 @@ import dataclasses
 import re
 
 import pytest
+from rocke.helpers.attention_band import I32_FAR
+from rocke.tests.band_bound_refusals import (
+    left_or_right_bound_below_minus_one_reason,
+    left_or_right_bound_past_i32_far_reason,
+)
 from rocke.tests.bool_flags import bool_flag_refusal
 
 from kernels.common.attention_bwd_plan import DECLINE_KINDS
@@ -117,6 +122,28 @@ def test_every_code_is_reachable(code):
     arch, kw = CODE_REQUESTS[code]
     v = attn_bwd_unified_support(_req(**kw), arch, policy=_ALL)
     assert (v.ok, v.code) == (False, code), v
+
+
+@pytest.mark.parametrize("field", ["left_bound", "right_bound"])
+def test_band_bound_out_of_range_is_declined_with_the_shared_reason(field):
+    """The paged kernels add a band bound to a row or key position in i32: a
+    bound below -1 or at or past 2**30 is declined with the shared band-bound
+    reason, and the largest bound below 2**30 is served."""
+    v = attn_bwd_unified_support(_req(**{field: -2}), "gfx942", policy=_ALL)
+    assert (v.ok, v.code, v.detail) == (
+        False,
+        "BAND_BOUND",
+        left_or_right_bound_below_minus_one_reason(field, -2),
+    )
+    for value in (I32_FAR, 2**31 - 1):
+        v = attn_bwd_unified_support(_req(**{field: value}), "gfx942", policy=_ALL)
+        assert (v.ok, v.code, v.detail) == (
+            False,
+            "BAND_BOUND",
+            left_or_right_bound_past_i32_far_reason(field, value),
+        )
+    kept = _req(**{field: I32_FAR - 1})
+    assert attn_bwd_unified_support(kept, "gfx942", policy=_ALL).ok
 
 
 def test_policy_codes():
@@ -543,3 +570,13 @@ def test_request_extent_types(name, bad, expected):
     message = f"AttnBwdUnifiedRequest failed - {name}={bad!r}, expected {expected}"
     with pytest.raises(ValueError, match=re.escape(message)):
         _req(**{name: bad})
+
+
+def test_integer_fields_given_as_numpy_integers_are_stored_as_ints():
+    """As in the general request, an integer field given as a numpy integer is
+    stored as the int it equals: the request is the one the ints spell."""
+    np = pytest.importorskip("numpy")
+    fields = dict(total_q=100, left_bound=63, right_bound=0, bt_stride=20)
+    given = _req(**{name: np.int64(value) for name, value in fields.items()})
+    assert all(type(getattr(given, name)) is int for name in fields)
+    assert given == _req(**fields)

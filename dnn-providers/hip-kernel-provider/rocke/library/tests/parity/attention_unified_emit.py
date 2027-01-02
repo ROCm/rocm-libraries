@@ -10,10 +10,11 @@
 # _REDUCE_CONFIGS; configs 8-10 build the scalar split-3D segment kernel
 # (build_unified_attention_3d, 8 segments) of the problem named in
 # _SEGMENT_CONFIGS (config 10 with a sliding window); configs 11-22 are 2D,
-# segment and reduce kernels of their own problems (see _SEGMENTS). Prints
-# _SEGMENT_CONFIGS (config 10 with a sliding window). Configs 23 and 24 are the
-# scalar 2D and split-3D segment kernels given an additive-bias problem, which
-# both engines refuse (_EXPECTED_REJECTIONS). Prints
+# segment and reduce kernels of their own problems (see _SEGMENTS). Configs 23
+# and 24 are the scalar 2D and split-3D segment kernels given an additive-bias
+# problem, which both engines refuse (_EXPECTED_REJECTIONS). Configs 25-30 are
+# scalar 2D kernels with a band bound at the edge of I32_FAR (2**30): 25 and 28
+# build, the others are refused with a pinned reason. Prints
 # lower_kernel_to_llvm(arch='gfx950') to stdout so it can be byte-compared with
 # the C emitter attention_unified_emit.c.
 from kernels.common.attention_unified import (
@@ -279,12 +280,38 @@ _SEGMENTS = {16: 8, 17: 4, 18: 8, 19: 16, 20: 8, 21: 8, 22: 16}
 # engines refuse it instead of building a kernel that drops the bias.
 _CONFIGS[23] = dict(_CONFIGS[2], use_additive_bias=True)
 
+# The band bounds at I32_FAR (2**30), as scalar 2D kernels: the largest window
+# and right bound below it build; a window at or past it, a right bound at it
+# and one below -1 are refused by the problem's checks in both engines.
+_CONFIGS[25] = dict(_CONFIGS[2], sliding_window=(1 << 30) - 1)
+_CONFIGS[26] = dict(_CONFIGS[2], sliding_window=1 << 30)
+_CONFIGS[27] = dict(_CONFIGS[2], sliding_window=2**31 - 1)
+_CONFIGS[28] = dict(_CONFIGS[13], right_bound=(1 << 30) - 1)
+_CONFIGS[29] = dict(_CONFIGS[13], right_bound=1 << 30)
+_CONFIGS[30] = dict(_CONFIGS[13], right_bound=-2)
+
 # Configs both engines must reject, with the reason each one pins: run_diff
 # requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
 # reason, a typo included).
 _EXPECTED_REJECTIONS = {
     23: r"scalar 2D kernel: additive bias runs on the gfx950 tiled kernels only",
     24: r"scalar 3D kernel: additive bias runs on the gfx950 tiled kernels only",
+    26: (
+        r"sliding_window must be < 1073741824 \(2\*\*30\): a larger bound is past "
+        r"every key and would overflow the i32 band arithmetic; use 0 for no "
+        r"window, got 1073741824"
+    ),
+    27: (
+        r"sliding_window must be < 1073741824 \(2\*\*30\): a larger bound is past "
+        r"every key and would overflow the i32 band arithmetic; use 0 for no "
+        r"window, got 2147483647"
+    ),
+    29: (
+        r"right_bound must be < 1073741824 \(2\*\*30\): a larger bound is past "
+        r"every key and would overflow the i32 band arithmetic; use -1 for "
+        r"unbounded, got 1073741824"
+    ),
+    30: r"right_bound must be >= -1 \(-1 = unbounded\), got -2",
 }
 
 # Reduce config index -> the 2D config whose problem it reduces.

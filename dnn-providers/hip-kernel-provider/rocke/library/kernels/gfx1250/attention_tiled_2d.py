@@ -29,6 +29,7 @@ from rocke.helpers.attention import (
     binary_search_seq_idx,
     binary_search_seq_idx_iters,
 )
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.spec import require_annotated_bool_fields
 from ._wmma_attention_common import (
     BLOCK_M as _BLOCK_M,
@@ -104,6 +105,10 @@ class UnifiedAttention2DTiledSpec:
             raise ValueError("gfx1250 tiled 2D does not support softcap yet")
         if self.sliding_window < 0:
             raise ValueError("sliding_window must be non-negative")
+        # The window literal and context_len + qb_start_pos - sliding_window are i32.
+        ok, why = is_sliding_window_below_i32_far(self.sliding_window)
+        if not ok:
+            raise ValueError(why)
 
     @property
     def num_queries_per_kv(self) -> int:

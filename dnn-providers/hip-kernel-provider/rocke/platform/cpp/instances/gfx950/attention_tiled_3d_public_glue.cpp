@@ -51,7 +51,7 @@
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join                     */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_validate_tiled_attention_arch */
-#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_is_unified_band_below_i32_far */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_is_unified_band_in_range */
 #include "rocke/instance_gfx950_attention_tiled_3d.h"
 #include "rocke/instance_gfx950_attention_tiled_3d_internal.h"
 #include "rocke/ir.h"
@@ -163,19 +163,11 @@ bool rocke_gfx950_unified_attention_3d_tiled_spec_validate(
                         "strided KV requires fp16/bf16 async loads without paged i64 addressing");
         return false;
     }
-    if(s->right_bound < -1)
-    {
-        rocke_i_set_err(b,
-                        ROCKE_ERR_VALUE,
-                        "right_bound must be >= -1 (-1 = unbounded), got %d",
-                        s->right_bound);
-        return false;
-    }
-    /* Both band bounds stay below I32_FAR so every i32 band term fits. */
+    /* right_bound is -1 (unbounded) or a key count, and both band bounds stay
+     * below I32_FAR so every i32 band term fits. */
     {
         char why[ROCKE_ERR_MSG_CAP];
-        if(!rocke_is_unified_band_below_i32_far(
-               s->sliding_window, s->right_bound, why, sizeof(why)))
+        if(!rocke_is_unified_band_in_range(s->sliding_window, s->right_bound, why, sizeof(why)))
         {
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", why);
             return false;

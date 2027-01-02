@@ -19,9 +19,11 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import inspect
 import itertools
 
+import numpy as np
 import pytest
 
 from kernels.common._attention_bwd_band import (
@@ -40,6 +42,7 @@ from kernels.common.attention_bwd_plan import (
     attn_bwd_plan,
     dense_bwd_eligibility,
 )
+from kernels.common.attention_dense_bwd_dq import AttentionDenseBwdDqSpec
 from kernels.common.attention_dense_bwd_plan import (
     attn_dense_bwd_plan,
     dense_bwd_spec_class,
@@ -65,7 +68,13 @@ from kernels.gfx950.attention_dense_bwd import (
 from kernels.gfx950.attention_dense_bwd import (
     build_attention_dense_bwd as build950,
 )
-from rocke.helpers.attention_band import AttnRuntimeBounds
+from rocke.core.lower_llvm import lower_kernel_to_llvm
+from rocke.helpers.attention_band import I32_FAR, AttnRuntimeBounds
+from rocke.tests.band_bound_refusals import (
+    band_bound_past_i32_far_reason,
+    left_or_right_bound_below_minus_one_reason,
+)
+from rocke.tests.integral_fields import integral_refusal, optional_integral_refusal
 
 from .sdpa.bwd_kernel_cases import config_policy
 
@@ -153,6 +162,139 @@ def test_builder_signature(arch):
 def test_bad_spec_values_raise(kw):
     with pytest.raises(ValueError):
         _spec("gfx942", **kw)
+
+
+_DENSE_BWD_SPEC_CLASSES = (
+    AttentionDenseBwdSpec,
+    *_SPEC.values(),
+    AttentionDenseBwdDqSpec,
+)
+_DENSE_BWD_SHAPE = {
+    "seqlen_q": 256,
+    "seqlen_kv": 256,
+    "num_query_heads": 8,
+    "num_kv_heads": 2,
+    "head_size": 128,
+}
+
+
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+@pytest.mark.parametrize(
+    "field, causal, hint, kept_band",
+    [
+        ("sliding_window", True, "0 for no window", (I32_FAR - 2, 0, False)),
+        ("window_left", False, "-1 for unbounded", (I32_FAR - 1, -1, False)),
+        ("window_right", False, "-1 for unbounded", (-1, I32_FAR - 1, False)),
+    ],
+)
+def test_band_bounds_at_or_past_i32_far_are_refused(
+    cls, field, causal, hint, kept_band
+):
+    """The backward band adds each bound to a row or key position in i32, so
+    every dense backward spec (the dQ spec through its problem spec) refuses a
+    window or window bound at or past 2**30 with the shared band-bound reason;
+    the largest bound below it builds that band."""
+    shape = {**_DENSE_BWD_SHAPE, "causal": causal}
+    for value in (I32_FAR, 2**31 - 1):
+        with pytest.raises(ValueError) as caught:
+            cls(**shape, **{field: value})
+        assert str(caught.value) == band_bound_past_i32_far_reason(
+            field, value, unbounded_hint=hint
+        )
+    assert cls(**shape, **{field: I32_FAR - 1}).band() == kept_band
+
+
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+@pytest.mark.parametrize("field", ["window_left", "window_right"])
+def test_window_bound_below_minus_one_is_refused(cls, field):
+    """A window bound below -1 is not a bound: refused with the shared reason."""
+    with pytest.raises(ValueError) as caught:
+        cls(**_DENSE_BWD_SHAPE, causal=False, **{field: -2})
+    assert str(caught.value) == left_or_right_bound_below_minus_one_reason(field, -2)
+
+
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+@pytest.mark.parametrize("field", ["window_left", "window_right"])
+@pytest.mark.parametrize("value", [True, 1.5, "5"], ids=["bool", "float", "str"])
+def test_window_bound_that_is_not_an_int_is_refused(cls, field, value):
+    """A window bound is None or an int, checked rather than coerced, and the
+    refusal names the spec that raises it."""
+    with pytest.raises(ValueError) as caught:
+        cls(**_DENSE_BWD_SHAPE, causal=False, **{field: value})
+    assert str(caught.value) == optional_integral_refusal(
+        field, value, what=_refusing_spec_name(cls)
+    )
+
+
+def _refusing_spec_name(cls) -> str:
+    """The class whose validator refuses a band field of ``cls``: the dQ spec
+    checks its problem through ``AttentionDenseBwdSpec``, every other spec
+    checks itself."""
+    return "AttentionDenseBwdSpec" if cls is AttentionDenseBwdDqSpec else cls.__name__
+
+
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+@pytest.mark.parametrize("value", [True, 1.5, "5"], ids=["bool", "float", "str"])
+def test_sliding_window_that_is_not_an_int_is_refused(cls, value):
+    """The window is an int by the same rule as the window bounds, checked
+    rather than coerced."""
+    with pytest.raises(ValueError) as caught:
+        cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=value)
+    assert str(caught.value) == integral_refusal(
+        "sliding_window", value, what=_refusing_spec_name(cls)
+    )
+
+
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+def test_band_fields_take_any_integer_by_one_rule(cls):
+    """A numpy integer is an int for the window as for the window bounds: the
+    spec stores the int it equals, so it is the spec the ints spell."""
+    windowed = cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=np.int64(64))
+    assert type(windowed.sliding_window) is int
+    assert windowed == cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=64)
+    bounded = cls(
+        **_DENSE_BWD_SHAPE,
+        causal=False,
+        window_left=np.int64(63),
+        window_right=np.int32(0),
+    )
+    assert type(bounded.window_left) is int and type(bounded.window_right) is int
+    assert bounded == cls(
+        **_DENSE_BWD_SHAPE, causal=False, window_left=63, window_right=0
+    )
+
+
+@pytest.mark.parametrize("arch", ARCHS)
+def test_a_window_given_as_a_numpy_integer_builds_the_int_windows_kernel(arch):
+    """The band arithmetic takes a bound that is not an int for an IR value, so
+    the spec's stored int is what lets a numpy window build: the kernel of the
+    int window, with the same name and lowered IR."""
+    given = _spec(arch, causal=True, sliding_window=np.int64(64))
+    plain = _spec(arch, causal=True, sliding_window=64)
+    assert given.kernel_name() == plain.kernel_name()
+    assert _lowered_ir_digest(given, arch) == _lowered_ir_digest(plain, arch)
+
+
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+def test_negative_sliding_window_is_refused(cls):
+    """A window counts keys, so a negative one is refused, with the text the C
+    dense backward specs give too (platform/tests/instances/
+    spec_refusal_guards.cpp)."""
+    with pytest.raises(ValueError) as caught:
+        cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=-1)
+    assert str(caught.value) == "sliding_window=-1 must be an int >= 0"
 
 
 def test_body_knobs_are_canonical():
@@ -481,6 +623,39 @@ def test_aligned_unmasked_has_no_edge_tile():
 
 def _policy(arch):
     return config_policy("default", arch)
+
+
+def _lowered_ir_digest(spec, arch: str) -> str:
+    """SHA-256 of the LLVM IR the dense backward kernel of ``spec`` lowers to."""
+    ir = lower_kernel_to_llvm(_BUILD[arch](spec, arch=arch), arch=arch)
+    return hashlib.sha256(ir.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("arch", ARCHS)
+@pytest.mark.parametrize("left", [63, I32_FAR - 2, I32_FAR - 1])
+def test_dense_plan_serves_every_causal_left_bound_below_i32_far(arch, left):
+    """A causal band is a sliding window W = left + 1, which reaches I32_FAR at
+    the largest accepted left bound; the plan serves that one through the
+    explicit bounds instead of a window the spec refuses. Wherever a band has
+    both spellings, they build the same kernel: the same name and lowered IR."""
+    req = _req(left_bound=left, right_bound=0)
+    spec = attn_dense_bwd_plan(req, arch, policy=_policy(arch)).specs["dense"]
+    assert spec.band() == (left, 0, False)
+    by_window = left + 1 < I32_FAR
+    assert spec.sliding_window == (left + 1 if by_window else 0)
+    assert (spec.window_left, spec.window_right) == (
+        (None, None) if by_window else (left, 0)
+    )
+    explicit = dataclasses.replace(
+        spec, causal=False, sliding_window=0, window_left=left, window_right=0
+    )
+    if not by_window:
+        # The plan already spells this band with the explicit bounds.
+        assert explicit == spec
+        return
+    assert explicit.band() == spec.band()
+    assert explicit.kernel_name() == spec.kernel_name()
+    assert _lowered_ir_digest(explicit, arch) == _lowered_ir_digest(spec, arch)
 
 
 @pytest.mark.parametrize("arch", ARCHS)

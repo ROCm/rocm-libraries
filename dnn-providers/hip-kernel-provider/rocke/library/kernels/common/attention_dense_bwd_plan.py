@@ -53,6 +53,8 @@ import importlib
 import math
 from typing import Any, Mapping, Optional
 
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
+
 from kernels.common.attention_bwd_plan import (
     _GRID_YZ_MAX,
     AUX_KNOBS,
@@ -135,7 +137,10 @@ def _mask_fields(req: AttnBwdRequest) -> dict:
         return dict(causal=False, causal_bottom_right=br)
     if right == 0 and left == -1:
         return dict(causal=True, causal_bottom_right=br)
-    if right == 0 and left >= 0:
+    # The window counts the diagonal key (W = left + 1). A left bound whose
+    # window the spec refuses (the largest one, I32_FAR - 1) is spelled with
+    # the explicit bounds below, which carry the same band.
+    if right == 0 and left >= 0 and is_sliding_window_below_i32_far(left + 1)[0]:
         return dict(causal=True, causal_bottom_right=br, sliding_window=left + 1)
     return dict(
         causal=False,

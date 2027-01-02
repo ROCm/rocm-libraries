@@ -15,7 +15,14 @@ epilogue hook (per-row validity), and to derive a per-tile K-loop range.
   host-side ``(ok, reason)`` check that a band bound is below ``I32_FAR``,
   shared by the attention spec validators and dispatch (C twins
   ``rocke_is_band_bound_below_i32_far`` / ``rocke_is_sliding_window_below_i32_far``).
-  They emit no IR.
+* ``is_left_or_right_bound_in_range`` -- the same check for a bound where -1
+  means unbounded, with its lower side: ``[-1, I32_FAR)`` (C twin
+  ``rocke_is_left_or_right_bound_in_range``).
+
+The ``is_*`` checks emit no IR, and they bound the band bounds only: a kernel
+adds a bound to a row or key position, so the sum fits i32 only while that
+position stays below ``I32_FAR`` too, and no check here or at run time holds
+the sequence lengths or row positions to that.
 
 Band semantics (the keep rule)::
 
@@ -49,6 +56,7 @@ __all__ = [
     "BandEmitter",
     "RowBand",
     "is_band_bound_below_i32_far",
+    "is_left_or_right_bound_in_range",
     "is_sliding_window_below_i32_far",
 ]
 
@@ -87,6 +95,23 @@ def is_sliding_window_below_i32_far(sliding_window: int) -> tuple[bool, str]:
     return is_band_bound_below_i32_far(
         "sliding_window", sliding_window, unbounded_hint="0 for no window"
     )
+
+
+def is_left_or_right_bound_in_range(name: str, value: int) -> tuple[bool, str]:
+    """``(ok, reason)``: is the left or right band bound ``name = value`` in
+    ``[-1, I32_FAR)``?
+
+    This is for bounds where -1 means unbounded, the way this module's band
+    writes them: ``left_bound`` / ``right_bound`` and ``window_left`` /
+    ``window_right``. Below -1 is not a bound; at or past ``I32_FAR`` is
+    refused by :func:`is_band_bound_below_i32_far`, with its reason. A
+    ``sliding_window`` (0 = no window) uses
+    :func:`is_sliding_window_below_i32_far` instead. Like every check here, it
+    does not hold the sequence lengths or row positions below ``I32_FAR`` (see
+    the module docstring). C twin: ``rocke_is_left_or_right_bound_in_range``."""
+    if value < -1:
+        return False, f"{name} must be >= -1 (-1 = unbounded), got {value}"
+    return is_band_bound_below_i32_far(name, value, unbounded_hint="-1 for unbounded")
 
 
 def _is_static_unbounded(x: IntOrValue) -> bool:

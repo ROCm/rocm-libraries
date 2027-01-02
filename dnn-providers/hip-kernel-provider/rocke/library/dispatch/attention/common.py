@@ -57,8 +57,15 @@ from enum import IntEnum
 from operator import index
 from typing import Any, Tuple
 
-from rocke.helpers.attention_band import I32_FAR, is_sliding_window_below_i32_far
-from rocke.helpers.spec import require_annotated_bool_fields
+from rocke.helpers.attention_band import (
+    I32_FAR,
+    is_left_or_right_bound_in_range,
+    is_sliding_window_below_i32_far,
+)
+from rocke.helpers.spec import (
+    require_annotated_bool_fields,
+    store_integral_fields_as_int,
+)
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
@@ -261,7 +268,7 @@ class AttentionRequest(OperatorRequest):
     seqused_q: bool = False
 
     def __post_init__(self) -> None:
-        # ONE ``__post_init__``, normalizing both fields. Two of them is not two
+        # ONE ``__post_init__``, normalizing its fields. Two of them is not two
         # hooks -- Python keeps the last binding and the earlier one never runs.
         #
         # Callers rebuild pins from stored JSON; a bad value fails here, with
@@ -281,6 +288,17 @@ class AttentionRequest(OperatorRequest):
         # it on. The flags are read from the annotations, so a new one is
         # refused-if-not-bool without being listed by hand.
         require_annotated_bool_fields(self)
+        # Every reader takes a band field as an int: gfx1151.mask_arguments
+        # passes the explicit window bounds to the kernels, and sliding_window
+        # is the left bound of every band. So each is an integer (None too where
+        # it may be unset), refused here rather than truncated (1.9), parsed
+        # ("5") or overflowed (inf) where it is read, and stored as an int, so a
+        # numpy integer reaches the JSON request hash and the kernels as the int
+        # it equals.
+        store_integral_fields_as_int(self, "sliding_window", "right_bound")
+        store_integral_fields_as_int(
+            self, "window_left", "window_right", "diagonal_alignment", allow_none=True
+        )
         if self.attn_bias_dtype not in ATTN_BIAS_DTYPES:
             raise ValueError(
                 "AttentionRequest rejected - "
@@ -526,8 +544,17 @@ def _request_errors(
             errors.append(why)
     for field in ("window_left", "window_right"):
         value = getattr(req, field)
-        if value is not None and (int(value) < -1 or int(value) > 0x7FFF_FFFF):
-            errors.append(f"{field} must be -1 (unbounded) or a nonnegative I32")
+        if value is None:
+            continue
+        # Refused, like the window above and for the same reason: the explicit
+        # bounds reach the gfx11 / gfx12 WMMA kernels as given
+        # (gfx1151.mask_arguments), as i32 arguments added to a row or key
+        # position (diag + window_right + 1, diag - window_left). Only
+        # right_bound, which reaches every kernel through normalize_band's
+        # band, is folded to unbounded there instead.
+        ok, why = is_left_or_right_bound_in_range(field, value)
+        if not ok:
+            errors.append(why)
     if explicit_left and int(req.sliding_window) != 0:
         errors.append("sliding_window cannot be combined with explicit window_left")
     # A causal mask plus a left bound is the cuDNN spelling of a causal sliding
@@ -830,8 +857,14 @@ def normalize_band(
     right = int(req.right_bound)
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
-    if right < -1:
-        raise ValueError(f"right_bound must be >= -1 (-1 = unbounded), got {right}")
+    # Only a bound under I32_FAR goes through the range check (which would
+    # refuse a far one). Below, the NO_MASK / SLIDING_WINDOW path folds a far
+    # bound to unbounded (band_right_bound); the causal kinds and the arches
+    # without the band kernels refuse it, each with its own reason.
+    if right < I32_FAR:
+        right_in_range, why = is_left_or_right_bound_in_range("right_bound", right)
+        if not right_in_range:
+            raise ValueError(why)
     if alignment is not None and int(alignment) not in (0, 1):
         raise ValueError(
             f"diagonal_alignment must be 0 (TOP_LEFT) or 1 (BOTTOM_RIGHT), got {alignment}"

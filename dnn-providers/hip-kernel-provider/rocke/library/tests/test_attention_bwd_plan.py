@@ -28,7 +28,13 @@ import re
 from pathlib import Path
 
 import pytest
+from rocke.helpers.attention_band import I32_FAR
+from rocke.tests.band_bound_refusals import (
+    left_or_right_bound_below_minus_one_reason,
+    left_or_right_bound_past_i32_far_reason,
+)
 from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.tests.integral_fields import optional_integral_refusal
 from tests.sdpa.bwd_cases import backward_cases, select_bwd
 from tests.sdpa.bwd_kernel_cases import (
     SUPPLEMENTARY_CASES,
@@ -878,6 +884,51 @@ def test_band_bound_rows():
         dict(causal=True, left_bound=3),
     ):
         assert attn_bwd_support(_req(**kw), "gfx942", policy=FULL).code == "BAND_BOUND"
+
+
+@pytest.mark.parametrize("field", ["max_total_q", "num_cus"])
+@pytest.mark.parametrize("value", [True, 1.5, "8"], ids=["bool", "float", "str"])
+def test_optional_int_field_that_is_not_an_int_is_refused(field, value):
+    """An optional count is None or an int, refused rather than coerced."""
+    with pytest.raises(ValueError) as caught:
+        _req(**{field: value})
+    assert str(caught.value) == optional_integral_refusal(
+        field, value, what="AttnBwdRequest"
+    )
+
+
+def test_integer_fields_given_as_numpy_integers_are_stored_as_ints():
+    """An integer field given as a numpy integer is stored as the int it
+    equals: the request is the one the ints spell, and its JSON form, which is
+    hashed and logged, can be written."""
+    np = pytest.importorskip("numpy")
+    fields = dict(s_q=256, left_bound=63, right_bound=0, num_cus=8)
+    given = _req(**{name: np.int64(value) for name, value in fields.items()})
+    assert all(type(getattr(given, name)) is int for name in fields)
+    plain = _req(**fields)
+    assert given == plain
+    assert json.dumps(given.normalized()) == json.dumps(plain.normalized())
+
+
+@pytest.mark.parametrize("field", ["left_bound", "right_bound"])
+def test_band_bound_out_of_range_is_declined_with_the_shared_reason(field):
+    """The kernels add a band bound to a row or key position in i32: a bound
+    below -1 or at or past 2**30 is declined with the shared band-bound
+    reason, and the largest bound below 2**30 is served."""
+    verdict = attn_bwd_support(_req(**{field: -2}), "gfx942", policy=FULL)
+    assert (verdict.ok, verdict.code, verdict.detail) == (
+        False,
+        "BAND_BOUND",
+        left_or_right_bound_below_minus_one_reason(field, -2),
+    )
+    for value in (I32_FAR, 2**31 - 1):
+        verdict = attn_bwd_support(_req(**{field: value}), "gfx942", policy=FULL)
+        assert (verdict.ok, verdict.code, verdict.detail) == (
+            False,
+            "BAND_BOUND",
+            left_or_right_bound_past_i32_far_reason(field, value),
+        )
+    assert attn_bwd_support(_req(**{field: I32_FAR - 1}), "gfx942", policy=FULL).ok
 
 
 def test_request_device_hints_default_to_none():

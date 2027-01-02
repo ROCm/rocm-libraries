@@ -161,8 +161,12 @@ class AttentionDenseBwdDqSpec:
     def __post_init__(self) -> None:
         # Every flag changes the kernel: refuse a truthy non-bool such as "false".
         require_annotated_bool_fields(self)
-        # the dense spec's own problem rules (the tile is checked per kernel)
-        self.problem_spec()
+        # The dense spec's own problem rules (the tile is checked per kernel),
+        # and the problem as the dense spec stores it: a band field given as a
+        # numpy integer is held as the int the band arithmetic reads.
+        problem = self.problem_spec()
+        for field_name in _PROBLEM:
+            object.__setattr__(self, field_name, getattr(problem, field_name))
         want = dict(
             head_size=self.head_size,
             dtype=self.dtype,

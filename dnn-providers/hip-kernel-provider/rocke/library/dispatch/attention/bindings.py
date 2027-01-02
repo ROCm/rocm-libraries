@@ -15,6 +15,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
 from rocke.dispatch.core import TorchBinding
+from rocke.helpers.attention_band import is_left_or_right_bound_in_range
 from rocke.helpers.spec import require_bool
 
 
@@ -1053,13 +1054,6 @@ def _check_packed_rows(
     _check_last_dim_contiguous(tensor, name)
 
 
-def _fits_signed_i32(value: Any, name: str) -> int:
-    value = int(value)
-    if value < -0x8000_0000 or value > 0x7FFF_FFFF:
-        raise ValueError(f"{name}={value} does not fit a signed I32 kernel argument")
-    return value
-
-
 def _check_storage(tensor, name: str, itemsize: int) -> None:
     shape = _shape(tensor, name)
     stride_fn = getattr(tensor, "stride", None)
@@ -1203,6 +1197,14 @@ def _rdna_validate_and_collect(
     num_v_heads = int(request.nhead_k)
 
     bottom_right, window_left, window_right = mask_arguments(request)
+    # Both kernels add each window bound to a row or key position in i32
+    # (diag + window_right + 1, diag - window_left). Dispatch refuses an
+    # explicit bound out of range, but a request built by hand reaches this
+    # binding without dispatch, so the arguments are held to the same range.
+    for name, bound in (("window_left", window_left), ("window_right", window_right)):
+        ok, why = is_left_or_right_bound_in_range(name, bound)
+        if not ok:
+            raise ValueError(why)
     values: Dict[str, Any] = {
         "Q": q,
         "K": k,
@@ -1216,8 +1218,8 @@ def _rdna_validate_and_collect(
         "head_dim_q": head_q,
         "head_dim_v": head_v,
         "bottom_right": int(bottom_right),
-        "window_left": _fits_signed_i32(window_left, "window_left"),
-        "window_right": _fits_signed_i32(window_right, "window_right"),
+        "window_left": window_left,
+        "window_right": window_right,
         "write_lse": int(bool(request.emit_lse)),
         "stride_q_batch": 0,
         "stride_k_batch": 0,

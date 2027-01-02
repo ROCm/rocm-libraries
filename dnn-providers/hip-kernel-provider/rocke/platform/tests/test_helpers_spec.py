@@ -16,7 +16,13 @@
   its value;
 * ``annotated_bool_fields`` / ``require_annotated_bool_fields``: the flags are
   the fields annotated ``bool`` and ``bool | None``, inherited ones included,
-  and each is checked like ``require_bool_fields``.
+  and each is checked like ``require_bool_fields``;
+* ``is_integral_not_bool`` / ``integral_reason`` / ``optional_integral_reason``
+  / ``store_integral_fields_as_int``: any integer but a ``bool`` passes
+  (``None`` too where the field may be unset), the reason for anything else
+  names the field and its value, a refusal is a ``ValueError`` in the error
+  template that names the owner, and a named integer that is not an ``int`` is
+  stored as one.
 """
 
 from __future__ import annotations
@@ -39,14 +45,19 @@ from rocke.helpers.spec import (  # noqa: E402
     bool_flag_reason,
     ceil_div,
     ceil_div_grid,
+    integral_reason,
+    is_integral_not_bool,
     non_default_fields,
+    optional_integral_reason,
     require_annotated_bool_fields,
     require_bool,
     require_bool_fields,
     require_int_fields,
     salted_kernel_name,
+    store_integral_fields_as_int,
 )
 from rocke.tests import bool_flags as expected_text  # noqa: E402
+from rocke.tests import integral_fields as integral_fields_text  # noqa: E402
 
 
 @pytest.mark.parametrize("a", range(-20, 21))
@@ -206,6 +217,106 @@ def test_require_int_fields_names_the_first_bad_field():
     with pytest.raises(TypeError) as refusal:
         require_int_fields(_Ints(head=1.0, count=True), "head", "count")
     assert str(refusal.value) == "head must be an int"
+
+
+@pytest.mark.parametrize(
+    "value", (None, 0, -1, 2**40, _IntSub(4), np.int64(4), np.int32(-1))
+)
+def test_optional_integral_reason_admits_none_and_any_integer(value):
+    assert optional_integral_reason("window_left", value) is None
+
+
+@pytest.mark.parametrize(
+    "value", (True, False, 1.0, 1.9, float("inf"), "5", np.float64(2.0))
+)
+def test_optional_integral_reason_refuses_a_bool_a_float_and_a_string(value):
+    """Checked, never coerced: int(1.9) and int("5") would read as another value
+    and int(inf) raises OverflowError; the reason names the field and the
+    value."""
+    assert optional_integral_reason("window_left", value) == (
+        integral_fields_text.optional_integral_reason("window_left", value)
+    )
+
+
+_INTEGERS = (0, -1, 2**40, _IntSub(4), np.int64(4), np.int32(-1))
+_NOT_INTEGERS = (True, False, 1.0, 1.9, float("inf"), "5", np.float64(2.0))
+
+
+@pytest.mark.parametrize("value", _INTEGERS)
+def test_is_integral_not_bool_admits_any_integer(value):
+    assert is_integral_not_bool(value)
+
+
+@pytest.mark.parametrize("value", (None, *_NOT_INTEGERS))
+def test_is_integral_not_bool_refuses_none_a_bool_a_float_and_a_string(value):
+    assert not is_integral_not_bool(value)
+
+
+@pytest.mark.parametrize("value", _INTEGERS)
+def test_integral_reason_admits_any_integer(value):
+    assert integral_reason("sliding_window", value) is None
+
+
+@pytest.mark.parametrize("value", (None, *_NOT_INTEGERS))
+def test_integral_reason_refuses_none_a_bool_a_float_and_a_string(value):
+    """A field that must be set takes no None; the reason names the field and
+    the value."""
+    assert integral_reason("sliding_window", value) == (
+        integral_fields_text.integral_reason("sliding_window", value)
+    )
+
+
+def test_store_integral_fields_as_int_stores_other_integer_types_as_int():
+    """A numpy integer in a named field of a frozen dataclass becomes the int it
+    equals; an int subclass, None where allowed, and the fields not named are
+    kept as they are."""
+    owner = _Ints(head=np.int64(64), count=np.int64(2))
+    store_integral_fields_as_int(owner, "head")
+    assert type(owner.head) is int and owner.head == 64
+    assert type(owner.count) is np.int64
+    sub = _IntSub(4)
+    kept = _Ints(head=np.int32(-1), count=sub)
+    store_integral_fields_as_int(kept, "head", "count")
+    assert type(kept.head) is int and kept.head == -1
+    assert kept.count is sub
+    unset = _Ints(head=0, count=None)
+    store_integral_fields_as_int(unset, "head", "count", allow_none=True)
+    assert (unset.head, unset.count) == (0, None)
+    unchecked = _Ints(head="not checked")
+    store_integral_fields_as_int(unchecked)  # no names, nothing checked
+    assert unchecked.head == "not checked"
+
+
+@pytest.mark.parametrize("value", _NOT_INTEGERS)
+def test_store_integral_fields_as_int_refuses_in_the_error_template(value):
+    """A ValueError, which dispatch reads as "cannot serve", naming the
+    owner's class, the field and the value."""
+    with pytest.raises(ValueError) as refusal:
+        store_integral_fields_as_int(_Ints(count=value), "head", "count")
+    assert str(refusal.value) == integral_fields_text.integral_refusal(
+        "count", value, what="_Ints"
+    )
+
+
+def test_store_integral_fields_as_int_refuses_none_unless_allowed():
+    with pytest.raises(ValueError) as refusal:
+        store_integral_fields_as_int(_Ints(count=None), "count")
+    assert str(refusal.value) == integral_fields_text.integral_refusal(
+        "count", None, what="_Ints"
+    )
+    with pytest.raises(ValueError) as refusal:
+        store_integral_fields_as_int(_Ints(count=1.5), "count", allow_none=True)
+    assert str(refusal.value) == integral_fields_text.optional_integral_refusal(
+        "count", 1.5, what="_Ints"
+    )
+
+
+def test_store_integral_fields_as_int_names_the_first_bad_field():
+    with pytest.raises(ValueError) as refusal:
+        store_integral_fields_as_int(_Ints(head=1.0, count=True), "head", "count")
+    assert str(refusal.value) == integral_fields_text.integral_refusal(
+        "head", 1.0, what="_Ints"
+    )
 
 
 @dataclasses.dataclass(frozen=True)

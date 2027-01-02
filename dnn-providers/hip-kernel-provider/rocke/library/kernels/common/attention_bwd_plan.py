@@ -50,8 +50,15 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Optional
 
-from rocke.helpers.attention_band import I32_FAR
-from rocke.helpers.spec import align_up, ceil_div, require_bool, require_bool_fields
+from rocke.helpers.attention_band import I32_FAR, is_left_or_right_bound_in_range
+from rocke.helpers.spec import (
+    align_up,
+    ceil_div,
+    is_integral_not_bool,
+    require_bool,
+    require_bool_fields,
+    store_integral_fields_as_int,
+)
 
 from kernels.common._attention_bwd_worklist import worklist_words
 from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
@@ -114,6 +121,7 @@ __all__ = [
     "attn_bwd_workspace_bytes",
     "attn_bwd_workspace_layout",
     "dense_bwd_eligibility",
+    "is_valid_band_bounds",
     "shipped_policy",
 ]
 
@@ -466,7 +474,7 @@ def _stride_value(v):
         t = tuple(v)
     except TypeError:
         return v  # not a sequence: kept for the STRIDE_FORMAT decline
-    return tuple(int(x) if _is_int(x) else x for x in t)
+    return tuple(int(x) if is_integral_not_bool(x) else x for x in t)
 
 
 def _freeze(mapping):
@@ -490,29 +498,12 @@ def _freeze_ints(mapping):
         return None
     pairs = dict(mapping)
     for k, v in pairs.items():
-        if not _is_int(v):
+        if not is_integral_not_bool(v):
             raise ValueError(
                 "ragged offset multipliers failed - "
                 f"ragged_offset_multipliers[{k!r}]={v!r}, expected an int"
             )
     return _FrozenInts({k: int(v) for k, v in pairs.items()})
-
-
-def check_field_types(obj, bools, ints, opt_ints) -> None:
-    """``ValueError`` unless every field in ``bools`` is a ``bool`` (exactly:
-    ``type(x) is bool``, so ``0`` / ``1`` / ``numpy.bool_`` are refused), every
-    field in ``ints`` an integer that is not a bool, and every field in
-    ``opt_ints`` ``None`` or such an integer."""
-    require_bool_fields(obj, *bools)
-    what = type(obj).__name__
-    for name in ints:
-        v = getattr(obj, name)
-        if not _is_int(v):
-            raise ValueError(f"{what} failed - {name}={v!r}, expected an int")
-    for name in opt_ints:
-        v = getattr(obj, name)
-        if v is not None and not _is_int(v):
-            raise ValueError(f"{what} failed - {name}={v!r}, expected None or an int")
 
 
 _REQ_BOOLS = (
@@ -636,12 +627,16 @@ class AttnBwdRequest:
     block_table_injective: Optional[bool] = None
 
     def __post_init__(self) -> None:
-        check_field_types(self, _REQ_BOOLS, _REQ_INTS, _REQ_OPT_INTS)
+        # Flags are exactly bools (0, 1 and numpy.bool_ are refused); counts and
+        # extents are integers, stored as ints so normalized() stays JSON.
+        require_bool_fields(self, *_REQ_BOOLS)
+        store_integral_fields_as_int(self, *_REQ_INTS)
+        store_integral_fields_as_int(self, *_REQ_OPT_INTS, allow_none=True)
         check_scale_type(self)
         if self.block_table_injective is not None:
-            check_field_types(self, ("block_table_injective",), (), ())
+            require_bool_fields(self, "block_table_injective")
         if self.lse_ragged is not None:
-            check_field_types(self, ("lse_ragged",), (), ())
+            require_bool_fields(self, "lse_ragged")
         object.__setattr__(self, "strides", _freeze_strides(self.strides))
         object.__setattr__(
             self,
@@ -689,7 +684,7 @@ class AttnBwdRequest:
             if (
                 not isinstance(st, tuple)
                 or len(st) != 4
-                or not all(_is_int(x) for x in st)
+                or not all(is_integral_not_bool(x) for x in st)
             ):
                 # attn_bwd_support declines these STRIDE_FORMAT first
                 raise ValueError(f"STRIDE_FORMAT: {name} strides {st!r}")
@@ -1009,7 +1004,7 @@ def _aux_rows(value, knob: str, arch: str, d: int) -> Optional[int]:
         if value not in AUX_ROW_MULTIPLES:
             raise ValueError(f"{knob}={value!r} not in {tuple(AUX_ROW_MULTIPLES)}")
         rows = base * AUX_ROW_MULTIPLES[value]
-    elif _is_int(value) and int(value) > 0:
+    elif is_integral_not_bool(value) and int(value) > 0:
         rows = int(value)
     else:
         raise ValueError(f"{knob}={value!r} is not a multiple name or a row count")
@@ -1259,10 +1254,6 @@ def _feature_decline(
     return None
 
 
-def _is_int(x) -> bool:
-    return isinstance(x, numbers.Integral) and not isinstance(x, bool)
-
-
 def _stride_format(req: AttnBwdRequest) -> Optional[str]:
     """Why a caller-supplied tensor stride tuple is malformed, else ``None``.
 
@@ -1280,7 +1271,7 @@ def _stride_format(req: AttnBwdRequest) -> Optional[str]:
             return f"{n} strides {st!r} are not a sequence"
         if len(st) != 4:
             return f"{n} strides {st} have rank {len(st)}, need 4 (B, H, S, D)"
-        if not all(_is_int(x) for x in st):
+        if not all(is_integral_not_bool(x) for x in st):
             return f"{n} strides {st} have a non-integer entry"
     return None
 
@@ -1310,7 +1301,7 @@ def _lse_layout(req: AttnBwdRequest) -> tuple[Optional[str], tuple[int, int, int
     dims, st = req.lse_dims, req.lse_strides
     if req.lse_dtype != "fp32":
         return f"LSE dtype {req.lse_dtype}, not fp32", none
-    if not all(_is_int(x) for x in dims + st):
+    if not all(is_integral_not_bool(x) for x in dims + st):
         return f"LSE dims {dims} / strides {st} hold a non-integer entry", none
     if any(s < 0 for s in st):
         return f"LSE strides {st} hold a negative stride", none
@@ -1363,10 +1354,22 @@ def _lse_layout(req: AttnBwdRequest) -> tuple[Optional[str], tuple[int, int, int
     return None, (0, int(st[1]), int(st[0]))
 
 
+def is_valid_band_bounds(left_bound: int, right_bound: int) -> tuple[bool, str]:
+    """``(ok, reason)``: is each band bound of a backward request ``-1``
+    (unbounded) or a key count below ``I32_FAR``? The general and the unified
+    (paged) requests share this rule; the kernels add a bound to a row or key
+    position in i32."""
+    for name, value in (("left_bound", left_bound), ("right_bound", right_bound)):
+        ok, why = is_left_or_right_bound_in_range(name, value)
+        if not ok:
+            return False, why
+    return True, ""
+
+
 def _band_ok(req: AttnBwdRequest) -> tuple[bool, str]:
-    for name, v in (("left_bound", req.left_bound), ("right_bound", req.right_bound)):
-        if v < -1 or v >= I32_FAR:
-            return False, f"{name}={v} outside [-1, 2^30)"
+    ok, why = is_valid_band_bounds(req.left_bound, req.right_bound)
+    if not ok:
+        return False, why
     if req.causal and req.causal_bottom_right:
         return False, "both deprecated causal booleans set"
     if (req.causal or req.causal_bottom_right) and (

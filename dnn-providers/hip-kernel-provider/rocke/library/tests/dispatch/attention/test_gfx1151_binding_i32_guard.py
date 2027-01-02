@@ -1,14 +1,14 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""I32 byte-extent and row-alignment guards of the RDNA attention binding
-(host metadata only), for both the prefill (``WmmaFmhaFwdV2Spec``) and the
-split-KV decode (``WmmaFmhaDecodeSpec``) objects."""
+"""I32 byte-extent, row-alignment and window-bound guards of the RDNA attention
+binding (host metadata only), for both the prefill (``WmmaFmhaFwdV2Spec``) and
+the split-KV decode (``WmmaFmhaDecodeSpec``) objects."""
 
 import dataclasses
 import unittest
 from types import SimpleNamespace
 
-from dispatch.attention import AttentionRequest
+from dispatch.attention import AttentionMaskType, AttentionRequest
 from dispatch.attention.bindings import (
     _check_byte_extent_i32,
     _check_page_extent_i32,
@@ -20,6 +20,11 @@ from kernels.gfx1151.wmma_fmha_decode import (
     resolve_wmma_fmha_decode_spec,
 )
 from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
+from rocke.helpers.attention_band import I32_FAR
+from rocke.tests.band_bound_refusals import (
+    left_or_right_bound_below_minus_one_reason,
+    left_or_right_bound_past_i32_far_reason,
+)
 
 _KINDS = ("prefill", "decode")
 
@@ -403,6 +408,41 @@ class TestRdnaPagedTableCapacity(unittest.TestCase):
             _rdna_validate_and_collect(request, spec, tensors)
         request, spec, tensors = _paged_case("decode", pages=0)
         _rdna_validate_and_collect(request, spec, tensors)
+
+
+class TestRdnaWindowBoundArguments(unittest.TestCase):
+    """Both kernels add each window bound to a row or key position in i32, so the
+    binding refuses a bound outside [-1, I32_FAR) before launch: a request built
+    by hand reaches the binding without dispatch's request checks."""
+
+    def test_window_bounds_out_of_range_are_rejected_before_launch(self):
+        for kind in _KINDS:
+            request, spec, tensors = _dense_case(kind)
+            tensors["lse"] = _FakeTensor((1, 4, 16), dtype="torch.float32")
+            windowed = dataclasses.replace(
+                request, mask_type=AttentionMaskType.SLIDING_WINDOW
+            )
+            for field in ("window_left", "window_right"):
+                refused = (
+                    (-2, left_or_right_bound_below_minus_one_reason(field, -2)),
+                    (I32_FAR, left_or_right_bound_past_i32_far_reason(field, I32_FAR)),
+                )
+                for value, reason in refused:
+                    with self.subTest(kind=kind, field=field, value=value):
+                        with self.assertRaises(ValueError) as caught:
+                            _rdna_validate_and_collect(
+                                dataclasses.replace(windowed, **{field: value}),
+                                spec,
+                                tensors,
+                            )
+                        self.assertEqual(str(caught.exception), reason)
+                with self.subTest(kind=kind, field=field, value=I32_FAR - 1):
+                    values = _rdna_validate_and_collect(
+                        dataclasses.replace(windowed, **{field: I32_FAR - 1}),
+                        spec,
+                        tensors,
+                    )
+                    self.assertEqual(values[field], I32_FAR - 1)
 
 
 if __name__ == "__main__":

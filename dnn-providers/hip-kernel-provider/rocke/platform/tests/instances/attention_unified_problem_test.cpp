@@ -163,9 +163,56 @@ static rocke_unified_attention_problem_t make_scalar_problem(void)
     return p;
 }
 
-/* Each refused band is refused by the validator, the scalar support gate and the
- * scalar 2D lower with the Python ValueError text; the bounds just inside are
- * admitted. */
+/* The scalar kernels a problem lowers to: the 2D kernel, and the split-3D
+ * segment and reduce kernels. */
+typedef enum scalar_kernel_kind
+{
+    SCALAR_KERNEL_2D,
+    SCALAR_KERNEL_3D_SEGMENT,
+    SCALAR_KERNEL_3D_REDUCE
+} scalar_kernel_kind_t;
+
+static const scalar_kernel_kind_t SCALAR_KERNEL_KINDS[]
+    = {SCALAR_KERNEL_2D, SCALAR_KERNEL_3D_SEGMENT, SCALAR_KERNEL_3D_REDUCE};
+
+/* The 3D kernel's Python default segment count, which the reduce kernel takes
+ * as its input count. */
+#define SCALAR_SPLIT_SEGMENTS 8
+
+/* Lowers `p` through the scalar wrapper of `kind` with a named LLVM flavor, so no
+ * COMGR is needed. Returns the status, sets *produced_output when the wrapper
+ * returned LLVM text (which it frees), and leaves the diagnostic in `err`. */
+static rocke_status_t lower_scalar_kernel(scalar_kernel_kind_t kind,
+                                          const rocke_unified_attention_problem_t* p,
+                                          bool* produced_output,
+                                          char* err,
+                                          size_t err_cap)
+{
+    char* ll = NULL;
+    rocke_status_t st = ROCKE_ERR_VALUE;
+    switch(kind)
+    {
+    case SCALAR_KERNEL_2D:
+        st = rocke_unified_attention_2d_scalar_lower_to_llvm(
+            p, "band_rule_probe", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
+        break;
+    case SCALAR_KERNEL_3D_SEGMENT:
+        st = rocke_unified_attention_3d_scalar_lower_to_llvm(
+            p, NULL, SCALAR_SPLIT_SEGMENTS, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
+        break;
+    case SCALAR_KERNEL_3D_REDUCE:
+        st = rocke_unified_attention_reduce_scalar_lower_to_llvm(
+            p, SCALAR_SPLIT_SEGMENTS, NULL, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
+        break;
+    }
+    *produced_output = ll != NULL;
+    free(ll);
+    return st;
+}
+
+/* Each refused band is refused by the validator, the scalar support gate and
+ * every scalar lower (2D, 3D segment, reduce) with the Python ValueError text;
+ * the bounds just inside are admitted and lower through every wrapper. */
 static void test_band_rules_on_the_scalar_entries(void)
 {
     static const struct
@@ -187,6 +234,10 @@ static void test_band_rules_on_the_scalar_entries(void)
          1 << 30,
          "sliding_window must be < 1073741824 (2**30): a larger bound is past every key and "
          "would overflow the i32 band arithmetic; use 0 for no window, got 1073741824"},
+        {-1,
+         2147483647,
+         "sliding_window must be < 1073741824 (2**30): a larger bound is past every key and "
+         "would overflow the i32 band arithmetic; use 0 for no window, got 2147483647"},
     };
     for(size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i)
     {
@@ -201,13 +252,17 @@ static void test_band_rules_on_the_scalar_entries(void)
         CHECK(!rocke_unified_attention_supports_scalar(&p, "gfx950", reason, sizeof(reason)));
         CHECK(strcmp(reason, refused[i].reason) == 0);
 
-        char* ll = NULL;
-        char err[512] = "";
-        const rocke_status_t st = rocke_unified_attention_2d_scalar_lower_to_llvm(
-            &p, "band_rule_probe", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
-        CHECK(st != ROCKE_OK && ll == NULL);
-        CHECK(strstr(err, refused[i].reason) != NULL);
-        free(ll);
+        for(size_t kind_index = 0;
+            kind_index < sizeof(SCALAR_KERNEL_KINDS) / sizeof(SCALAR_KERNEL_KINDS[0]);
+            ++kind_index)
+        {
+            char err[512] = "";
+            bool produced_output = true;
+            const rocke_status_t st = lower_scalar_kernel(
+                SCALAR_KERNEL_KINDS[kind_index], &p, &produced_output, err, sizeof(err));
+            CHECK(st == ROCKE_ERR_VALUE && !produced_output);
+            CHECK(strcmp(err, refused[i].reason) == 0);
+        }
     }
 
     rocke_unified_attention_problem_t p = make_scalar_problem();
@@ -215,6 +270,16 @@ static void test_band_rules_on_the_scalar_entries(void)
     p.sliding_window = (1 << 30) - 1;
     char reason[512] = "";
     CHECK(rocke_unified_attention_problem_validate(&p, reason, sizeof(reason)));
+    for(size_t kind_index = 0;
+        kind_index < sizeof(SCALAR_KERNEL_KINDS) / sizeof(SCALAR_KERNEL_KINDS[0]);
+        ++kind_index)
+    {
+        char err[512] = "";
+        bool produced_output = false;
+        const rocke_status_t st = lower_scalar_kernel(
+            SCALAR_KERNEL_KINDS[kind_index], &p, &produced_output, err, sizeof(err));
+        CHECK(st == ROCKE_OK && produced_output);
+    }
     p.right_bound = -1;
     CHECK(rocke_unified_attention_problem_validate(&p, reason, sizeof(reason)));
 }

@@ -61,13 +61,18 @@ from __future__ import annotations
 import dataclasses
 import functools
 import math
-import numbers
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Optional
 
 from rocke.helpers.attention_band import I32_FAR
-from rocke.helpers.spec import align_up, ceil_div
+from rocke.helpers.spec import (
+    align_up,
+    ceil_div,
+    is_integral_not_bool,
+    require_bool_fields,
+    store_integral_fields_as_int,
+)
 
 from kernels.common.attention_bwd import (
     BWD_ARCHS,
@@ -95,9 +100,9 @@ from kernels.common.attention_bwd_plan import (
     _overlaps,
     _scale_mults,
     attn_bwd_stage_vec,
-    check_field_types,
     check_scale_type,
     decline_verdict,
+    is_valid_band_bounds,
     scale_range_detail,
 )
 from kernels.common.attention_bwd_unified import (
@@ -218,10 +223,6 @@ DECLINED_FEATURES = tuple(
 # ---------------------------------------------------------------------------
 
 
-def _is_int(x) -> bool:
-    return isinstance(x, numbers.Integral) and not isinstance(x, bool)
-
-
 def _frozen_strides(mapping):
     """Read-only, hashable ``{tensor: tuple}`` map (malformed values kept as
     given for the ``STRIDE_FORMAT`` decline)."""
@@ -329,9 +330,11 @@ class AttnBwdUnifiedRequest:
     num_xcds: Optional[int] = None
 
     def __post_init__(self) -> None:
-        # Flags are bools and extents ints (ValueError otherwise), as in the
-        # general request.
-        check_field_types(self, _REQ_BOOLS, _REQ_INTS, _REQ_OPT_INTS)
+        # Flags are bools and extents integers, stored as ints (ValueError
+        # otherwise), as in the general request.
+        require_bool_fields(self, *_REQ_BOOLS)
+        store_integral_fields_as_int(self, *_REQ_INTS)
+        store_integral_fields_as_int(self, *_REQ_OPT_INTS, allow_none=True)
         check_scale_type(self)
         object.__setattr__(self, "strides", _frozen_strides(self.strides))
         object.__setattr__(self, "cache_dims", _frozen_strides(self.cache_dims))
@@ -492,10 +495,14 @@ def _strides_wellformed(req: AttnBwdUnifiedRequest) -> Optional[str]:
     for n in _TENSORS:
         st = req.tensor_strides(n)
         want = 3 if n in _Q_SIDE else 4
-        if not isinstance(st, tuple) or len(st) != want or not all(map(_is_int, st)):
+        if (
+            not isinstance(st, tuple)
+            or len(st) != want
+            or not all(map(is_integral_not_bool, st))
+        ):
             return f"{n} strides {st!r} (want {want} integers)"
     lse = req.lse_strides
-    if lse and (len(lse) != 2 or not all(map(_is_int, lse))):
+    if lse and (len(lse) != 2 or not all(map(is_integral_not_bool, lse))):
         return f"LSE strides {lse!r} (want (token, head))"
     return None
 
@@ -511,7 +518,7 @@ def _lse_layout(req: AttnBwdUnifiedRequest) -> tuple[Optional[str], tuple[int, i
     if not req.lse_strides:
         return None, (req.h_q, 1)
     st = req.lse_strides
-    if len(st) != 2 or not all(map(_is_int, st)) or min(st) < 0:
+    if len(st) != 2 or not all(map(is_integral_not_bool, st)) or min(st) < 0:
         return f"LSE strides {st!r}", (0, 0)
     return None, (int(st[0]), int(st[1]))
 
@@ -802,9 +809,9 @@ def _request_checks(
         return _decline("HEAD_DIM", f"head dim {req.d_qk} not in {BWD_HEAD_SIZES}")
     if req.h_kv > 0 and req.h_q % req.h_kv:
         return _decline("GQA_RATIO", f"h_q={req.h_q} not a multiple of h_kv={req.h_kv}")
-    left, right = req.left_bound, req.right_bound
-    if not (-1 <= left < I32_FAR and -1 <= right < I32_FAR):
-        return _decline("BAND_BOUND", f"left={left} right={right}")
+    ok, why = is_valid_band_bounds(req.left_bound, req.right_bound)
+    if not ok:
+        return _decline("BAND_BOUND", why)
     why = _strides_wellformed(req)
     if why is not None:
         return _decline("STRIDE_FORMAT", why)

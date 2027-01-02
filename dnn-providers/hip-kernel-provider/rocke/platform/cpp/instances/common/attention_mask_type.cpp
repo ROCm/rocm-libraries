@@ -6,15 +6,11 @@
  */
 #include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 
-#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_band_bound_below_i32_far, rocke_is_sliding_window_below_i32_far */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_left_or_right_bound_in_range, rocke_is_sliding_window_below_i32_far */
 
-bool rocke_is_unified_band_below_i32_far(int sliding_window,
-                                         int right_bound,
-                                         char* reason,
-                                         size_t cap)
+bool rocke_is_unified_band_in_range(int sliding_window, int right_bound, char* reason, size_t cap)
 {
-    if(!rocke_is_band_bound_below_i32_far(
-           "right_bound", right_bound, "-1 for unbounded", reason, cap))
+    if(!rocke_is_left_or_right_bound_in_range("right_bound", right_bound, reason, cap))
         return false;
     return rocke_is_sliding_window_below_i32_far(sliding_window, reason, cap);
 }

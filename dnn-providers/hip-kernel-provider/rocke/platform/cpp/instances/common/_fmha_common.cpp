@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.io.h" /* rocke_b_io_ir_type */
 
 /* ====================================================================== *
@@ -236,6 +237,24 @@ bool rocke_fmha_validate_common_spec(rocke_arena_t* arena,
             rocke_arena_printf(
                 arena, "sliding_window mask requires window > 0 (got %d)", spec->sliding_window),
             "sliding_window mask requires window > 0");
+    }
+    /* The attention specs whose kernels read a window refuse one at or past
+     * I32_FAR (rocke_is_sliding_window_below_i32_far), and so does this one, in
+     * every mask mode: such a window is past every key, the band of no window
+     * (0). The FMHA masks only compare context_len + query_pos - key_pos with
+     * the window's i32 literal, so no i32 sum here overflows; the rule keeps
+     * the window domain and the refusal text those of the other attention
+     * families. */
+    {
+        char why[ROCKE_ERR_MSG_CAP];
+        if(!rocke_is_sliding_window_below_i32_far(spec->sliding_window, why, sizeof(why)))
+        {
+            return rocke_i_fmha_set_reason(arena,
+                                           out_reason,
+                                           false,
+                                           rocke_arena_printf(arena, "%s", why),
+                                           "sliding_window is not below I32_FAR");
+        }
     }
     /* if spec.use_sinks and spec.dtype not in ("f16", "fp16"): */
     if(spec->use_sinks && strcmp(dt, "f16") != 0 && strcmp(dt, "fp16") != 0)

@@ -613,6 +613,21 @@ static const char* const CONFIGS[] = {
     /* default950N ring 2 */
     "gfx950|seqlen_q:2048;seqlen_kv:2048;num_query_heads:12;num_kv_heads:12;head_size:64;causal:"
     "False#ring_depth:2",
+    /* largest window */
+    "gfx942|seqlen_q:256;seqlen_kv:512;num_query_heads:8;num_kv_heads:2;head_size:64;"
+    "sliding_window:1073741823#",
+    /* largest window_left */
+    "gfx942|seqlen_q:256;seqlen_kv:512;num_query_heads:8;num_kv_heads:2;head_size:64;causal:False;"
+    "window_left:1073741823#",
+    /* rejected: window at I32_FAR */
+    "gfx942|seqlen_q:256;seqlen_kv:512;num_query_heads:8;num_kv_heads:2;head_size:64;"
+    "sliding_window:1073741824#",
+    /* rejected: window_left at I32_FAR */
+    "gfx942|seqlen_q:256;seqlen_kv:512;num_query_heads:8;num_kv_heads:2;head_size:64;causal:False;"
+    "window_left:1073741824#",
+    /* rejected: window_right at INT32_MAX */
+    "gfx942|seqlen_q:256;seqlen_kv:512;num_query_heads:8;num_kv_heads:2;head_size:64;causal:False;"
+    "window_right:2147483647#",
 };
 
 #define ROCKE_ATTN_BWD_SPEC_EMIT_CONFIGS 1

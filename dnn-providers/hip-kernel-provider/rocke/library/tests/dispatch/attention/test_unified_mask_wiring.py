@@ -32,6 +32,10 @@ from dispatch.attention.common import (
     normalize_band,
 )
 from rocke.helpers.attention_band import I32_FAR
+from rocke.tests.band_bound_refusals import (
+    left_or_right_bound_below_minus_one_reason,
+    sliding_window_past_i32_far_reason,
+)
 
 NO_MASK = AttentionMaskType.NO_MASK
 TOP_LEFT = AttentionMaskType.TOP_LEFT_CAUSAL
@@ -524,12 +528,19 @@ class TestBandNormalization(unittest.TestCase):
     def test_invalid_bands_are_rejected_with_a_reason(self):
         bad = [
             ("names a band", dict(mask_type=SLIDING_WINDOW)),
-            ("right_bound must be", dict(mask_type=NO_MASK, right_bound=-2)),
+            (
+                re.escape(
+                    left_or_right_bound_below_minus_one_reason("right_bound", -2)
+                ),
+                dict(mask_type=NO_MASK, right_bound=-2),
+            ),
             (
                 "diagonal_alignment must be",
                 dict(mask_type=NO_MASK, diagonal_alignment=2),
             ),
             ("applies only to NO_MASK", dict(mask_type=BOTTOM_RIGHT, right_bound=8)),
+            # Only NO_MASK / SLIDING_WINDOW fold a right bound past every key.
+            ("applies only to NO_MASK", dict(mask_type=TOP_LEFT, right_bound=I32_FAR)),
         ]
         # A window at or past I32_FAR (2**30) is past every key, and the kernels'
         # i32 window terms would overflow: refused on gfx942 and gfx950, whatever
@@ -539,12 +550,7 @@ class TestBandNormalization(unittest.TestCase):
                 for window in (I32_FAR, 2**31 - 1):
                     bad.append(
                         (
-                            re.escape(
-                                "sliding_window must be < 1073741824 (2**30): a "
-                                "larger bound is past every key and would overflow "
-                                "the i32 band arithmetic; use 0 for no window, got "
-                                f"{window}"
-                            ),
+                            re.escape(sliding_window_past_i32_far_reason(window)),
                             dict(
                                 arch=arch,
                                 dtype="fp16",

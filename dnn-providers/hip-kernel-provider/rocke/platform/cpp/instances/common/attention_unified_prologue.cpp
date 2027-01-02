@@ -37,7 +37,8 @@
 /* ===================================================================== *
  *  rocke_attn_unified_ctx_init
  *
- *  Python: the head of each build_unified_attention_*:
+ *  Python: the problem's __post_init__ (rocke_unified_attention_problem_validate),
+ *  then the head of each build_unified_attention_*:
  *      p = spec.problem
  *      if p.dtype not in ("fp16", "bf16"): raise ValueError(...)   (2D only)
  *      if p.use_additive_bias: raise ValueError(...)               (2D, 3D)
@@ -45,9 +46,12 @@
  *  plus deriving num_queries_per_kv (= p.num_query_heads // num_kv_heads, which
  *  raises on a non-divisible ratio).
  *
- *  Zero-inits the ctx, copies the problem/spec slice into it, then validates.
- *  On a non-divisible head ratio, an unsupported dtype or an additive-bias
- *  problem for a scalar 2D/3D kernel, sets b's sticky error and returns false.
+ *  First runs the problem validator: on a refusal it sets b's sticky error
+ *  (ROCKE_ERR_VALUE, the Python text) and returns false before touching ctx.
+ *  Then zero-inits the ctx, copies the problem/spec slice into it, then
+ *  validates. On a non-divisible head ratio, an unsupported dtype or an
+ *  additive-bias problem for a scalar 2D/3D kernel, sets b's sticky error and
+ *  returns false.
  * ===================================================================== */
 const char* rocke_attn_unified_scalar_bias_refusal(rocke_attn_unified_kind_t kind)
 {
