@@ -37,6 +37,7 @@ enum class rocblas_initialization
     denorm2           = 555,
     rand_int_zero_one = 666,
     zero              = 777,
+    pos_inf           = 888,
 };
 
 /* ============================================================================================ */
@@ -157,6 +158,8 @@ constexpr auto rocblas_initialization2string(rocblas_initialization init)
         return "rand_int_zero_one";
     case rocblas_initialization::zero:
         return "zero";
+    case rocblas_initialization::pos_inf:
+        return "pos_inf";
     }
     return "invalid";
 }
@@ -196,6 +199,7 @@ inline rocblas_internal_ostream& operator<<(rocblas_internal_ostream&           
         CASE(rocblas_initialization::denorm2);
         CASE(rocblas_initialization::rand_int_zero_one);
         CASE(rocblas_initialization::zero);
+        CASE(rocblas_initialization::pos_inf);
     }
     return os << "invalid";
 }
@@ -278,6 +282,7 @@ inline rocblas_initialization string2rocblas_initialization(const std::string& v
         value == "denorm2"    ? rocblas_initialization::denorm2    :
         value == "rand_int_zero_one"    ? rocblas_initialization::rand_int_zero_one        :
         value == "zero"       ? rocblas_initialization::zero       :
+        value == "pos_inf"    ? rocblas_initialization::pos_inf    :
         static_cast<rocblas_initialization>(0); // zero not in enum
 }
 

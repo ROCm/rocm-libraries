@@ -22,6 +22,8 @@
 
 #pragma once
 
+#include <limits>
+
 #include "client_utility.hpp"
 
 #include "d_vector.hpp"
@@ -109,6 +111,10 @@ inline void rocblas_init_matrix(host_strided_batch_matrix<T>& hA,
     {
         rocblas_init_matrix_zero<T>(hA);
     }
+    else if(arg.initialization == rocblas_initialization::pos_inf)
+    {
+        rocblas_init_matrix(matrix_type, arg.uplo, +[]{ return T(std::numeric_limits<double>::infinity()); }, hA);
+    }
     else
     {
 #ifdef GOOGLE_TEST
@@ -193,6 +199,10 @@ inline void rocblas_init_matrix(host_batch_matrix<T>&     hA,
     {
         rocblas_init_matrix_zero<T>(hA);
     }
+    else if(arg.initialization == rocblas_initialization::pos_inf)
+    {
+        rocblas_init_matrix(matrix_type, arg.uplo, +[]{ return T(std::numeric_limits<double>::infinity()); }, hA);
+    }
     else
     {
 #ifdef GOOGLE_TEST
@@ -276,6 +286,10 @@ inline void rocblas_init_matrix(host_matrix<T>&           hA,
     else if(arg.initialization == rocblas_initialization::zero)
     {
         rocblas_init_matrix_zero<T>(hA);
+    }
+    else if(arg.initialization == rocblas_initialization::pos_inf)
+    {
+        rocblas_init_matrix(matrix_type, arg.uplo, +[]{ return T(std::numeric_limits<double>::infinity()); }, hA);
     }
     else
     {
