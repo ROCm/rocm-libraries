@@ -836,6 +836,28 @@ void testing_syevd_heevd(Arguments& argus)
                                                      hot_calls,
                                                      argus.perf);
         }
+
+        // a workspace one element (or byte) smaller than the size returned by
+        // bufferSize must be rejected, not overrun (issue #15946)
+        if(argus.unit_check && size_dW > 1)
+        {
+            hipsolverStatus_t status = hipsolver_syevd_heevd(API,
+                                                             handle,
+                                                             params,
+                                                             evect,
+                                                             uplo,
+                                                             n,
+                                                             dA.data(),
+                                                             lda,
+                                                             dD.data(),
+                                                             dWork.data(),
+                                                             size_dW - 1,
+                                                             hWork.data(),
+                                                             size_hW,
+                                                             dinfo.data(),
+                                                             bc);
+            EXPECT_NE(status, HIPSOLVER_STATUS_SUCCESS);
+        }
     }
 
     // validate results for rocsolver-test
