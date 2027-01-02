@@ -944,10 +944,25 @@ the migration has a gate and not just a dashboard, is on the [roadmap](#improvem
 Coverage measurement is Python-focused, and measured on Linux only; Linux
 and Windows are not tracked separately. The exclusions in
 [`pyproject.toml`](pyproject.toml) cover test, build and packaging paths
-rather than product modules. The kernel writers are sometimes described as uncovered exceptions, but
+rather than product modules. The one exception is the Kintsugi package (`tensilelite/Kintsugi`),
+which is also excluded.
+The kernel writers are sometimes described as uncovered exceptions, but
 they are not: `KernelWriter.py`, `KernelWriterAssembly.py` and `SolutionStructs/Solution.py` all
 carry active per-file floors in the seventies. The genuinely uncovered modules are elsewhere,
 including `ExperimentalLibrary.py` at zero and much of `tensilelite/Components/`.
+
+`coverage-unit` runs none of the Kintsugi package's tests. Of the tox environments here, only
+`kintsugi` runs them, and no CI lane uses that environment.
+[`Component CI: Kintsugi`](../../../.github/workflows/component-ci-kintsugi.yml) runs the
+package's suite and reports the coverage of its fast tests to Codecov under the `Kintsugi` flag.
+A manual run of that lane also checks the package's complete coverage. The lane
+is not part of the required summary. It starts when a change touches either Kintsugi tree, the
+Python sources of TensileLite's generator outside `Tests`, the rocisa package, or the headers
+and sources of TensileLite's host library (`include/Tensile` and `src` here). A change confined
+to `tensilelite/Tests` or to TensileLite's docs does not start it. The suite stays out of the
+required lanes because part of it compares the generator's output with recorded results. When a
+change to the generator alters one of those results, those tests fail until you record the
+results again.
 
 **C++ coverage** (`coverage-cpp`) counts `.cpp` files from three places: `tensilelite-host`
 (`src/`, exported from `libtensilelite-host.so`), the client (`client/src/`, including the CPU

@@ -33,12 +33,25 @@
 #include "uniform_check.hpp"
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <hipblaslt_benchmark/benchmark_stats.hpp>
 #include <string>
 
 namespace ArgumentLogging
 {
     const double NA_value = -1.0; // invalid for time, GFlop, GB
+
+    void visit_metrics(const Arguments&                                       arg,
+                       double                                                 gflops,
+                       const std::function<void(const std::string&, double)>& emit);
+
+    inline const char* timing_status(const hipblaslt_bench::TimingResult& timing)
+    {
+        return !timing.noise_active ? "-"
+               : timing.converged   ? "converged"
+               : timing.stable      ? "stable"
+                                    : "noisy";
+    }
 
     inline std::string format_solution_uid(uint64_t solution_uid)
     {
@@ -291,10 +304,6 @@ public:
         // no trailing columns.
         if(arg.timing && timing.adaptive)
         {
-            const char* status = !timing.noise_active ? "-"
-                                 : timing.converged   ? "converged"
-                                 : timing.stable      ? "stable"
-                                                      : "noisy";
             print("batch", timing.batch);
             print("samples", timing.samples);
             print("hot_iters", timing.hot_iters);
@@ -302,7 +311,7 @@ public:
             print("min_us", timing.min_us);
             print("cv", timing.cv);
             print("rel_iqr", timing.rel_iqr);
-            print("status", status);
+            print("status", ArgumentLogging::timing_status(timing));
         }
 
         if(archName != "")

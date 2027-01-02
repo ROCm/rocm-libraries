@@ -248,8 +248,12 @@ namespace TensileLite
                 msg << "tuning-cache: summary shapes=" << shapes << " matched=" << matched
                     << " fellback=" << fellback << " tuned=" << tuned
                     << " invalidated=" << invalidated;
-                if(TuningModeSingleton::getInstance().mode() == TuningMode::Online)
+                const auto& tuning = TuningModeSingleton::getInstance();
+                if(tuning.mode() == TuningMode::Online)
                     msg << " unrecorded=" << unrecorded;
+                if(tuning.overlayEnabled())
+                    msg << " overlay_loaded=" << counters.overlaysLoaded.load()
+                        << " overlay_launches=" << counters.overlayLaunches.load();
 
                 std::ostream*               os = m_sink ? m_sink : &std::cerr;
                 std::lock_guard<std::mutex> lock(log_mutex);
@@ -302,10 +306,12 @@ namespace TensileLite
             break;
         }
 
+        const auto&        counters = TuningCounters::instance();
         std::ostringstream msg;
         msg << "mode=" << tuningModeName(tuning.mode()) << " path=" << tuning.cachePath()
-            << " load=" << statusName
-            << " loaded=" << TuningCounters::instance().entriesLoaded.load();
+            << " load=" << statusName << " loaded=" << counters.entriesLoaded.load();
+        if(tuning.overlayEnabled())
+            msg << " overlay_loaded=" << counters.overlaysLoaded.load();
 
         // The settings online explores with, as the tuner applies them.
         if(tuning.mode() == TuningMode::Online)
@@ -597,8 +603,12 @@ namespace TensileLite
         }
         else
         {
-            const auto loaded = loadTuningRows(file, map, currentBuildStamp());
-            TuningCounters::instance().entriesLoaded += loaded.accepted;
+            const bool readOverlays = managed && tuning.overlayEnabled();
+            const auto loaded       = loadTuningRows(file, map, currentBuildStamp(), readOverlays);
+            auto&      counters     = TuningCounters::instance();
+            counters.entriesLoaded += loaded.accepted;
+            if(readOverlays)
+                counters.overlaysLoaded = map.overlayCount();
 
             if(loaded.skippedUnnamed > 0)
                 log_error(__func__,

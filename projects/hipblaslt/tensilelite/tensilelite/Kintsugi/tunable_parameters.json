@@ -1,0 +1,47 @@
+{
+  "schema": "kintsugi.tunable-parameters/1",
+  "description": "Solution parameters that hipBLASLt can override at launch for an existing kernel. Kintsugi, the benchmark runner and the tuning-cache overlay read this table; the C++ runtime is generated from it.",
+  "parameters": [
+    {
+      "name": "GlobalSplitU",
+      "label": "GSU",
+      "description": "Number of workgroups that share the summation loop of one output tile.",
+      "support_flag": "SupportUserGSU",
+      "range": [1, 255],
+      "neutral": 1,
+      "alternative": 2,
+      "automatic": -1,
+      "automatic_resolver": "auto_gsu",
+      "blocked_by": {"problem_type": ["GroupedGemm"]},
+      "directional": true,
+      "cache_column": "gsu",
+      "bench_option": "--splitk",
+      "runtime": {
+        "tuning_field": "gsu",
+        "extension_setter": "setSplitK",
+        "problem_setter": "setGSU",
+        "support_field": "gsu"
+      }
+    },
+    {
+      "name": "WorkGroupMapping",
+      "label": "WGM",
+      "description": "Number of workgroups placed along the first output dimension before advancing along the second.",
+      "support_flag": "SupportCustomWGM",
+      "range": [1, 255],
+      "neutral": 1,
+      "alternative": 8,
+      "automatic": 0,
+      "blocked_by": {"internal_support": ["useSFC"]},
+      "directional": false,
+      "cache_column": "wgm",
+      "bench_option": "--wgm",
+      "runtime": {
+        "tuning_field": "wgm",
+        "extension_setter": "setWgm",
+        "problem_setter": "setWgm",
+        "support_field": "wgm"
+      }
+    }
+  ]
+}

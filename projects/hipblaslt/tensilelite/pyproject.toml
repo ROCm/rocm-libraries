@@ -17,6 +17,8 @@ omit = [
     "*/conftest.py",
     "*/setup.py",
     "*/.eggs/*",
+    # The Kintsugi package's tests and coverage run in the Kintsugi lane.
+    "*/Kintsugi/*",
 ]
 
 [tool.coverage.report]
@@ -162,7 +164,7 @@ py-modules = [
 
 [tool.setuptools.packages.find]
 include = ["tensilelite*"]
-exclude = ["tensilelite.Tests*", "tensilelite.Utilities.archive*"]
+exclude = ["tensilelite.Tests*", "tensilelite.Kintsugi.tests*", "tensilelite.Utilities.archive*"]
 
 [tool.setuptools.package-data]
 tensilelite = [
@@ -173,6 +175,8 @@ tensilelite = [
     "Source/ReductionTemplate.h",
     "Source/memory_gfx.h",
     "CustomKernels/**/*.s",
+    "Kintsugi/structural_parameters.json",
+    "Kintsugi/tunable_parameters.json",
     "logic/known_bugs.yaml",
     "ductile/config/defaults.yaml",
 ]

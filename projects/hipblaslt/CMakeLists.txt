@@ -79,6 +79,13 @@ if(HIPBLASLT_ENABLE_JIT AND NOT HIPBLASLT_ENABLE_HOST)
 endif()
 option(HIPBLASLT_VALIDATE_INSTALL "Run post-install per-base layout / .dat integrity checks on the install tree." OFF)
 
+# A client build compiles these tests into hipblaslt-test. This option builds
+# them alone, without a device, when the clients are off.
+option(HIPBLASLT_BUILD_TUNING_STORE_TESTS "Build the host-only tuning store tests in a build without clients." OFF)
+if(HIPBLASLT_BUILD_TUNING_STORE_TESTS AND NOT HIPBLASLT_ENABLE_HOST)
+    message(FATAL_ERROR "HIPBLASLT_BUILD_TUNING_STORE_TESTS requires HIPBLASLT_ENABLE_HOST=ON")
+endif()
+
 option(HIPBLASLT_ENABLE_LOCAL_KERNELS "Build experimental runtime local kernel registration." OFF)
 if(HIPBLASLT_ENABLE_LOCAL_KERNELS AND NOT HIPBLASLT_ENABLE_HOST)
     message(FATAL_ERROR "HIPBLASLT_ENABLE_LOCAL_KERNELS requires HIPBLASLT_ENABLE_HOST=ON")
@@ -639,6 +646,14 @@ endif()
 
 if(HIPBLASLT_ENABLE_CLIENT)
     add_subdirectory(clients)
+elseif(HIPBLASLT_BUILD_TUNING_STORE_TESTS)
+    find_package(GTest CONFIG REQUIRED)
+    include(cmake/TuningStoreTests.cmake)
+    enable_testing()
+    add_test(NAME hipblaslt.tuning-store
+        COMMAND hipblaslt-test-tuning-store --gtest_filter=TuningStore.*)
+    add_test(NAME hipblaslt.tuning-overlay
+        COMMAND hipblaslt-test-tuning-store --gtest_filter=OverlayTuningStore.*)
 endif()
 
 if(HIPBLASLT_ENABLE_HOST)
@@ -809,6 +824,62 @@ if(HIPBLASLT_ENABLE_CLIENT)
             "${CMAKE_CURRENT_SOURCE_DIR}/clients/scripts/performance/specs.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/clients/scripts/performance/suites.py"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt/performance"
+        COMPONENT benchmarks
+    )
+
+    # The launcher finds the package by the path from its install directory to the data
+    # directory, so that any CMAKE_INSTALL_BINDIR and CMAKE_INSTALL_DATADIR work.
+    file(RELATIVE_PATH HIPBLASLT_KINTSUGI_PACKAGE
+        "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}/hipblaslt")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/utilities/kintsugi/hipblaslt-kintsugi"
+        "${CMAKE_CURRENT_BINARY_DIR}/utilities/kintsugi/hipblaslt-kintsugi"
+        @ONLY
+    )
+    rocm_install(
+        PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/utilities/kintsugi/hipblaslt-kintsugi"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        COMPONENT benchmarks
+    )
+    rocm_install(
+        DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/utilities/kintsugi"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt"
+        COMPONENT benchmarks
+        FILES_MATCHING PATTERN "*.py" PATTERN "mock_timings.json" PATTERN "shipped_patterns.json"
+        PATTERN "default_methodology.json"
+        PATTERN "mx_api.json" PATTERN "runtime_policy.json"
+        PATTERN "graph.js" PATTERN "graph.css"
+        PATTERN "space.js" PATTERN "space.css"
+        PATTERN "tests" EXCLUDE
+        PATTERN "__pycache__" EXCLUDE
+        PATTERN "scripts" EXCLUDE
+        PATTERN "docs" EXCLUDE
+        PATTERN ".*" EXCLUDE
+    )
+    # The table loader, the edit identity and the UID codec let the stages that
+    # start from a saved plan or report run without the generator. Omit package
+    # initializers so a full TensileLite takes precedence.
+    rocm_install(
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/SolutionIdGen.py"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt/tensilelite"
+        COMPONENT benchmarks
+    )
+    rocm_install(
+        FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/parameters.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/schema.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/tunable_parameters.json"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt/tensilelite/Kintsugi"
+        COMPONENT benchmarks
+    )
+    # The kintsugi.space/1 contract and its evidence validator import only the standard
+    # library. The installed reader and page exporter need both to read and check a
+    # parameter-space document.
+    rocm_install(
+        FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/space/schema.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/space/evidence.py"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt/tensilelite/Kintsugi/space"
         COMPONENT benchmarks
     )
 

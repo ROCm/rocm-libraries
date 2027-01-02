@@ -58,6 +58,8 @@
 #   them. They are compiled into hipblaslt-test, rather than run through the
 #   standalone hipblaslt-test-tuning-store binary, so hipBLASLt keeps one ctest
 #   entry per tier (see the comment on that target in clients/CMakeLists.txt).
+#   The pattern also selects the OverlayTuningStore suite, which tests the
+#   overlay columns of the same store.
 #
 #   "*OnlineTuner.*" is the online tuner's unit tests, compiled into
 #   hipblaslt-test for the same reason; every tier runs them. Cases needing two

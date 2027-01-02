@@ -5,6 +5,7 @@ Outputs boolean flags per component via GITHUB_OUTPUT:
   - stinkytofu=true/false
   - rocisa=true/false
   - geko=true/false
+  - kintsugi=true/false
   - miopen=true/false
   - tensilelite_coverage=true/false
   - tensilelite_unit=true/false
@@ -60,6 +61,59 @@ COMPONENTS = {
         ".github/actions/setup-rocm-linux/**",
         ".github/actions/setup-rocm-windows/**",
         ".github/actions/pip-install-test/**",
+    ],
+    # Both Kintsugi suites, on CPUs. The planner runs TensileLite's generator,
+    # and part of its suite compares stored results with what the generator
+    # answers, so the generator's Python sources and the rocisa package
+    # select the lane. So do the headers and sources of TensileLite's host
+    # library, which the suites read, Origami, which Kintsugi runs, and the
+    # client and library sources that Kintsugi parses. The suites also read
+    # the shipped logic and other client and library sources, and a change
+    # confined to those does not select it.
+    "kintsugi": [
+        "projects/hipblaslt/utilities/kintsugi/**",
+        "projects/hipblaslt/tensilelite/tensilelite/Kintsugi/**",
+        # The files that generator_fingerprint() in Kintsugi/space/catalog.py
+        # hashes, with the Tests/ exclusion below. fnmatch's * crosses "/".
+        "projects/hipblaslt/tensilelite/tensilelite/*.py",
+        # The rocisa package that the generator imports, and its build files.
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/**",
+        "projects/hipblaslt/tensilelite/rocisa/CMakeLists.txt",
+        "projects/hipblaslt/tensilelite/rocisa/pyproject.toml",
+        # The host library, whose headers and sources the suites read.
+        "projects/hipblaslt/tensilelite/include/Tensile/**",
+        "projects/hipblaslt/tensilelite/src/**",
+        # Origami, whose Python package the planner imports and whose
+        # edit_delta scorer the advisor runs. The lane builds both.
+        "shared/origami/**",
+        "bindings/python/rocm-origami/**",
+        # The hipBLASLt files that Kintsugi parses and the patterns above miss,
+        # as SOURCES and HOST_SOURCE in advisor/zeroshot/conditions.py and
+        # SOURCES in advisor/zeroshot/mx.py name them. Kintsugi's
+        # test_conditions.py checks that each of those selects the lane.
+        "projects/hipblaslt/clients/bench/include/program_options.hpp",
+        "projects/hipblaslt/clients/bench/src/client.cpp",
+        "projects/hipblaslt/clients/common/include/hipblaslt_datatype2string.hpp",
+        "projects/hipblaslt/clients/common/include/testing_matmul.hpp",
+        "projects/hipblaslt/clients/common/src/hipblaslt_arguments.cpp",
+        "projects/hipblaslt/library/include/hipblaslt/hipblaslt.h",
+        "projects/hipblaslt/library/src/amd_detail/include/hipblaslt_type_strings.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/handle.cpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/"
+        "rocblaslt_auxiliary.cpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/rocblaslt_mat.cpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/tensile_host.cpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/"
+        "mx_scale_format.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/"
+        "mx_scale_setup.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/"
+        "rocblaslt_mat_utils.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/"
+        "tensile_type_map.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/utility.hpp",
+        ".github/workflows/component-ci-kintsugi.yml",
+        ".github/actions/setup-rocm-linux/**",
     ],
     "miopen": [
         "projects/miopen/**",
@@ -197,10 +251,15 @@ COMPONENTS = {
     ],
 }
 
-# Prose that no step of a component's CI reads. A change confined to these
-# files does not trigger the component; any other matching change still does.
+# Matching files that a component's CI does not depend on, such as prose. A
+# change confined to these files does not trigger the component; any other
+# matching change still does.
 # fnmatch's * crosses "/", so "projects/miopen/*.md" covers nested files.
 EXCLUSIONS = {
+    # TensileLite's own tests, which the generator does not load.
+    "kintsugi": [
+        "projects/hipblaslt/tensilelite/tensilelite/Tests/**",
+    ],
     "miopen": [
         "projects/miopen/*.md",
         "projects/miopen/*.rst",

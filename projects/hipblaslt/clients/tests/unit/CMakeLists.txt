@@ -14,6 +14,7 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/attribute_size_query_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bench_options_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bench_verify_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/benchmark_json_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/benchmark_reporting_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/cblas_reference_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/client_process_gtest.cpp

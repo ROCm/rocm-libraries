@@ -1,0 +1,1101 @@
+/* Copyright Advanced Micro Devices, Inc., or its affiliates. */
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * One dark theme on plain black, with no texture, tint or wash. Gold is the one accent. It
+ * marks the seam joining the values a kernel binds, an accepted move, and the explanation of
+ * a refusal. A refusal is marked in shu, a lacquer red. Everything else is neutral, with white
+ * ink, gray secondary text and hairline rules. Celadon, violet and persimmon separate
+ * categories, only where they must. The canvas reads its colors from these custom properties
+ * (palette() in space.js).
+ */
+
+:root {
+  /* the ground: black; panels are separated by hairlines, not by tone */
+  --bg: #000000;
+  --panel: #000000;
+  --raised: #111111;
+  --lane: #161616;
+  --line: #262626;
+  --rule: #363636;
+  --band: #262626;
+  --band-ink: #d6d6dd;
+  --hollow: #6f6f6f; /* the dashed edge of an unwitnessed value: 4.2:1, a mark, not text */
+  --hollow-ink: #8c8c8c; /* its value: 6.2:1 nominal, 4.5:1 or better as rendered at 1x */
+  /* ink */
+  --title: #ffffff;
+  --ink: #ececec;
+  --secondary: #d6d6dd;
+  --muted: #9d9fa2;
+  /* gold: the seam, bound values, accepted moves and focus rings; deep gold only for
+     brackets and hover edges */
+  --lit: #f8c762;
+  --gold-deep: #8a6420;
+  --gold-pale: #fde7b0;
+  --lit-ink: #f8c762;
+  --lit-bg: #2b2317;
+  --accent-bg: #221d16;
+  /* categories, used sparingly */
+  --requested: #ee9a5f;
+  --unchecked: #cdb894;
+  --pin: #b9a0f2;
+  --refused: #e06c58;
+  --legal: #f8c762;
+  --normalized: #ee9a5f;
+  --model: #72c6b2;
+  --consumed-bg: #1a2a26;
+  /* read by the canvas and the proposed value; dest-ink and dest-pin-ink keep at least 4.5:1
+     (WCAG AA) on dest-bg and lit-bg, which the evidence tests assert */
+  --seam-bed: rgba(0, 0, 0, 0.55);
+  --lit-edge: rgba(248, 199, 98, 0.6);
+  --dest-bg: #1c160d;
+  --dest-ink: #fde7b0;
+  --dest-pin-ink: #e4d9ff;
+  --unchecked-bg: #1a1a1a;
+  --tip-bg: rgba(10, 10, 10, 0.97);
+  --sans: "Helvetica Neue", Helvetica, Arial, Arimo, "Liberation Sans", system-ui, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  /* "only": the page stays dark even when the user agent prefers light */
+  color-scheme: only dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px/1.45 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  scrollbar-color: var(--rule) transparent;
+}
+
+::selection {
+  background: rgba(248, 199, 98, 0.28);
+  color: var(--title);
+}
+
+button,
+select,
+input {
+  font: inherit;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  padding: 3px 8px;
+}
+
+select option {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+input::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--lit);
+}
+
+button {
+  cursor: pointer;
+  min-width: 2.2em;
+}
+
+button:hover,
+select:hover,
+input:hover {
+  border-color: var(--gold-deep);
+}
+
+button:active {
+  background: var(--accent-bg);
+}
+
+:focus-visible {
+  outline: 1px solid var(--lit);
+  outline-offset: 2px;
+}
+
+/* The header: a white title, a quiet italic, and one small mended bowl. */
+
+#bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 9px 16px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+#title {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-right: 8px;
+  color: var(--title);
+  font-weight: 600;
+  font-size: 15px;
+  letter-spacing: 0.01em;
+}
+
+#title em {
+  font-weight: 400;
+  color: var(--secondary);
+}
+
+/* A bowl of fired clay, mended with one gold seam. */
+#mark {
+  position: relative;
+  display: inline-block;
+  width: 22px;
+  height: 13px;
+  margin-top: 2px;
+  border-radius: 1px 1px 11px 11px;
+  background: linear-gradient(180deg, #4a423a, #2c2723);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+#mark::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--lit);
+  clip-path: polygon(30% 0, 37% 0, 41% 22%, 52% 38%, 50% 58%, 60% 80%, 70% 100%, 64% 100%, 55% 82%, 45% 60%, 47% 40%, 35% 24%);
+}
+
+#bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#file {
+  max-width: 34em;
+}
+
+#status {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#pins {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pin {
+  border-color: var(--pin);
+  color: var(--pin);
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.group {
+  display: inline-flex;
+  gap: 3px;
+}
+
+/* The strip: the provenance of the file, in small labels and quiet values. */
+
+#strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 22px;
+  padding: 6px 16px 7px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--secondary);
+}
+
+#strip span {
+  white-space: nowrap;
+}
+
+#strip b {
+  font: 500 10.5px/1 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-right: 7px;
+}
+
+main {
+  flex: 1;
+  display: grid;
+  /* The inspector gives way before the surface does, so Fit keeps its labels on a narrow screen. */
+  grid-template-columns: 270px minmax(0, 1fr) clamp(336px, 25vw, 410px);
+  min-height: 0;
+}
+
+aside {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+}
+
+#kernels {
+  border-right: 1px solid var(--line);
+  padding: 10px 0 0;
+}
+
+#kernels > input,
+#kernels > select {
+  margin: 0 10px 7px;
+}
+
+#kernel-count,
+#row-head {
+  padding: 2px 12px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#row-head {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+#kernel-list,
+#row-list {
+  position: relative;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+
+#kernel-list {
+  flex: 3;
+}
+
+#row-list {
+  flex: 2;
+}
+
+#kernel-items,
+#row-items {
+  position: relative;
+}
+
+.item {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--secondary);
+}
+
+.item:hover {
+  background: var(--raised);
+}
+
+/* The selected kernel is marked in the list with the seam's gold. */
+.item[aria-selected="true"] {
+  background: var(--accent-bg);
+  color: var(--title);
+  box-shadow: inset 2px 0 0 var(--lit);
+}
+
+.item .slot {
+  min-width: 4.5em;
+  font-weight: 600;
+  color: var(--title);
+}
+
+.item .more {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.item[aria-selected="true"] .more {
+  color: var(--secondary);
+}
+
+.badge {
+  font: 600 10px/1 var(--sans);
+  letter-spacing: 0.03em;
+  padding: 2px 5px;
+  border-radius: 2px;
+  border: 1px solid currentColor;
+}
+
+.badge.unchecked,
+.pill.indeterminate {
+  color: var(--unchecked);
+}
+
+.pill.unprobed {
+  color: var(--muted);
+}
+
+/* A request the generator raised on has no witness, so it is listed but never drawn. */
+.badge.indeterminate {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+/* A region of a tuning config: counts per value, never a line. */
+.pill.region {
+  color: var(--band-ink);
+  background: var(--band);
+}
+
+#witness dd.entry {
+  padding-left: 10px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.badge.refused,
+.pill.refused {
+  color: var(--refused);
+}
+
+.pill.accepted {
+  color: var(--lit-ink);
+}
+
+/* The surface. The canvas draws the black ground and the seams. */
+
+#stage {
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  cursor: grab;
+  touch-action: none;
+  background: var(--bg);
+}
+
+#stage.dragging {
+  cursor: grabbing;
+}
+
+#stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#path {
+  pointer-events: none;
+}
+
+#lit {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.cell {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+  border-radius: 1px;
+  font: 600 11px/1 var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* A bound value: a fragment set in gold. */
+.cell.lit {
+  background: var(--lit-bg);
+  color: var(--lit-ink);
+  box-shadow: inset 0 0 0 1px var(--lit-edge);
+}
+
+/* A lit value a chosen move changes to a value no cell shows carries the new value. */
+.cell .to {
+  flex: none;
+  color: var(--dest-ink);
+  font-weight: 700;
+}
+
+.cell.lit.moving {
+  box-shadow: inset 0 0 0 2px var(--legal);
+}
+
+.cell.lit.moving.released {
+  box-shadow: inset 0 0 0 2px var(--pin);
+}
+
+/* the new value needs the room, so the origin mark stays in the inspector */
+.cell.lit.moving .origin {
+  display: none;
+}
+
+.cell.lit.moving.released .to {
+  color: var(--dest-pin-ink);
+}
+
+/* An unchecked declaration: bisque, not yet fired, dashed. */
+.cell.lit.unchecked {
+  background: var(--unchecked-bg);
+  color: var(--unchecked);
+  box-shadow: none;
+  border: 1px dashed var(--unchecked);
+}
+
+.cell.requested {
+  border: 1px dashed var(--requested);
+  color: var(--requested);
+  background: var(--bg);
+}
+
+.cell .text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cell .origin {
+  font-size: 10px;
+  padding: 1px 3px;
+  border-radius: 1px;
+  background: rgba(248, 199, 98, 0.16);
+}
+
+.cell.unchecked .origin {
+  background: rgba(205, 184, 148, 0.16);
+}
+
+.cell.requested .origin {
+  background: rgba(238, 154, 95, 0.14);
+}
+
+#tip {
+  position: absolute;
+  z-index: 3;
+  max-width: 420px;
+  padding: 8px 11px;
+  background: var(--tip-bg);
+  color: var(--secondary);
+  border: 1px solid var(--rule);
+  border-top-color: var(--gold-deep);
+  border-radius: 2px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  font-size: 12px;
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The inspector: the selected kernel and its evidence. */
+
+#inspector {
+  border-left: 1px solid var(--line);
+}
+
+#witness {
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--line);
+  max-height: 46%;
+  overflow-y: auto;
+}
+
+#witness h2 {
+  margin: 0 0 9px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--title);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pill {
+  font: 600 10.5px/1 var(--sans);
+  letter-spacing: 0.03em;
+  padding: 3px 7px;
+  border-radius: 2px;
+  border: 1px solid currentColor;
+}
+
+#witness dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+}
+
+#witness dt {
+  color: var(--muted);
+  font: 500 10.5px/1.9 var(--mono);
+  letter-spacing: 0.06em;
+}
+
+#witness dd {
+  margin: 0;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+
+.mono,
+#witness dd.mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.name {
+  max-height: 5.6em;
+  overflow-y: auto;
+}
+
+.note {
+  color: var(--muted);
+}
+
+#witness > .note {
+  margin: 0 0 10px;
+  line-height: 1.55;
+}
+
+#inspect-tools {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+#field-search {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The panels above give way first, so the field list keeps its sticky heading and a few rows. */
+#field-list {
+  flex: 1 0 auto;
+  min-height: 150px;
+  height: 0;
+  overflow-y: auto;
+  padding-bottom: 12px;
+}
+
+/* Section heads (field lanes, evidence): small, spaced, in brackets, as on the canvas. */
+.lane-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 12px 5px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font: 500 11px/1.2 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--secondary);
+}
+
+.lane-head::before,
+#evidence h3::before {
+  content: "[ ";
+  color: var(--gold-deep);
+}
+
+.lane-head::after,
+#evidence h3::after {
+  content: " ]";
+  color: var(--gold-deep);
+}
+
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 11fr) minmax(0, 9fr) auto;
+  gap: 2px 8px;
+  align-items: baseline;
+  padding: 3px 12px;
+  border-bottom: 1px solid var(--lane);
+  cursor: pointer;
+}
+
+.field:hover,
+.field.focus {
+  background: var(--accent-bg);
+}
+
+.field .label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--secondary);
+}
+
+.field .value {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--title);
+  overflow-wrap: anywhere;
+  max-height: 4.3em;
+  overflow-y: auto;
+}
+
+.field .asked {
+  grid-column: 2 / 4;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--requested);
+}
+
+.field .origin {
+  font: 500 10px/1 var(--mono);
+  padding: 2px 5px;
+  border-radius: 1px;
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.field.unbound .value {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* The legend: one quiet line of keys under the surface. */
+
+#legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  padding: 7px 16px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+#legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 22px;
+  height: 11px;
+  border-radius: 1px;
+}
+
+.swatch.lit {
+  background: var(--lit-bg);
+  box-shadow: inset 0 0 0 1px var(--lit);
+  position: relative;
+}
+
+/* the seam passing through the swatch */
+.swatch.lit::after {
+  content: "";
+  position: absolute;
+  left: -5px;
+  right: -5px;
+  top: 5px;
+  height: 1.5px;
+  background: var(--lit);
+}
+
+.swatch.band {
+  background: var(--band);
+}
+
+.swatch.hollow {
+  border: 1px dashed var(--hollow);
+}
+
+.swatch.requested {
+  border: 1px dashed var(--requested);
+}
+
+.swatch.unchecked {
+  border: 1px dashed var(--unchecked);
+  background: var(--unchecked-bg);
+}
+
+.swatch.pin {
+  border: 1.5px solid var(--pin);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* the proposed value: a shard, two corners broken off */
+.swatch.move-legal {
+  position: relative;
+  background: var(--legal);
+  clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 4px 100%, 0 calc(100% - 4px));
+}
+
+.swatch.move-legal::after {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  background: var(--dest-bg);
+  clip-path: polygon(0 0, calc(100% - 3px) 0, 100% 3px, 100% 100%, 3px 100%, 0 calc(100% - 3px));
+}
+
+.swatch.move-break {
+  width: 5px;
+  height: 14px;
+  background:
+    linear-gradient(120deg, transparent 38%, var(--refused) 38% 62%, transparent 62%) 0 0 / 5px 8px repeat-y,
+    linear-gradient(60deg, transparent 38%, var(--refused) 38% 62%, transparent 62%) 0 4px / 5px 8px repeat-y;
+}
+
+.swatch.model-read {
+  border-bottom: 2px solid var(--model);
+  border-radius: 0;
+}
+
+/* Evidence, recipes, unbound facts and the focused rule overlay */
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#evidence,
+#rules {
+  padding: 8px 16px 10px;
+  border-bottom: 1px solid var(--line);
+  max-height: 32%;
+  overflow-y: auto;
+}
+
+#evidence h3,
+#rules h3 {
+  margin: 8px 0 7px;
+  font: 500 11px/1.3 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--secondary);
+}
+
+/* Move items: an accepted move is a joined fragment, a refusal a break. */
+.move {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 4px 8px 4px 10px;
+  margin-bottom: 2px;
+  border-left: 2px solid var(--rule);
+  cursor: pointer;
+}
+
+.move:hover,
+.move.chosen {
+  background: var(--accent-bg);
+}
+
+.move.chosen {
+  box-shadow: inset 0 0 0 1px rgba(248, 199, 98, 0.22);
+}
+
+.move.accepted {
+  border-left-color: var(--legal);
+}
+
+/* A refusal is drawn as a crack, not as an error. */
+.move.refused {
+  border-left: 0;
+  padding-left: 12px;
+  background-image:
+    linear-gradient(120deg, transparent 38%, var(--refused) 38% 62%, transparent 62%),
+    linear-gradient(60deg, transparent 38%, var(--refused) 38% 62%, transparent 62%);
+  background-size: 5px 8px;
+  background-position: 0 0, 0 4px;
+  background-repeat: repeat-y;
+}
+
+.move.refused:hover,
+.move.refused.chosen {
+  background-color: var(--accent-bg);
+}
+
+.move.normalized {
+  border-left-color: var(--normalized);
+}
+
+.move.indeterminate {
+  border-left: 2px dashed var(--unchecked);
+}
+
+/* A value outside its domain: never asked, so neither a break nor a decision. */
+.move.unprobed {
+  border-left: 2px dotted var(--muted);
+}
+
+.move.released {
+  border-left: 3px double var(--pin);
+}
+
+.pill.normalized {
+  color: var(--normalized);
+}
+
+.pill.released {
+  color: var(--pin);
+}
+
+.move:focus-visible {
+  outline: 1px solid var(--lit);
+  outline-offset: 1px;
+}
+
+.move .mono {
+  color: var(--title);
+}
+
+.move .reason.closure {
+  color: var(--muted);
+}
+
+.how {
+  font-style: italic;
+}
+
+.move .mode,
+.fact .model,
+.fact .abs,
+.fact .tag {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* The reason of a break is in plain text, because the crack is its mark. */
+.move .reason {
+  flex-basis: 100%;
+  color: var(--secondary);
+  font-size: 11.5px;
+}
+
+.recipe {
+  margin: 6px 0 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--gold-deep);
+}
+
+.recipe pre {
+  margin: 2px 0 6px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.recipe-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.recipe-head .copy {
+  padding: 1px 8px;
+  font-size: 11px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip {
+  font: 500 10.5px/1.4 var(--mono);
+  padding: 1px 6px;
+  border-radius: 1px;
+  background: transparent;
+  border: 1px solid var(--rule);
+  color: var(--secondary);
+}
+
+/* Evidence of a kernel: comparisons, forecasts, measurements and reads. */
+.comparison {
+  margin: 6px 0;
+  padding: 5px 8px 5px 10px;
+  border: 0;
+  border-left: 1px solid var(--rule);
+}
+
+.fact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-items: baseline;
+  padding: 1px 0;
+  color: var(--secondary);
+}
+
+.fact .status {
+  font: 600 11px/1.5 var(--mono);
+  min-width: 7em;
+}
+
+.fact.ok .status,
+.fact.measurement .status {
+  color: var(--model);
+}
+
+.fact.blind .status,
+.fact.not_asked .status {
+  color: var(--muted);
+}
+
+.fact.unsupported .status,
+.fact.error .status {
+  color: var(--requested);
+}
+
+.fact.reads,
+.fact.model {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.what {
+  color: var(--muted);
+}
+
+#unbound {
+  border-top: 1px solid var(--line);
+  padding: 6px 12px;
+  max-height: 30%;
+  overflow-y: auto;
+}
+
+#unbound summary {
+  cursor: pointer;
+  color: var(--requested);
+  font-size: 12px;
+}
+
+.unbound-fact {
+  flex-direction: column;
+  border-bottom: 1px solid var(--lane);
+}
+
+.field .label.model-read {
+  text-decoration: underline 1.5px var(--model);
+  text-underline-offset: 3px;
+}
+
+.field .label.consumed {
+  background: var(--consumed-bg);
+  border-radius: 1px;
+  padding: 0 3px;
+}
+
+.field.related {
+  box-shadow: inset 2px 0 0 var(--pin);
+}
+
+/* The rule overlay explains a break, so it carries a gold seam. */
+#rules {
+  position: relative;
+  padding-left: 20px;
+}
+
+#rules::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  background: linear-gradient(180deg, var(--gold-pale), var(--lit) 18%, var(--gold-deep) 46%, var(--lit) 63%, var(--lit) 88%, var(--gold-deep));
+  clip-path: polygon(0 0, 100% 0, 100% 31%, 60% 33%, 100% 58%, 100% 100%, 0 100%, 0 61%, 40% 59%, 0 34%);
+}
+
+#rules h3 {
+  font: 600 13px/1.35 var(--sans);
+  letter-spacing: 0;
+  color: var(--lit-ink);
+}
+
+#rules .message {
+  color: var(--ink);
+}
+
+#rules > .message {
+  font-size: 12.5px;
+  margin: 2px 0 4px;
+}
+
+.rule {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.rule .pill {
+  color: var(--muted);
+}
+
+.rule .mono {
+  margin-left: 6px;
+  color: var(--muted);
+}
+
+.rule .message,
+.edge {
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.edge {
+  color: var(--secondary);
+  margin-top: 4px;
+}
+
+/* Scrollbars: a thin neutral thumb on a transparent track. */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--rule);
+  border: 2px solid var(--panel);
+  border-radius: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}

@@ -508,7 +508,7 @@ class ORIGAMI_EXPORT hardware_t {
 
              // XF32
              {matrix_instruction(32, 32, 4, data_type_t::XFloat32), 32}, // v_mfma_f32_32x32x4_xf32
-             {matrix_instruction(16, 16, 32, data_type_t::XFloat32), 16}, // v_mfma_f32_16x16x8_xf32
+             {matrix_instruction(16, 16, 8, data_type_t::XFloat32), 16}, // v_mfma_f32_16x16x8_xf32
          }},
         {architecture_t::gfx950,
          {

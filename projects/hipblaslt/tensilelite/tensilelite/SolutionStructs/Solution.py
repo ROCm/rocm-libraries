@@ -2748,14 +2748,31 @@ class Solution(collections.abc.Mapping):
   #   state[NumLoadsPerpendicularA]
   #   state[LSCA]
   #   state[LSPA]
+  #   state[NumLoadsCoalescedGivenA] (a transposed load only)
   @staticmethod
   def setGlobalLoadTileDimClassic(state, tc, numLoads, totalVectorsCoalesced, totalElementsPerp, depthU, printRejectionReason: bool):
 
     if state["WaveSeparateGlobalRead%s"%tc]:
       totalElementsPerp = roundupRatio(totalElementsPerp, state["NumThreads"] // state["WavefrontSize"])
 
-    if (tc == "A" or tc == "B") and state["enableGLTr%s"%tc]:
+    isTr = (tc == "A" or tc == "B") and state["enableGLTr%s"%tc]
+    if isTr:
       totalVectorsCoalesced, totalElementsPerp = totalElementsPerp, totalVectorsCoalesced
+      # NumLoadsCoalesced is read on the exchanged axes and written back exchanged (below),
+      # so deriving a derived state again from it selects another split or rejects it.
+      # [given, written] is kept, and a state that holds the written count is derived from
+      # the given one. Derived counts with nothing kept come from older files, whose logic
+      # relies on the exchange when the library is created. Their written count is read as
+      # the given one, and nothing is kept for them.
+      kept = state.get("NumLoadsCoalescedGiven%s"%tc)
+      if kept is not None and not (isinstance(kept, (list, tuple)) and len(kept) == 2 \
+          and all(type(n) is int for n in kept) and (kept[0] == -1 or kept[0] > 0) and kept[1] > 0):
+        reject(state, printRejectionReason, "%s: NumLoadsCoalescedGiven %s is not [given, written]"%(tc, kept))
+        return False
+      keep = kept is not None or "NumLoadsPerpendicular%s"%tc not in state
+      if kept is not None and state["NumLoadsCoalesced%s"%tc] == kept[1]:
+        state["NumLoadsCoalesced%s"%tc] = kept[0]
+      given = state["NumLoadsCoalesced%s"%tc]
 
     # nlc = 1
     if state["NumLoadsCoalesced%s"%tc] == 1:
@@ -2823,7 +2840,7 @@ class Solution(collections.abc.Mapping):
               % (tc, totalElementsPerp, state["NumLoadsPerpendicular%s"%tc]))
         return False
 
-    if (tc == "A" or tc == "B") and state["enableGLTr%s"%tc]:
+    if isTr:
       state["NumLoadsCoalesced%s"%tc], state["NumLoadsPerpendicular%s"%tc] = state["NumLoadsPerpendicular%s"%tc], state["NumLoadsCoalesced%s"%tc]
 
     # Generalized nlc = 1 case
@@ -2851,6 +2868,9 @@ class Solution(collections.abc.Mapping):
       state["LSP%s"%tc] = roundupRatio(state["LSP%s"%tc], state["NumThreads"] // state["WavefrontSize"])
     elif state["WaveSeparateGlobalRead%s"%tc] == 2:
       state["LSP%s"%tc] = state["NumThreads"] // state["WavefrontSize"]
+
+    if isTr and keep:
+      state["NumLoadsCoalescedGiven%s"%tc] = [given, state["NumLoadsCoalesced%s"%tc]]
 
     return True
 
@@ -5114,6 +5134,16 @@ class Solution(collections.abc.Mapping):
         return
       if (state["MIWaveTile"][1] % state["VectorWidthB"]) != 0:
         reject(state, printRejectionReason, "MIWaveTile0(%u) should be multiple of VectorWidthB(%u)" % (state["MIWaveTile"][1], state["VectorWidthB"]))
+        return
+    else:
+      # The MAC writer walks each thread tile in ThreadTile//VectorWidth steps
+      # (LocalRead, NotLocalFullTileElements, KernelWriter); a remainder leaves the
+      # last rows or columns of every thread tile unread and unstored.
+      if (state["ThreadTile0"] % state["VectorWidthA"]) != 0:
+        reject(state, printRejectionReason, "ThreadTile0(%u) should be multiple of VectorWidthA(%u)" % (state["ThreadTile0"], state["VectorWidthA"]))
+        return
+      if (state["ThreadTile1"] % state["VectorWidthB"]) != 0:
+        reject(state, printRejectionReason, "ThreadTile1(%u) should be multiple of VectorWidthB(%u)" % (state["ThreadTile1"], state["VectorWidthB"]))
         return
 
     if len(problemType["IndicesSummation"]) > 1:
