@@ -40,6 +40,8 @@ namespace gemm {
 constexpr bool IsBf16Supported = MIOPEN_USE_ROCBLAS;
 constexpr bool IsFp16Supported = MIOPEN_USE_ROCBLAS;
 
+MIOPEN_INTERNALS_EXPORT bool IsArchitectureQualified(const Handle& handle);
+
 bool IsAnyBufferBf16(const TensorDescriptor& xDesc,
                      const TensorDescriptor& yDesc,
                      const TensorDescriptor& wDesc);
