@@ -17,9 +17,8 @@ is 0.  With the base added, the staging window sits that many registers higher:
     does not assemble.
 
 vgprValuC can be 0 for the block where the accumulators are read with absolute
-operands (gfx950).  With MIArchVgpr (gfx1250) the accumulators are vgprs named
-"vgprValuC + n" from the D-tile base, so the symbol keeps that base and the
-block stages and stores one base higher, both sides alike.
+operands, including the persistent VGPR D base with MIArchVgpr (gfx950 and
+gfx1250). Staging and workspace stores must use the checked-out pool indices.
 
 These tests generate such kernels and read the registers of the emitted block:
 which registers the staging moves read, which they write, and which the
@@ -153,7 +152,7 @@ def _generate_gfx1250(gfx1250_iim, assembler, **overrides):
 _SET_VALUC = re.compile(r"^\.set vgprValuC, (\d+)")
 # a staging move: destination "vgprValuC + index"; source an accumulator register (acc<n>), a vgpr by number (a D
 # tile kept in the vgprs) or, with MIArchVgpr, "vgprValuC + n"
-_STAGE = re.compile(r"^v_(?:accvgpr_read|mov)_b32 v\[vgprValuC\+(\d+)\], (?:(acc)(\d+)|v(\d+)|v\[vgprValuC\+(\d+)\])(?!\S)")
+_STAGE = re.compile(r"^v_(?:accvgpr_read|mov|movrelsd_2)_b32 v\[vgprValuC\+(\d+)\], (?:(acc)(\d+)|v(\d+)|v\[vgprValuC\+(\d+)\])(?!\S)")
 _WS_STORE = re.compile(r"^buffer_store_(?:dword(?:x[24])?|b(?:32|64|96|128)) v(?:\[(\d+):(\d+)\]|(\d+)), v\d+, s\[sgprSrdWS:")
 
 
@@ -252,11 +251,11 @@ def test_partials_block_restores_the_valuc_base(gfx950_iim, assembler, streamK):
 
 @pytest.mark.parametrize("overrides", [{}, {"WorkAssignment": "Hybrid"}], ids=["static", "hybrid"])
 def test_partials_of_an_arch_vgpr_kernel_read_the_accumulators(gfx1250_iim, assembler, overrides):
-    """With MIArchVgpr the accumulators are the D-tile vgprs, named from vgprValuC: the block keeps that base."""
+    """MIArchVgpr sources keep D's absolute base while staging uses ValuC base 0."""
     writer, src = _generate_gfx1250(gfx1250_iim, assembler, **overrides)
     kernel_valuc = writer.states.c.startVgprValu
     accumulators = set(range(kernel_valuc, kernel_valuc + writer.states.c.numVgprValu))
-    assert kernel_valuc > 0, "the D-tile base of this kernel is not 0, so a base of 0 for the block would move the sources"
+    assert kernel_valuc > 0, "a nonzero D base exercises absolute accumulator sources"
     staged, sources, stored, sets = _partials_block(src)
     assert {kind for kind, _ in sources} == {"v"}
     assert {reg for _, reg in sources} == accumulators, "the staging moves read something other than the D-tile registers"
@@ -264,4 +263,4 @@ def test_partials_of_an_arch_vgpr_kernel_read_the_accumulators(gfx1250_iim, asse
     assert not accumulators.intersection(staged), "staged over the accumulators"
     assert max(staged) <= 255, "staging register v%d does not exist" % max(staged)
     assert stored and set(stored) <= set(staged), "the workspace store reads registers that were not staged"
-    assert 0 not in sets, "vgprValuC must keep the D-tile base inside the block"
+    assert sets[:1] == [0], "partials staging must use absolute pool indices"

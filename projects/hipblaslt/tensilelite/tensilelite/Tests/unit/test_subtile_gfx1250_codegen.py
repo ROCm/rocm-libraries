@@ -139,6 +139,7 @@ def _create_writer_gfx1250(kernel):
         archCaps={"LDSBankCount": 64, "LDSBankWidth": 4},
         asmCaps={"HasMFMA": False, "HasWMMA_AccImmZero": True},
         subtileLdsSwizzle=False,
+        subtileSpilledDRanges=[],
     )
     readSize = 2 * tiA.subtileSize
     numASubtiles = tiA.globalSubtileGrid[0] * tiA.globalSubtileGrid[1]
