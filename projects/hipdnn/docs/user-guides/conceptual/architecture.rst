@@ -285,4 +285,4 @@ Thread safety
 =============
 
 - **Library handle** (``hipdnnHandle_t``): This handle is *not* thread-safe. Users should create a unique handle for each thread or use external synchronization locks when sharing a handle across threads.
-- **Descriptors**: Read-only access to finalized descriptors is thread-safe. Modifying a descriptor while it is being used in another thread is undefined behavior.
+- **Descriptors**: Read-only access to finalized descriptors is thread-safe. Serializing a graph descriptor is also thread-safe before it is finalized. Modifying or finalizing a descriptor while it is being used in another thread is undefined behavior.

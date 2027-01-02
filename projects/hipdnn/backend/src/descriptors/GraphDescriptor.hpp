@@ -11,6 +11,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,12 +33,19 @@ private:
     //   - buildSerializedGraph() — serializes from operations without requiring finalization.
     // Mutations (e.g., setAttribute) invalidate the cache via invalidateCache().
     // getSerializedGraph() is a const getter that returns the cached buffer or throws.
+    //
+    // The C API getters call buildSerializedGraph() on graphs that are not finalized, so several
+    // threads may build the cache of one graph at once. _graphSerializedBufferMutex lets one
+    // thread build it. The buffer then stays in place until the graph is modified or finalized,
+    // so a thread that returned from buildSerializedGraph() reads it without the lock.
 
     hipdnnHandle_t _handle = nullptr;
 
     // Cached serialized graph buffer. Populated by finalize() or buildSerializedGraph().
     // Cleared by invalidateCache() when operations are mutated.
     flatbuffers::DetachedBuffer _graphSerializedBuffer;
+    // Held while buildSerializedGraph() checks, builds and stores the cache.
+    mutable std::mutex _graphSerializedBufferMutex;
 
     // Stable identity of a logical finalized graph across serialization round trips.
     // Deserialized copies preserve it, so it is not a unique live-object token; use it only to
@@ -134,6 +142,8 @@ public:
 
     /// Builds and caches the serialized graph buffer from operations.
     /// No-op if the buffer is already populated (e.g. by finalize()).
+    /// Several threads may call this at once, but not while another thread modifies or
+    /// finalizes the graph.
     void buildSerializedGraph();
 
     /// Returns the cached serialized graph buffer.
