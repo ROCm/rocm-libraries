@@ -613,7 +613,7 @@ _OPTIONAL_INPUT_ARGS = {
         "scalar 2D kernel: additive bias runs on the gfx950 tiled kernels only",
     ),
     "sinks": ({}, {}, (32,), None),
-    "alibi_slopes": ({}, {}, (32,), None),
+    "alibi_slopes": ({"use_alibi": True}, {}, (32,), None),
     "qq_bias": ({}, {}, (32,), None),
 }
 

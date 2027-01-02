@@ -32,8 +32,9 @@
  * `build_attention_dense`, packaged (kind: rocke -> kpack) for gfx950 only. Matching and
  * dispatch, the [2^-64, 2^4] scale range included, are shared with the gfx942 twin
  * (AttentionDenseNative.cpp); what is gfx950's own is bound here: the block_m {128, 256}
- * tiles with their LDS budget, no sliding window, and the launch contracts: the strided one
- * (22 arguments, 26 for a kernel built with an additive bias) the catalog dispatches through,
+ * tiles with their LDS budget, no sliding window, the use_alibi variants that serve ALiBi, and
+ * the launch contracts: the strided one (22 arguments, 26 for a kernel built with an additive
+ * bias, 23 for an ALiBi kernel: alibi.v1) the catalog dispatches through,
  * and the legacy v1 (8-argument), v2 (10-argument) and v3 (14-argument, with a bias) ones
  * older plans restore through. A kernel built with an additive bias (the use_additive_bias
  * KMD field) adds the bias pointer and its strides before the twelve; its body addresses
@@ -157,6 +158,7 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     arch.tokens.biasStrideBatch = "gfx950_attention_dense.bias.stride_batch";
     arch.tokens.biasStrideHead = "gfx950_attention_dense.bias.stride_head";
     arch.tokens.biasStrideQuery = "gfx950_attention_dense.bias.stride_query";
+    arch.tokens.alibi = "gfx950_attention_dense.alibi";
     arch.isSupportedTile = &isSupportedGfx950AttentionDenseTile;
     arch.geometry = &gfx950Geometry;
     // No catalog variant carries a non-zero sliding_window, so a windowed mask has no
@@ -168,8 +170,13 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     // and the bias bodies address packed storage and ignore them.
     arch.candidateReadsStrides = &candidateReadsStrides;
     arch.candidateAddsBias = &attention_dense::candidateAdditiveBias;
-    // A bias kernel takes the strided arguments and the bias's before the strides, so its
-    // plans are saved under their own name; the current handler serves both.
+    // ALiBi with hipDNN's slopes on the top-left causal band: the use_alibi variants serve
+    // it without a window (no variant carries one, so maskFor declines windowed ALiBi), and
+    // strided operands as their plain twins do.
+    arch.candidateUsesAlibi = &attention_dense::candidateAlibi;
+    // A bias kernel takes the strided arguments and the bias's before the strides, and an
+    // ALiBi kernel the strided arguments with alibi_slopes_ptr, so their plans are saved under
+    // their own names; the current handler serves all three.
     arch.setContracts(GFX950_ATTENTION_DENSE_CONTRACTS);
     return arch;
 }

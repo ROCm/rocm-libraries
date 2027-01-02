@@ -72,6 +72,15 @@ inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V4
 inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V5
     = "hipkernel.gfx950_attention_dense.dispatch.v5";
 
+/// The ALiBi contract: v4's values (the strides, `block_n` and `reads_strides`), and the
+/// launch passes v2's ten arguments, a null alibi_slopes_ptr (the use_alibi kernels' position for it)
+/// and then the twelve strides (23 kernel arguments), for use_alibi kernels; the kernel computes hipDNN's slopes
+/// (SdpaSemanticsRegister SEM-021). An ALiBi body reads the strides exactly when its plain twin
+/// does. Named rather than numbered, so it does not take the next version of the plain contract.
+/// Its role (the ALiBi contract) is the contract table's.
+inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1
+    = "hipkernel.gfx950_attention_dense.dispatch.alibi.v1";
+
 /**
  * Every launch contract of the gfx950 engine, oldest first: the dispatch name its plans are
  * saved under, the kernel arguments a launch under it passes (which also decide what a plan under
@@ -80,9 +89,11 @@ inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V5
  * from this one table. The bias contract is versioned with the current one, so a new current
  * version is two names above, two new rows (current, then bias) and two changed rows (the
  * superseded current and bias rows turn LEGACY); isContractTable refuses a bias row left before
- * the current one. A new bias version alone is one name, one new row and one changed row.
+ * the current one. A new bias version alone is one name, one new row and one changed row. The
+ * ALiBi row follows the current row's value set the same way: a new current version also needs
+ * a new ALiBi name and row, which isContractTable likewise holds after the current one.
  */
-inline constexpr std::array<attention_dense::AttentionDenseContractRow, 5>
+inline constexpr std::array<attention_dense::AttentionDenseContractRow, 6>
     GFX950_ATTENTION_DENSE_CONTRACTS{{
         // v1: the eight arguments of kernels that bake the head counts; plans save
         // `stride_layout`.
@@ -105,11 +116,16 @@ inline constexpr std::array<attention_dense::AttentionDenseContractRow, 5>
         {{GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V5,
           attention_dense::AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS},
          attention_dense::AttentionDenseContractRole::BIAS},
+        // alibi.v1: v4's with alibi_slopes_ptr before any lse_ptr; v4's values.
+        {{GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1,
+          attention_dense::AttentionDenseAbi::RUNTIME_STRIDES_WITH_ALIBI},
+         attention_dense::AttentionDenseContractRole::ALIBI},
     }};
 static_assert(
     attention_dense::isContractTable(GFX950_ATTENTION_DENSE_CONTRACTS),
-    "GFX950_ATTENTION_DENSE_CONTRACTS needs one current row, at most one bias row and that one "
-    "after it (a new current version needs a new bias version), and at most "
+    "GFX950_ATTENTION_DENSE_CONTRACTS needs one current row, at most one bias row and at most "
+    "one ALiBi row, each after it (a new current version needs new bias and ALiBi versions), "
+    "and at most "
     "ATTENTION_DENSE_MAX_LEGACY_CONTRACTS legacy rows (raise the cap to keep more)");
 
 /// The contract new plans without an additive bias are saved under: the table's current row.
@@ -127,12 +143,13 @@ inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED
 /// Everything a gfx950 dense-attention launch is computed from.
 using Gfx950AttentionDenseLaunchInputs = AttentionDenseLaunchInputs;
 
-/// The engine's arch descriptor: its current, bias and legacy contracts, each with the kernel
+/// The engine's arch descriptor: its current, bias, ALiBi and legacy contracts, each with the kernel
 /// arguments it launches (attention_dense::kernelSignature), and the per-candidate rules the
 /// shared matching and dispatch apply. Process-lifetime.
 const attention_dense::AttentionDenseArch& gfx950AttentionDenseArch();
 
-/// Reads the values of the strided contract, the strided bias contract, or of the
+/// Reads the values of the strided contract, the strided bias contract, the ALiBi contract
+/// (the binding's `alibi` is true for it only), or of the
 /// `hipkernel.gfx950_attention_dense.dispatch.v1`, `.v2` or `.v3` contract (v1 and v2 share
 /// one value set and differ only in the kernel arguments the launch passes; v3 adds the bias
 /// values). `block_m` must be 128 or 256, the two gfx950 builds. For every other rule, the

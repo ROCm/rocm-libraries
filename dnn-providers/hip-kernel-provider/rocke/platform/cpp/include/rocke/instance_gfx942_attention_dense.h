@@ -108,6 +108,9 @@ bool rocke_gfx942_attention_dense_resolved_use_exp2_fast(
     const rocke_gfx942_attention_dense_spec_t* spec);
 bool rocke_gfx942_attention_dense_resolved_use_bias_x4(
     const rocke_gfx942_attention_dense_spec_t* spec);
+/* resolved_alibi_mode with gfx942's auto pick: NULL with ALiBi off. */
+const char*
+    rocke_gfx942_attention_dense_resolved_alibi_mode(const rocke_gfx942_attention_dense_spec_t* s);
 int rocke_gfx942_attention_dense_resolved_waves_per_eu(
     const rocke_gfx942_attention_dense_spec_t* spec);
 bool rocke_gfx942_attention_dense_runtime_shape(const rocke_gfx942_attention_dense_spec_t* spec);

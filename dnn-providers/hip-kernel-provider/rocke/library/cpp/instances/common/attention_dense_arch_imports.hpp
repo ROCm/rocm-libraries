@@ -8,6 +8,7 @@
 //     inline constexpr const char* arch_name = "<gfxNNN>";
 // Declarations, not a using-directive, so an arch-local name never becomes
 // ambiguous with a common one.
+using rocke_dense_common::AlibiOffsets;
 using rocke_dense_common::Builder;
 using rocke_dense_common::Decoded;
 using rocke_dense_common::DecodeRuntime;

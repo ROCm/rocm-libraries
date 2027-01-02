@@ -769,6 +769,23 @@ inline std::vector<KernelArgument> withBiasTail(const AttentionDenseTestArch& ar
     return signature;
 }
 
+/// The ten shape arguments then alibi_slopes_ptr, which the launch passes null so the kernel
+/// computes hipDNN's slopes: the use_alibi form before anything is appended after it. The
+/// pointer follows the shape values and any fast-division pairs of a persistent kernel, and
+/// comes before lse_ptr and the strides.
+inline std::vector<KernelArgument> pythonAlibiShapeAbi(const AttentionDenseTestArch& arch)
+{
+    auto signature = pythonShapeAbi(arch);
+    signature.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "alibi_slopes_ptr"});
+    return signature;
+}
+
+/// The use_alibi form of the grid: the ten arguments, alibi_slopes_ptr, then the strides.
+inline std::vector<KernelArgument> pythonAlibiAbi(const AttentionDenseTestArch& arch)
+{
+    return withStrides(arch, pythonAlibiShapeAbi(arch));
+}
+
 /// A KPACK descriptor for @p arch's engine recording @p signature, carrying the completed
 /// D128 metadata prepare() reads: head_size and the (@p blockM, @p blockN) tile.
 ///

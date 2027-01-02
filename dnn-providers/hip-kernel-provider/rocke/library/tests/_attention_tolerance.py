@@ -39,7 +39,7 @@ import numpy.typing as npt
 from rocke.numeric.compare import Tolerance
 from rocke.numeric.tolerance import EPSILON, SUBNORMAL_STEP
 
-__all__ = ["LSE_TOLERANCE", "AttentionTolerance", "attention_tolerance"]
+__all__ = ["LSE_TOLERANCE", "OUTPUT_ATOL", "AttentionTolerance", "attention_tolerance"]
 
 #: The output types an attention kernel stores and :func:`attention_tolerance`
 #: bounds.
@@ -60,6 +60,11 @@ _SUBNORMAL_ROW_KEYS = 2**16
 #: The kernels keep the row maximum and sum in fp32 whatever the output type,
 #: so one bound serves fp16 and bf16.
 LSE_TOLERANCE = Tolerance(atol=1e-3, rtol=1e-3)
+
+#: An absolute cap on the output error, on top of the element-wise
+#: :func:`attention_tolerance` bound, which allows more near large outputs of a
+#: row whose other outputs are small.
+OUTPUT_ATOL = {"fp16": 2e-2, "bf16": 4e-2}
 
 
 @dataclass(frozen=True, eq=False)

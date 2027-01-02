@@ -35,6 +35,17 @@ rocke_status_t kernel_name(const rocke_attention_dense_spec_t* s,
 rocke_status_t
     grid(const rocke_attention_dense_spec_t* base, bool lookahead, int kv_segments, int out[3]);
 rocke_status_t block(const rocke_attention_dense_spec_t* base, int out[3]);
+/* The last check of Python's base __post_init__, run by the arch validators because
+ * emit_lse is an arch field in C; no later base check can fail for a spec reaching
+ * it. hipDNN defines ALiBi on the top-left diagonal only; off it, the LSE depends on
+ * which query index the term uses (O does not). */
+bool validate_alibi_lse(const rocke_attention_dense_spec_t& base,
+                        bool emit_lse,
+                        char* reason,
+                        size_t cap);
+/* The kernel-name part of the resolved mode (NULL = ALiBi off, no part); false for an
+ * unknown mode. */
+bool set_alibi_name_part(const char* resolved_mode, rocke_attention_dense_name_parts_t* out);
 std::string partial_tile_reason(const rocke_attention_dense_spec_t* base);
 
 /* The runtime kernarg ABI both architectures share. An arch fills only what

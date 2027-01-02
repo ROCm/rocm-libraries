@@ -10,7 +10,7 @@ namespace
 struct DenseSpec
 {
     rocke_gfx950_attention_dense_spec_t spec = rocke_gfx950_attention_dense_spec_default();
-    std::array<py::object, 3> base_strings;
+    std::array<py::object, 4> base_strings;
     std::array<py::object, 2> arch_strings;
 
     explicit DenseSpec(const py::dict& d)

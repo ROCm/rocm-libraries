@@ -10,7 +10,7 @@ namespace
 struct DenseSpec
 {
     rocke_gfx942_attention_dense_spec_t spec = rocke_gfx942_attention_dense_spec_default();
-    std::array<py::object, 3> base_strings;
+    std::array<py::object, 4> base_strings;
     py::object pv_loop_order_str;
     py::object kv_storage_dtype_str;
 

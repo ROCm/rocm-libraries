@@ -103,7 +103,6 @@ bool rocke_attention_tiled_2d_validate_transposed_softmax_valu_opts(
                         spec->sliding_window);
     const rocke_t2d_feature_t features[] = {
         {"softcap", "has_softcap", spec->has_softcap},
-        {"ALiBi", "use_alibi", spec->use_alibi},
         {"QQ bias", "use_qq_bias", spec->use_qq_bias},
         {"grouped-KV2 softmax", "use_grouped_kv2_softmax", spec->use_grouped_kv2_softmax},
     };
@@ -151,7 +150,6 @@ bool rocke_attention_tiled_2d_validate_grouped_kv2_and_early_v(
                             spec->sliding_window);
         const rocke_t2d_feature_t features[] = {
             {"softcap", "has_softcap", spec->has_softcap},
-            {"ALiBi", "use_alibi", spec->use_alibi},
             {"QQ bias", "use_qq_bias", spec->use_qq_bias},
         };
         if(!rocke_i_t2d_refuse_unsupported_feature("use_grouped_kv2_softmax v1 does not support",

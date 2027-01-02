@@ -143,7 +143,7 @@ struct SpecReader
         return v;
     }
 
-    void read_base(rocke_attention_dense_spec_t& b, std::array<py::object, 3>& base_strings)
+    void read_base(rocke_attention_dense_spec_t& b, std::array<py::object, 4>& base_strings)
     {
         b.batch = required("batch");
         b.seqlen_q = required("seqlen_q");
@@ -153,7 +153,8 @@ struct SpecReader
         b.head_size = required("head_size");
         base_strings = {text("dtype", b.dtype),
                         text("persist_decode", b.persist_decode),
-                        text("nonpersist_decode", b.nonpersist_decode)};
+                        text("nonpersist_decode", b.nonpersist_decode),
+                        text("alibi_mode", b.alibi_mode)};
         field("causal", b.causal);
         field("sliding_window", b.sliding_window);
         field("ragged", b.ragged);
@@ -172,6 +173,7 @@ struct SpecReader
         field("use_sinks", b.use_sinks);
         field("causal_bottom_right", b.causal_bottom_right);
         field("chiplet_num_xcds", b.chiplet_num_xcds);
+        field("use_alibi", b.use_alibi);
     }
 
     void finish() const

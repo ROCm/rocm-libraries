@@ -70,6 +70,8 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
     const auto* s = static_cast<const rocke_gfx942_attention_dense_spec_t*>(ctx);
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
+    if(!rocke_dense_detail::validate_alibi_lse(s->base, s->emit_lse, reason, cap))
+        return false;
     if(s->kv_storage_dtype != NULL && !fp8_kv(*s))
         ROCKE_SPEC_FAIL(reason,
                         cap,
@@ -77,6 +79,8 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         s->kv_storage_dtype);
     if(s->has_use_bias_x4 && !s->use_additive_bias)
         ROCKE_SPEC_FAIL(reason, cap, "use_bias_x4 applies only with use_additive_bias=True");
+    if(s->base.use_alibi && s->use_additive_bias)
+        ROCKE_SPEC_FAIL(reason, cap, "use_alibi is not supported with use_additive_bias");
     if(fp8_kv(*s))
     {
         if(s->base.persistent)
@@ -484,12 +488,34 @@ rocke_status_t rocke_gfx942_attention_dense_runtime_kernarg_fields(
     return rocke_dense_detail::abi_kernarg_fields(abi_of(*s), out);
 }
 
+const char*
+    rocke_gfx942_attention_dense_resolved_alibi_mode(const rocke_gfx942_attention_dense_spec_t* s)
+{
+    if(s == NULL)
+        return NULL;
+    const auto& b = s->base;
+    const char* auto_mode = "pre_qk_invariant";
+    if(b.head_size == 64)
+    {
+        /* The invariant seed lives across the KV loop, which the causal body can
+         * spill under the smaller VGPR budget of waves_per_eu > 2. */
+        if(b.causal && rocke_gfx942_attention_dense_resolved_waves_per_eu(s) > 2)
+            auto_mode = "post_qk";
+    }
+    else if(b.causal && !b.causal_bottom_right)
+        auto_mode = "pre_qk";
+    return rocke_attention_dense_spec_resolved_alibi_mode(&b, auto_mode);
+}
+
 rocke_status_t rocke_gfx942_attention_dense_name_parts(const rocke_gfx942_attention_dense_spec_t* s,
                                                        rocke_attention_dense_name_parts_t* out)
 {
     if(s == NULL || out == NULL)
         return ROCKE_ERR_VALUE;
     if(rocke_attention_dense_name_parts_base(&s->base, false, out) != ROCKE_OK)
+        return ROCKE_ERR_VALUE;
+    if(!rocke_dense_detail::set_alibi_name_part(rocke_gfx942_attention_dense_resolved_alibi_mode(s),
+                                                out))
         return ROCKE_ERR_VALUE;
     const bool rt = rocke_gfx942_attention_dense_runtime_shape(s);
     out->shape_parts = !rt;
@@ -764,11 +790,12 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
                         cap,
                         "qk_lookahead places every MFMA and VALU op itself: iglp, pv_priority "
                         "and pv_sched_fence_mask are exclusive with it");
-    if(s->qk_lookahead && (b.block_m != 256 || s->emit_lse || b.paged || s->kv_segments != 1))
+    if(s->qk_lookahead
+       && (b.block_m != 256 || s->emit_lse || b.paged || s->kv_segments != 1 || b.use_alibi))
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "NOT_YET_IMPLEMENTED: qk_lookahead supports block_m 256 only, without "
-                        "LSE, paging or KV segments");
+                        "LSE, paging, KV segments or ALiBi");
     if(s->qk_lookahead && s->o_store_width != kDefaultOStoreWidth)
         ROCKE_SPEC_FAIL(reason,
                         cap,

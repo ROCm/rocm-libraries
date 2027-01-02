@@ -40,6 +40,7 @@ _PAGED = dict(
     sliding_window=256,
 )
 _BIAS = dict(use_additive_bias=True)
+_ALIBI = dict(use_alibi=True)
 _KDB = dict(**_PERSIST, lds_num_buffers=2)
 _VPF = dict(**_PERSIST, v_reg_prefetch=True)
 _KDBVPF = dict(**_PERSIST, lds_num_buffers=2, v_reg_prefetch=True)
@@ -448,6 +449,69 @@ _CONFIGS = (
         emit_lse=True,
         kv_storage_dtype="fp8e4m3",
     ),  # 174: fp8 KV D128 fp16 bottom-right + LSE
+    # --- 175..202: ALiBi: every mode on each grid and pipeline, windows, sinks, LSE, fp8 ---
+    dict(**_ALIBI),  # 175: ALiBi auto (pre_qk) D128 bf16 causal
+    dict(
+        **_ALIBI, causal=False, dtype="fp16"
+    ),  # 176: ALiBi auto (invariant) D128 fp16 full
+    dict(**_ALIBI, alibi_mode="post_qk"),  # 177: ALiBi post_qk D128 causal
+    dict(**_ALIBI, alibi_mode="pre_qk_invariant"),  # 178: ALiBi invariant D128 causal
+    dict(**_ALIBI, causal=False, alibi_mode="pre_qk"),  # 179: ALiBi pre_qk D128 full
+    dict(
+        **_ALIBI, head_size=64, waves_per_eu=4
+    ),  # 180: ALiBi auto (post_qk) D64 causal wpe=4
+    dict(**_ALIBI, head_size=64),  # 181: ALiBi auto (invariant) D64 causal wpe=2
+    dict(
+        **_ALIBI, head_size=64, causal=False, block_n=128, lds_k_group_pad=0
+    ),  # 182: ALiBi D64 full BN128 unpadded
+    dict(
+        **_ALIBI, seqlen_kv=1024, causal_bottom_right=True
+    ),  # 183: ALiBi bottom-right Sq<Skv (invariant)
+    dict(
+        **_ALIBI,
+        seqlen_kv=1024,
+        causal_bottom_right=True,
+        causal_diag_split=True,
+        alibi_mode="pre_qk",
+    ),  # 184: ALiBi bottom-right dsplit pre_qk
+    dict(**_ALIBI, **_CHUNKED, kv_segments=4),  # 185: ALiBi chunked bottom-right kvs4
+    dict(
+        **_ALIBI, sliding_window=128, window_wave_skip=True
+    ),  # 186: ALiBi narrow window + wave skip
+    dict(
+        **_ALIBI, sliding_window=256, alibi_mode="pre_qk_invariant"
+    ),  # 187: ALiBi 3-phase window, invariant
+    dict(**_ALIBI, emit_lse=True, use_sinks=True),  # 188: ALiBi LSE + sinks
+    dict(**_ALIBI, emit_lse=True, causal=False),  # 189: ALiBi full + LSE (row shift)
+    dict(
+        **_ALIBI, emit_lse=True, causal=False, alibi_mode="post_qk", **_PERSIST
+    ),  # 190: ALiBi persistent full + LSE, post_qk
+    dict(**_ALIBI, **_PERSIST),  # 191: ALiBi persistent D128 causal
+    dict(**_ALIBI, causal=False, **_PERSIST),  # 192: ALiBi persistent D128 full
+    dict(**_ALIBI, head_size=64, **_PERSIST),  # 193: ALiBi persistent D64 causal
+    dict(
+        **_ALIBI, **_KDBVPF, causal_diag_split=True
+    ),  # 194: ALiBi KDB+VPF + dsplit, pre_qk
+    dict(**_ALIBI, **_KDB, alibi_mode="post_qk"),  # 195: ALiBi KDB, post_qk
+    dict(
+        **_ALIBI, **_KDBVPF, alibi_mode="pre_qk_invariant"
+    ),  # 196: ALiBi KDB+VPF, invariant
+    dict(**_ALIBI, head_size=64, kv_storage_dtype="fp8e4m3"),  # 197: ALiBi fp8 KV D64
+    dict(
+        **_ALIBI, use_cfvst=False, kv_storage_dtype="fp8e4m3"
+    ),  # 198: ALiBi fp8 KV D128
+    dict(
+        **_ALIBI, block_m=128, **_PERSIST
+    ),  # 199: golden dispatch_alibi_d128_bf16_causal
+    dict(
+        **_ALIBI, dtype="fp16", causal=False, emit_lse=True, block_m=128, **_PERSIST
+    ),  # 200: golden dispatch_alibi_lse_d128_fp16_full
+    dict(
+        **_ALIBI, head_size=64, block_m=128, waves_per_eu=4, num_persistent=304
+    ),  # 201: golden dispatch_alibi_d64_bf16_causal
+    dict(
+        **_ALIBI, head_size=64, dtype="fp16", block_m=128, num_persistent=304
+    ),  # 202: golden dispatch_alibi_d64_fp16_causal
 )
 
 

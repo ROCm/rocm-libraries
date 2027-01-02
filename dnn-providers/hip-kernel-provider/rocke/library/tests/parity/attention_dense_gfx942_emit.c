@@ -46,6 +46,7 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
     b->persistent = true; \
     b->num_persistent = 304
 #define BIAS s->use_additive_bias = true
+#define ALIBI b->use_alibi = true
 #define KDB  \
     PERSIST; \
     s->lds_num_buffers = 2
@@ -277,6 +278,41 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
             OPT(use_cfvst, false);
             s->emit_lse = true;
             s->kv_storage_dtype = "fp8e4m3");
+        /* 175..202: ALiBi modes across grids, windows, sinks, LSE and fp8. */
+        ROW(175, ALIBI);
+        ROW(176, ALIBI; b->causal = false; b->dtype = "fp16");
+        ROW(177, ALIBI; b->alibi_mode = "post_qk");
+        ROW(178, ALIBI; b->alibi_mode = "pre_qk_invariant");
+        ROW(179, ALIBI; b->causal = false; b->alibi_mode = "pre_qk");
+        ROW(180, ALIBI; b->head_size = 64; b->waves_per_eu = 4);
+        ROW(181, ALIBI; b->head_size = 64);
+        ROW(182, ALIBI; b->head_size = 64; b->causal = false; b->block_n = 128;
+            b->lds_k_group_pad = 0);
+        ROW(183, ALIBI; b->seqlen_kv = 1024; b->causal_bottom_right = true);
+        ROW(184, ALIBI; b->seqlen_kv = 1024; b->causal_bottom_right = true;
+            s->causal_diag_split = true;
+            b->alibi_mode = "pre_qk");
+        ROW(185, ALIBI; CHUNKED; s->kv_segments = 4);
+        ROW(186, ALIBI; b->sliding_window = 128; s->window_wave_skip = true);
+        ROW(187, ALIBI; b->sliding_window = 256; b->alibi_mode = "pre_qk_invariant");
+        ROW(188, ALIBI; s->emit_lse = true; b->use_sinks = true);
+        ROW(189, ALIBI; s->emit_lse = true; b->causal = false);
+        ROW(190, ALIBI; s->emit_lse = true; b->causal = false; b->alibi_mode = "post_qk"; PERSIST);
+        ROW(191, ALIBI; PERSIST);
+        ROW(192, ALIBI; b->causal = false; PERSIST);
+        ROW(193, ALIBI; b->head_size = 64; PERSIST);
+        ROW(194, ALIBI; KDBVPF; s->causal_diag_split = true);
+        ROW(195, ALIBI; KDB; b->alibi_mode = "post_qk");
+        ROW(196, ALIBI; KDBVPF; b->alibi_mode = "pre_qk_invariant");
+        ROW(197, ALIBI; b->head_size = 64; s->kv_storage_dtype = "fp8e4m3");
+        ROW(198, ALIBI; OPT(use_cfvst, false); s->kv_storage_dtype = "fp8e4m3");
+        ROW(199, ALIBI; b->block_m = 128; PERSIST);
+        ROW(200, ALIBI; b->dtype = "fp16"; b->causal = false; s->emit_lse = true; b->block_m = 128;
+            PERSIST);
+        ROW(201, ALIBI; b->head_size = 64; b->block_m = 128; b->waves_per_eu = 4;
+            b->num_persistent = 304);
+        ROW(202, ALIBI; b->head_size = 64; b->dtype = "fp16"; b->block_m = 128;
+            b->num_persistent = 304);
     default:
         return -1;
     }
@@ -284,6 +320,7 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
 #undef VPF
 #undef KDB
 #undef BIAS
+#undef ALIBI
 #undef PERSIST
 #undef CHUNKED
 #undef PAGED
