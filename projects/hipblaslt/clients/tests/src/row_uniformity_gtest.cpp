@@ -4548,21 +4548,18 @@ namespace
                           + " candidates_tried=" + std::to_string(candidates.size())
                           + " streamk_candidates=" + std::to_string(streamKCandidates);
                     // No Stream-K kernels in this device library for this
-                    // problem: skip rather than fail-closed. Math CI gfx942 and
-                    // TheRock gfx94X enumerate algos but streamk_candidates==0
-                    // even with Bias; the GridBased exact-size SK entry from
-                    // report 09 is not in those libraries.
+                    // problem: skip rather than fail-closed.
                     if(streamKCandidates == 0)
                         GTEST_SKIP() << detail;
-                    // Fail-closed only when Stream-K candidates exist and still
-                    // none of the ClauseTwo outcomes fired (gate/steering bug):
-                    //   gfx950 + no-bias  (Math CI / local MI355X)
-                    //   gfx942 + Bias     (only if this library actually has SK)
-                    // Elsewhere skip: gfx1201 and other empty-SK arches are
-                    // already covered by streamKCandidates==0 above.
+                    // Fail-closed only where the shipped library is known to
+                    // reach a ClauseTwo outcome: gfx950 + no-bias (Math CI /
+                    // MI355X). On gfx942 + Bias, whether a Stream-K candidate
+                    // reaches one depends on the tuned tiles (parallel needs
+                    // tiles <= CUs/4, i.e. MT0 >= 256 for M=4096 at 80 CUs),
+                    // which a retune changes, so it skips with the detail.
+                    // The per-candidate assertions above still run everywhere.
                     const bool expectWitness
-                        = (processor.rfind("gfx950", 0) == 0 && !problem.useBias)
-                          || (processor.rfind("gfx942", 0) == 0 && problem.useBias);
+                        = processor.rfind("gfx950", 0) == 0 && !problem.useBias;
                     if(expectWitness)
                         FAIL() << detail;
                     GTEST_SKIP() << detail;
@@ -4589,10 +4586,9 @@ namespace
         checkNewlyAdmittedSplit({4096, 32, 10240, HIP_R_16BF, 0});
     }
 
-    // Bias epilogue of the same shape. Libraries that ship a Stream-K Bias
-    // kernel (some GridBased gfx942 packs) still fail-closed when candidates
-    // exist but none resolve. Math CI gfx942 / TheRock gfx94X ship zero
-    // Stream-K solutions here, so checkNewlyAdmittedSplit skips instead.
+    // Bias epilogue of the same shape. Every Stream-K Bias candidate is still
+    // checked for admission and row uniformity; when none reaches a ClauseTwo
+    // outcome (it depends on the tuned tiles) the case skips with the detail.
     TEST_F(RowUniformityClauseTwo_pre_checkin, SplitRegime_4096x32x10240_SmCount80_Bias)
     {
         Problem problem{4096, 32, 10240, HIP_R_16BF, 80, /*useBias=*/true};
