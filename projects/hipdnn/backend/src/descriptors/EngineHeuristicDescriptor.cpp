@@ -772,6 +772,8 @@ void EngineHeuristicDescriptor::setPolicyOrder(hipdnnBackendAttributeType_t attr
     THROW_IF_TRUE(elementCount < 0,
                   HIPDNN_STATUS_BAD_PARAM,
                   "EngineHeuristicDescriptor failed to set policy order: Negative element count.");
+    checkElementCount<int64_t>(
+        elementCount, _policyOrder.max_size(), "EngineHeuristicDescriptor::setPolicyOrder()");
 
     THROW_IF_TRUE(elementCount > 0 && arrayOfElements == nullptr,
                   HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,

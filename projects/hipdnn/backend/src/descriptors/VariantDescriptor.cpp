@@ -229,6 +229,8 @@ void VariantDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                     HIPDNN_STATUS_BAD_PARAM,
                     "VariantDescriptor::setAttribute(): elementCount is negative for "
                     "DATA_POINTERS");
+        checkElementCount<const void*>(
+            elementCount, _dataPointers.max_size(), "VariantDescriptor::setAttribute()");
         _dataPointers.assign(static_cast<const void* const*>(arrayOfElements),
                              static_cast<const void* const*>(arrayOfElements) + elementCount);
         break;

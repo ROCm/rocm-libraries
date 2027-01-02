@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <limits>
 #include <vector>
 
 using namespace hipdnn_backend;
@@ -850,6 +851,35 @@ TEST_F(TestKnobDescriptor, SetValidValuesIntNullPtrWithCountFails)
 // ============================================================================
 // Valid values string (multi-call append)
 // ============================================================================
+
+TEST_F(TestKnobDescriptor, ValidValuesStringRejectsOversizedCountsAndKeepsState)
+{
+    const std::array<char, 3> values = {'a', '\0', 'b'};
+    getDescriptor()->setAttribute(HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_STRING,
+                                  HIPDNN_TYPE_CHAR,
+                                  static_cast<int64_t>(values.size()),
+                                  values.data());
+    for(const auto count : {(int64_t{1} << 61) + 1, std::numeric_limits<int64_t>::max()})
+    {
+        ASSERT_THROW_HIPDNN_STATUS(
+            getDescriptor()->setAttribute(
+                HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_STRING, HIPDNN_TYPE_CHAR, count, values.data()),
+            HIPDNN_STATUS_BAD_PARAM);
+    }
+    ASSERT_THROW_HIPDNN_STATUS(
+        getDescriptor()->setAttribute(
+            HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_STRING, HIPDNN_TYPE_CHAR, 0, values.data()),
+        HIPDNN_STATUS_BAD_PARAM);
+    setKnobId("test_knob");
+    setStringDefault("a");
+    ASSERT_NO_THROW(getDescriptor()->finalize());
+    std::array<char, 4> output = {};
+    int64_t written = 0;
+    getDescriptor()->getAttribute(
+        HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_STRING, HIPDNN_TYPE_CHAR, 4, &written, output.data());
+    EXPECT_EQ(written, 4);
+    EXPECT_EQ(output, (std::array<char, 4>{'a', '\0', 'b', '\0'}));
+}
 
 TEST_F(TestKnobDescriptor, SetAndGetValidValuesString)
 {
