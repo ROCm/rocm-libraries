@@ -1866,6 +1866,22 @@ it only serves cells the general family already declares.
   runtime-shape dense body would be a new body (the lengths as kernargs lose
   the compile-time classification) and is not built; the general family
   serves every shape outside the tuned dense keys.
+* **The hipDNN AOT overlay.** The dense family reaches hipDNN
+  through the general family's engine, `hipkernel:AttentionGeneralBwd`, as
+  extra kernels of its `main` slot: one exact-shape kernel per tuned dense key
+  in that arch's `dense_*` packs, and every other shape on general. The
+  catalog model was decided between shipping the tuned keys and making the
+  dense backward runtime-shaped with a bucketed catalog; the second is the new
+  body above, not a packaging choice, so the overlay ships the tuned keys. The
+  engine's own pick stays the general plan and a dense kernel is offered only
+  where its plan reproduces that pick's prep launch and workspace, since the
+  slot shares one of each. A dense winner on another `dq_mode`, `dkv_mode` or
+  `g_split` is therefore unservable there, which is what the sweep's
+  engine-pinned lane (9.2, `--dense-engine-pin`) exists to avoid. The engine
+  declines persistent dense kernels: their grid is sized from the device CU
+  count, which no hipDNN request carries. It also declines a dense entry
+  tuned with split dQ: the engine launches the general dQ convert after a
+  dense main kernel and does not build the dense split-dQ launch.
 * **Tuning.** The sweep's dense slices (9.2) take the general funnel's
   survivors onto the dense route, vary the dense-only knobs in the runtime
   stage and confirm the best dense candidate against the general winner; a
@@ -2046,6 +2062,12 @@ earn: a dense key whose every cell is a paired win (dense passes against the
 general winner, the general winner fails against dense) with a clean A/A
 control of both arms under the pruning-set gate.
 
+`--dense-engine-pin` narrows a dense slice to candidates the hipDNN AOT
+overlay (8.2) can offer: `dq_mode` and `ws_layout` are held at the general
+seed's values and no candidate takes an XCD hint (no hipDNN request carries
+one), so the winning entry keeps the general winner's prep launch and
+workspace.
+
 **Pruning set of a head split.** The gate runs, before any configuration is
 timed, the pruning cases of its main-kernel class (`perf_prune_cases`) with
 the configuration's runtime values; a case whose head group `G` the
@@ -2122,8 +2144,10 @@ hints), and no hint ever reaches the policy as a knob.
   (`routing.ARCH_TUNING`, `routing.arch_tuned_policy` in `routed_policy`, and
   `DENSE_BWD_TUNED`). The fill bucket of a key is the measured one on the
   device (the requests carried the device's `num_cus`), so a request without
-  `num_cus` (fill `unknown`) keeps the defaults. gfx942 has no dense entry
-  (no dense configuration was confirmed there).
+  `num_cus` (fill `unknown`) keeps the defaults. A dense key swept for the
+  hipDNN AOT overlay (8.2, `--dense-engine-pin`) stays in its table only if,
+  timed through that engine on the device, the dense kernel is the fastest
+  main candidate of its graph at every measured batch.
 * **Provenance of the tuned entries** (qualitative; the measurements stay in
   the private record). The general entries come from the funnel sweep (9.2:
   `benchmarks/common/attention_bwd_sweep.py`, its confirm stage, timed by

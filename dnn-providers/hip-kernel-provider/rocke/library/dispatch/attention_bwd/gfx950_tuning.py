@@ -45,7 +45,13 @@ Regeneration (the selection rule above, no timing data in the repo):
 2. dense: ``attention_bwd_sweep.py --emit-dense-table PATH --out-dir DIR``
    writes ``{"entries": [{"arch", "key", "knobs", "cells"}]}`` (the keys whose
    confirmed dense arm has a paired win over the general winner and a clean
-   A/A control); :func:`dense_entries` checks every entry;
+   A/A control); :func:`dense_entries` checks every entry. A key meant for
+   the hipDNN AOT engine is swept with ``--dense-engine-pin``, so its winner
+   keeps the general winner's prep launch and workspace, which that engine
+   requires of a dense candidate (:func:`.hipdnn.engine_dense_verdict`). Such
+   a key stays in the table only if, timed through that engine on the
+   device, the dense kernel is the fastest main candidate of its graph at
+   every measured batch;
 3. general: the confirmed winner of every census cell, keyed by
    :func:`kernels.common.attention_bwd_plan.attn_bwd_tuning_key` of the
    cell's request (with the device's ``num_cus``), one configuration per key
@@ -1059,6 +1065,37 @@ DENSE_TUNED: Mapping[tuple, Mapping[str, Any]] = {
         "warp_grid_g13": (4, 1),
         "warp_grid_g4": (1, 4),
         "waves": 4,
+        "waves_per_eu": 1,
+        "ws_layout": "head_major",
+    },
+    ("gfx950", (8192, 8192, 32, 8, 64, "bf16", "bshd", "window", (4095, 0, True))): {
+        "acc_in_lds": False,
+        "agpr_alloc": None,
+        "atom_g02": "16x16x32",
+        "atom_g13": "16x16x16",
+        "atom_g4": "16x16x32",
+        "block_k4": 32,
+        "block_m": 32,
+        "block_n": 128,
+        "edge_tiles": False,
+        "epilogue": "lds_staged",
+        "global_path": "vgpr",
+        "kt_source": "lds",
+        "kv_residency": "reg",
+        "oob": "clamp",
+        "persist_decode": "kv_tile_major",
+        "persistent": False,
+        "pt_route": "relabel",
+        "ring_depth": 1,
+        "s_in_agpr": False,
+        "sched": "none",
+        "scheduler_strategy": None,
+        "setprio": False,
+        "transpose_source": "tr_read",
+        "warp_grid_g02": (1, 8),
+        "warp_grid_g13": (8, 1),
+        "warp_grid_g4": (2, 4),
+        "waves": 8,
         "waves_per_eu": 1,
         "ws_layout": "head_major",
     },

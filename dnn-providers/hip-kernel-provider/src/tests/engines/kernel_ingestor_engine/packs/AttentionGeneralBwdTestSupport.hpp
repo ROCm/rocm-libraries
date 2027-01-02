@@ -295,6 +295,21 @@ inline std::string_view dtypeSpelling(generated::Dtype dtype)
     return dtype == generated::Dtype::FP16 ? "FP16" : "BF16";
 }
 
+/// "" is the layout a general kernel states: it pins none.
+inline std::string_view layoutSpelling(generated::Layout layout)
+{
+    switch(layout)
+    {
+    case generated::Layout::BSHD:
+        return "bshd";
+    case generated::Layout::BHSD:
+        return "bhsd";
+    case generated::Layout::NONE:
+    default:
+        return "";
+    }
+}
+
 inline std::string tuningKeyText(const generated::CatalogRow& row)
 {
     if(row.tuningKeyId == 0)
@@ -309,6 +324,26 @@ inline std::string tuningKeyText(const generated::CatalogRow& row)
         }
     }
     throw std::runtime_error("catalog row names an unknown tuning key");
+}
+
+/// The selection that names @p row: its tuned entry and head packing, and for a dense row the
+/// family, shape, layout and band its kernel states.
+inline general_bwd::Selection selectionOf(const generated::CatalogRow& row)
+{
+    general_bwd::Selection selection;
+    selection.tuned
+        = row.tuningKeyId == 0 ? nullptr : general_bwd::tunedEntryById(row.arch, row.tuningKeyId);
+    selection.headPack = row.headPack;
+    selection.family = row.family;
+    selection.seqlenQ = row.seqlenQ;
+    selection.seqlenKv = row.seqlenKv;
+    selection.numQueryHeads = row.numQueryHeads;
+    selection.numKvHeads = row.numKvHeads;
+    selection.layout = row.layout;
+    selection.denseBandLeft = row.denseBandLeft;
+    selection.denseBandRight = row.denseBandRight;
+    selection.denseBandBr = row.denseBandBr;
+    return selection;
 }
 
 /// The main kernel of @p row, carrying the metadata its KMD record carries.
@@ -332,6 +367,17 @@ inline KernelDefinition mainKernelOf(const generated::CatalogRow& row)
         {"main_worklist", row.mainWorklist},
         {"main_static_scale",
          std::string(generated::STATIC_SCALES.at(static_cast<std::size_t>(row.mainStaticScale)))},
+        // The family and, on a dense row, the shape and band its kernel was compiled for. A
+        // general row states the wildcard (0 / "").
+        {"family", std::string(row.family == generated::Family::DENSE ? "dense" : "general")},
+        {"dense_seqlen_q", row.seqlenQ},
+        {"dense_seqlen_kv", row.seqlenKv},
+        {"dense_num_query_heads", row.numQueryHeads},
+        {"dense_num_kv_heads", row.numKvHeads},
+        {"dense_layout", std::string(layoutSpelling(row.layout))},
+        {"dense_band_left", row.denseBandLeft},
+        {"dense_band_right", row.denseBandRight},
+        {"dense_band_br", row.denseBandBr},
         // The int knob fields of the main KMD (general_bwd_catalog.py KNOB_FIELDS).
         {"tuning_key_id", row.tuningKeyId},
         {"head_pack_on", static_cast<int64_t>(row.headPack)},
@@ -339,6 +385,7 @@ inline KernelDefinition mainKernelOf(const generated::CatalogRow& row)
         {"lb_interleave_on", static_cast<int64_t>(row.lbInterleave)},
         {"worklist_on", static_cast<int64_t>(row.mainWorklist)},
         {"static_scale_id", row.mainStaticScale},
+        {"family_id", static_cast<int64_t>(row.family)},
     };
     return kernel;
 }

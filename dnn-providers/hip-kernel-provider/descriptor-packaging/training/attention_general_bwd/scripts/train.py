@@ -19,10 +19,10 @@ usage: train.py <name> <arch> --work DIR --build DIR (--merged CSV | --sweeps DI
 Writes <work>/{merged.csv, store/, out/, generate.log}; the model is <work>/out/model.
 <name> becomes the dataset's selector revision and label, so it identifies the run.
 The shipped runs used (the sweep sets are listed in README.md):
-  v2_gfx942 gfx942 --extra-features attention_general_bwd.main.mask_class
+  v3_gfx942 gfx942 --extra-features attention_general_bwd.main.mask_class
       attention_general_bwd.main.main_block_n attention_general_bwd.main.tuning_key
       graph.nodes[0].q.numel graph.nodes[0].k.numel
-  v3_gfx950 gfx950 --extra-features attention_general_bwd.main.mask_class
+  v4_gfx950 gfx950 --extra-features attention_general_bwd.main.mask_class
 """
 
 import argparse

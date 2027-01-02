@@ -26,14 +26,27 @@ from kernels.common._attention_dense_bwd_shell import emit_dense_bwd_main
 from kernels.common.attention_dense_bwd_spec import (
     ArchAttentionDenseBwdSpec,
     check_dense_bwd_spec_class,
+    supports_dense_bwd_spec,
 )
 
-__all__ = ["Gfx950AttentionDenseBwdSpec", "build_attention_dense_bwd"]
+__all__ = [
+    "Gfx950AttentionDenseBwdSpec",
+    "build_attention_dense_bwd",
+    "supports_attention_dense_bwd",
+]
 
 
 @dataclass(frozen=True)
 class Gfx950AttentionDenseBwdSpec(ArchAttentionDenseBwdSpec, arch="gfx950"):
     """Dense backward spec on gfx950 (see the module docstring)."""
+
+
+def supports_attention_dense_bwd(
+    spec: Gfx950AttentionDenseBwdSpec, *, arch: str
+) -> tuple[bool, str]:
+    """``(ok, reason)``: whether :func:`build_attention_dense_bwd` builds
+    ``spec`` on ``arch``."""
+    return supports_dense_bwd_spec(spec, Gfx950AttentionDenseBwdSpec, arch)
 
 
 def build_attention_dense_bwd(spec: Gfx950AttentionDenseBwdSpec, *, arch: str):

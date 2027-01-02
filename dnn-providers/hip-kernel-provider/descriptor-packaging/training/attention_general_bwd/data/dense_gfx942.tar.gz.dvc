@@ -1,0 +1,6 @@
+outs:
+- md5: c33c4ceccc89bcf0b8b5f0bd93bba20e
+  size: 63276
+  hash: md5
+  path: dense_gfx942.tar.gz
+  remote: ingestor

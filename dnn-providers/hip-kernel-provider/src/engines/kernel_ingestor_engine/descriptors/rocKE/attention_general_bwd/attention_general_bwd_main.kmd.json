@@ -61,6 +61,51 @@
       "type": "string"
     },
     {
+      "name": "family",
+      "type": "string",
+      "default_value": "general"
+    },
+    {
+      "name": "dense_seqlen_q",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dense_seqlen_kv",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dense_num_query_heads",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dense_num_kv_heads",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dense_layout",
+      "type": "string",
+      "default_value": ""
+    },
+    {
+      "name": "dense_band_left",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dense_band_right",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dense_band_br",
+      "type": "int",
+      "default_value": 0
+    },
+    {
       "name": "tuning_key_id",
       "type": "int"
     },
@@ -83,6 +128,11 @@
     {
       "name": "static_scale_id",
       "type": "int"
+    },
+    {
+      "name": "family_id",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }

@@ -101,7 +101,9 @@ def test_alternates_are_current(rocke_sources, arch):
 @pytest.mark.parametrize("arch", ARCHES)
 def test_alternates_shape(arch):
     """Alternates join the corpus on id, only for accepted entries, never repeat the pick,
-    and every row is either an alternate or declined, never both."""
+    and every row is either an alternate or declined, never both. A candidate is named by
+    its family as well: a dense kernel states the default tuning key and no head pack, as
+    the default general kernel does."""
     lines = (
         (FIXTURES / f"alternates_{arch}.jsonl").read_text(encoding="utf-8").splitlines()
     )
@@ -116,14 +118,21 @@ def test_alternates_shape(arch):
     assert meta["alternates"] > 0 and meta["declined"] > 0
     ids = [r["id"] for r in records]
     assert len(ids) == len(set(ids)) and set(ids) <= set(accepted)
+    dense_abi: dict[str, set] = {}
     for record in records:
         pick_main = accepted[record["id"]]["expect"]["tokens"]
         pick = (
+            pick_main["attention_general_bwd.main.family"],
             pick_main["attention_general_bwd.main.tuning_key"],
             pick_main["attention_general_bwd.main.head_pack"],
         )
-        keys = [(a["tuning_key"], a["head_pack"]) for a in record["alternates"]]
-        keys += [(d["tuning_key"], d["head_pack"]) for d in record["declined"]]
+        assert pick[0] == 0, "the engine's own pick is a general kernel"
+        keys = [
+            (a["family"], a["tuning_key"], a["head_pack"]) for a in record["alternates"]
+        ]
+        keys += [
+            (d["family"], d["tuning_key"], d["head_pack"]) for d in record["declined"]
+        ]
         assert len(keys) == len(set(keys)) and pick not in keys, record["id"]
         assert record["alternates"] or record["declined"]
         for alternate in record["alternates"]:
@@ -136,8 +145,28 @@ def test_alternates_shape(arch):
                 x["launch"] for x in main
             ]
             for got, want in zip(alternate["launches"], main):
+                if got["kernel"].startswith("rocke_attn_dense_bwd"):
+                    # A dense kernel takes its own ABI, not the pick's: the main
+                    # kernel always, the dQ kernel under split dQ.
+                    assert alternate["family"] == 1, record["id"]
+                    dense_abi.setdefault(got["launch"], set()).add(len(got["values"]))
+                    continue
                 assert len(got["values"]) == len(want["kernargs"])
+            if alternate["family"] == 1:
+                assert alternate["launches"][0]["kernel"].startswith(
+                    "rocke_attn_dense_bwd_"
+                ), record["id"]
         for refused in record["declined"]:
+            if refused["family"] == 1:
+                # the dense candidate's own verdict (hipdnn.engine_dense_verdict)
+                assert refused["reason"].split(":")[0] in (
+                    "DENSE_UNPLANNABLE",
+                    "DENSE_PREP",
+                    "DENSE_WORKSPACE",
+                    "DENSE_PERSISTENT",
+                    "DENSE_SPLIT_DQ",
+                ), refused
+                continue
             assert refused["reason"] in (
                 "thd_pick_only",
                 "tuned_class",
@@ -146,6 +175,8 @@ def test_alternates_shape(arch):
         # A THD graph keeps the engine's own pick (no trained ranker has seen THD).
         if pick_main["attention_general_bwd.main.seq_mode"] == 1:
             assert not record["alternates"], record["id"]
+    # each dense launch has one ABI, whatever the shape
+    assert all(len(sizes) == 1 for sizes in dense_abi.values()), dense_abi
 
 
 def test_constants_headers_are_current(rocke_sources):
@@ -337,6 +368,9 @@ def test_bundle_shape():
         "main_gfx942": ("main", "gfx942"),
         "main_gfx950": ("main", "gfx950"),
         "main_splitdq_gfx950": ("main", "gfx950"),
+        # the dense overlay's kernels, in packs of their own in the same slot
+        "dense_gfx942": ("main", "gfx942"),
+        "dense_gfx950": ("main", "gfx950"),
     }
     assert {p: (k["slot"], k["arch"][0]) for p, k in kdps.items()} == expected
     for pack, kdp in kdps.items():
@@ -406,6 +440,29 @@ def hydrated(rocke_sources):
         ]
         for pack, kdp in kdps.items()
     }
+
+
+def test_every_launch_passes_its_builders_support_predicate(hydrated):
+    """What hkp_pack checks before it builds a launch: the builder's module has a
+    spec-first support predicate, and it accepts the launch's spec on the pack's
+    arch. hkp_pack refuses a builder without one, which only a build would show."""
+    import importlib
+
+    from hkp_pack.rocke_compile import _check_support_predicate, _module_from_source
+
+    _ued, _slots, kdps = _bundle()
+    checked = 0
+    for pack, kernels in hydrated.items():
+        (arch,) = kdps[pack]["arch"]
+        for kernel, launches in kernels:
+            sources = _launch_sources(kernel)
+            for name, (spec, builder) in launches.items():
+                module = importlib.import_module(
+                    _module_from_source(sources[name]["source"])
+                )
+                _check_support_predicate(module, builder.__name__, spec, arch)
+                checked += 1
+    assert checked
 
 
 def test_bound_fields_agree_with_the_hydrated_specs(hydrated):
@@ -529,9 +586,16 @@ def _knob_mismatches(metadata, tuning_ids, static_scales):
 
 def _shipped_main_kernels(arch):
     _require_artifacts()
+    # Every pack of the main slot, the dense ones included. The general packs come first,
+    # so the first kernel is a general one.
+    packs = []
+    for path in sorted((BUNDLE / "artifacts").glob("*.kdp.json")):
+        kdp = _json(path)
+        if kdp["slot"] == "main" and kdp["arch"] == [arch]:
+            packs.append(("_dense_" in path.name, path.name, kdp))
     out = []
-    for path in sorted((BUNDLE / "artifacts").glob(f"*main*_{arch}.kdp.json")):
-        out += [(path.name, k) for k in _json(path)["kernelDescriptors"]]
+    for _dense, name, kdp in sorted(packs, key=lambda p: p[:2]):
+        out += [(name, k) for k in kdp["kernelDescriptors"]]
     assert out, f"no main KDP for {arch}"
     return out
 
@@ -555,7 +619,9 @@ def _tuning_ids(constants, arch):
 @pytest.mark.parametrize("arch", ARCHES)
 def test_shipped_knob_ints_match_the_fields_they_restate(knob_sources, arch):
     """Every shipped main kernel's int knobs equal the KMD field each restates, and no two
-    kernels of one class share a knob tuple (the bench keys a candidate by it)."""
+    kernels a request can be offered together share a knob tuple (the bench keys a
+    candidate by it). Those are the kernels of one class and, for the dense family, of one
+    compiled shape and band: a dense kernel serves that request only."""
     ids = _tuning_ids(knob_sources, arch)
     scales = list(knob_sources.STATIC_SCALES)
     seen = {}
@@ -567,7 +633,11 @@ def test_shipped_knob_ints_match_the_fields_they_restate(knob_sources, arch):
             _knob_mismatches(meta, ids, scales),
         )
         tuple_ = tuple(meta[k] for k in knob_sources.H.MAIN_KNOBS)
-        cls = (pack, *(meta[f] for f in knob_sources.H.MAIN_PINNED_FIELDS))
+        cls = (
+            pack,
+            *(meta[f] for f in knob_sources.H.MAIN_PINNED_FIELDS),
+            *(meta[f] for f in knob_sources.H.DENSE_SHAPE_FIELDS),
+        )
         assert (cls, tuple_) not in seen, (kernel["name"], seen[(cls, tuple_)])
         seen[(cls, tuple_)] = kernel["name"]
 
@@ -688,3 +758,63 @@ def test_trained_rankers_file_binds_an_arch_only_with_its_fingerprint(
             catalog.trained_rankers(path)
     else:
         assert bool(catalog.trained_rankers(path)) == ("gfx942" in text)
+
+
+# --------------------------------------------------------------------------- dense rows
+# The shipped dense rows are held by test_corpus_kernels_are_catalog_kernels and the shape
+# tests above, as the general rows are. These check the generated C++ carries a dense row
+# correctly against an injected table, so they do not depend on which keys are shipped.
+
+_DENSE_KEY = (
+    "gfx950",
+    (4096, 4096, 64, 8, 128, "bf16", "bshd", "causal_tl", (-1, 0, False)),
+)
+
+
+@pytest.fixture
+def injected_dense_row(knob_sources, monkeypatch):
+    """One admissible tuned dense entry: the shipped gfx950 causal_tl entry
+    without its `g_split`, so its dK / dV mode and workspace are the engine's
+    own pick's. Yields that arch's catalog rows."""
+    H, C = knob_sources.H, knob_sources.C
+    from dispatch.attention_bwd import gfx950_tuning
+
+    knobs = {
+        k: v for k, v in gfx950_tuning.DENSE_TUNED[_DENSE_KEY].items() if k != "g_split"
+    }
+    table = {_DENSE_KEY: knobs}
+    for mod in (H, C):
+        monkeypatch.setattr(mod, "engine_dense_table", lambda: table, raising=True)
+    monkeypatch.setattr(H, "_engine_dense_policy", H._engine_dense_policy.__wrapped__)
+    C._catalog.cache_clear()
+    yield C.catalog_rows("gfx950")
+    C._catalog.cache_clear()
+
+
+def test_a_dense_row_generates_its_family_shape_and_layout(
+    knob_sources, injected_dense_row
+):
+    H = knob_sources.H
+    dense = [r for r in injected_dense_row if r.family == H.DENSE_FAMILY]
+    assert len(dense) == 1
+    (row,) = dense
+    init = knob_sources._row_init(row)
+    _arch, key = _DENSE_KEY
+    s_q, s_kv, h_q, h_k, _d, _dt, layout, _mask, _band = key
+    assert "Family::DENSE" in init
+    assert f"{s_q}, {s_kv}, {h_q}, {h_k}, Layout::{layout.upper()}" in init
+    # the dense kernel's own symbol, and the general family's shared aux kernels
+    assert row.kernels["main"].startswith("rocke_attn_dense_bwd_")
+    assert row.kernels["prep"].startswith("rocke_attn_bwd_prep_")
+    assert row.kernels["convert_dk"].startswith("rocke_attn_bwd_convert_")
+
+
+def test_general_rows_generate_the_wildcard_shape(knob_sources, injected_dense_row):
+    """A general kernel serves any shape of its class, so it states no shape."""
+    H = knob_sources.H
+    general = [r for r in injected_dense_row if r.family == H.GENERAL_FAMILY]
+    assert general
+    for row in general:
+        init = knob_sources._row_init(row)
+        assert "Family::GENERAL" in init
+        assert "0, 0, 0, 0, Layout::NONE" in init

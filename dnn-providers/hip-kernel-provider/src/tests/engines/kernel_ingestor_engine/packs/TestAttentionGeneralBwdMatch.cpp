@@ -564,6 +564,8 @@ TEST(TestAttentionGeneralBwdMatch, EachPackCriterionAcceptsOnlyItsOwnArchitectur
         {"hipkernel.attention_general_bwd.prep_gfx950_match", GFX950},
         {"hipkernel.attention_general_bwd.main_gfx950_match", GFX950},
         {"hipkernel.attention_general_bwd.main_splitdq_gfx950_match", GFX950},
+        {"hipkernel.attention_general_bwd.dense_gfx942_match", GFX942},
+        {"hipkernel.attention_general_bwd.dense_gfx950_match", GFX950},
     };
     const auto graph = graphWith({});
     for(const auto& [symbol, packArch] : packs)
@@ -663,6 +665,9 @@ hipdnn_plugin_sdk::ingestor::MetadataValue
         {"dkv_mode", {"direct", "atomic"}},
         {"mask_class", {"none", "band"}},
         {"dq_mode", {"atomic", "split"}},
+        {"family", {"general", "dense"}},
+        // "" is the layout a general kernel states, so its counterpart is a dense one
+        {"dense_layout", {"", "bshd"}},
     };
     const auto pair = spellings.find(field);
     if(pair == spellings.end())

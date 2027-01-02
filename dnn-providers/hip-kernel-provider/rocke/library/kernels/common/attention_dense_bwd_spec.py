@@ -93,7 +93,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, fields
 from types import MappingProxyType
-from typing import ClassVar, Optional
+from typing import Any, ClassVar, Optional
 
 from rocke.helpers.spec import (
     non_default_fields,
@@ -129,6 +129,7 @@ __all__ = [
     "dense_bwd_not_built",
     "dense_bwd_not_built_reasons",
     "dense_layout_strides",
+    "supports_dense_bwd_spec",
     "validate_attn_dense_bwd_spec",
 ]
 
@@ -293,7 +294,11 @@ class AttentionDenseBwdSpec:
     persistent: bool = False
     persist_decode: str = "kv_tile_major"
     xcd_remap: bool = False
-    body_knobs: tuple = ()
+    # Canonical ``((name, value), ...)``; ``__post_init__`` normalises whatever
+    # it is given through ``_canonical_knobs``. Spelled out rather than left a
+    # bare ``tuple`` so a descriptor packer can read the field's shape: an
+    # untyped tuple is one it has to refuse.
+    body_knobs: tuple[tuple[str, Any], ...] = ()
     name: str = "rocke_attn_dense_bwd"
 
     # Values of the per-arch ``body_variant`` field; the base has none.
@@ -410,6 +415,25 @@ class AttentionDenseBwdSpec:
             head_pack=False,
             **dict(self.body_knobs),
         )
+
+    # Catalog accessors: the hipDNN main-slot KMD fields this spec has no field for,
+    # read off the shared body exactly as the general main spec states them
+    # (AttnBwdSpec.catalog_*), so one binding serves both families.
+    def catalog_mask_class(self) -> str:
+        """``"none"`` or ``"band"``: the mask class of the compiled band."""
+        return self.body_spec().mask_class
+
+    def catalog_head_pack(self) -> bool:
+        """Always ``False``: the dense body never packs heads."""
+        return bool(self.body_spec().head_pack)
+
+    def catalog_lb_mirror(self) -> bool:
+        """Whether the shared body runs the mirror pass."""
+        return bool(self.body_spec().lb_mirror)
+
+    def catalog_lb_interleave(self) -> bool:
+        """Whether the shared body interleaves its load-balanced tiles."""
+        return bool(self.body_spec().lb_interleave)
 
     def strides(self, tensor: str) -> tuple[int, int, int]:
         """``(batch, head, token)`` element strides of ``tensor``."""
@@ -610,6 +634,26 @@ def dense_bwd_not_built_reasons(spec: AttentionDenseBwdSpec) -> list[str]:
     if arch is None:
         raise ValueError("dense_bwd_not_built_reasons needs a per-arch dense spec")
     return _not_built_all(spec, validate_attn_dense_bwd_spec(spec, arch))
+
+
+def supports_dense_bwd_spec(
+    spec: AttentionDenseBwdSpec, spec_cls: type, arch: str
+) -> tuple[bool, str]:
+    """``(ok, reason)``: whether the dense main builder of ``spec_cls`` builds
+    ``spec`` on ``arch``: the spec is that per-arch class, it is legal on
+    ``arch`` (:func:`validate_attn_dense_bwd_spec`), and every knob value of it
+    and of its resolved body is built. The per-arch modules wrap this as their
+    ``supports_attention_dense_bwd``."""
+    if not isinstance(spec, spec_cls):
+        return False, f"takes a {spec_cls.__name__}, got {type(spec).__name__}"
+    try:
+        body = validate_attn_dense_bwd_spec(spec, arch)
+    except ValueError as exc:
+        return False, str(exc)
+    not_built = _not_built_all(spec, body)
+    if not_built:
+        return False, "not built: " + ", ".join(not_built)
+    return True, ""
 
 
 # ---------------------------------------------------------------------------

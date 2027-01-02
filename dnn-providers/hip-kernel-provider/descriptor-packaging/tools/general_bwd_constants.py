@@ -62,6 +62,9 @@ from kernels.common.attention_bwd import (  # noqa: E402
     attn_bwd_params,
 )
 from kernels.common.attention_bwd_aux import CONVERT_VECS  # noqa: E402
+from kernels.common.attention_dense_bwd_spec import (  # noqa: E402
+    attn_dense_bwd_params,
+)
 from rocke.helpers.attention_band import I32_FAR  # noqa: E402
 from rocke.helpers.split_k import num_cus  # noqa: E402
 
@@ -100,6 +103,10 @@ def _int(v) -> str:
 
 
 def _enum_name(s: str) -> str:
+    # "" is a wildcard value (the layout a general kernel does not pin), which
+    # has no spelling of its own.
+    if s == "":
+        return "NONE"
     out = "".join(c if c.isalnum() else "_" for c in s).upper()
     return out if not out[0].isdigit() else f"V{out}"
 
@@ -187,6 +194,7 @@ def constants_header() -> str:
         ("int64_t", "HEAD_DIM_256", _int(HEAD_DIM_256)),
         ("int64_t", "LSE_MIN_ALIGNMENT", _int(H._LSE_MIN_ALIGNMENT)),
         ("int64_t", "DEFAULT_ALIGNMENT", _int(H.DEFAULT_ALIGNMENT)),
+        ("int64_t", "DENSE_MIN_ALIGNMENT", _int(P._DENSE_MIN_ALIGNMENT)),
         ("int64_t", "WORKLIST_HEADER_WORDS", _int(WL_HEADER_WORDS)),
         ("bool", "MIRROR_PAIRING_BUILT", _bool(P.MIRROR_PAIRING_BUILT)),
     ]
@@ -249,6 +257,11 @@ def constants_header() -> str:
         "dkv_mode": "DkvMode",
         "mask_class": "MaskClass",
         "dq_mode": "DqMode",
+        # which family's main kernel a row runs, and the dense layout it was
+        # compiled for (Layout::NONE on a general row, whose layout is read
+        # from the request's strides at run time)
+        "family": "Family",
+        "dense_layout": "Layout",
     }
     for field, cname in enc_names.items():
         parts.append(_enum(cname, dict(H.ENCODINGS[field])))
@@ -366,15 +379,18 @@ def constants_header() -> str:
         "// f f32, i i32).\n"
     )
     parts.append(_struct("AbiParam", [("std::string_view", "name"), ("char", "kind")]))
-    for stage in STAGES:
-        params = attn_bwd_params(stage)
+    # The general family's launches, then the one the dense route swaps in for
+    # its main launch (its own ABI, same launch name).
+    abis = [(stage.upper(), attn_bwd_params(stage)) for stage in STAGES]
+    abis += [("DENSE", attn_dense_bwd_params())]
+    for name, params in abis:
         for _n, k in params:
             if k not in _KIND_TYPE:
                 raise AssertionError(f"unknown kernarg kind {k!r}")
         parts.append(
             _array(
                 "AbiParam",
-                f"ABI_{stage.upper()}",
+                f"ABI_{name}",
                 [_init([_str(n), f"'{k}'"]) for n, k in params],
             )
         )
@@ -468,9 +484,15 @@ def _check_tuned_record(rec: dict, rows: list) -> None:
 def _layout_of(req) -> str:
     if req.is_thd:
         return "thd"
-    if req.strides is not None:
-        raise AssertionError(f"representative with explicit strides: {req}")
-    return "bhsd"
+    if req.strides is None:
+        return "bhsd"
+    # A dense representative spells its strides out, because dense eligibility
+    # is a property of them. Name the dense layout they describe; the catalog
+    # row carries the same name, which is what the engine reads.
+    layout = P._dense_layout_of(req, P._Q_SIDE)
+    if layout is None:
+        raise AssertionError(f"representative with strides of no dense layout: {req}")
+    return layout
 
 
 def _representative(row, arch: str) -> dict:
@@ -553,6 +575,22 @@ _ROW_FIELDS = [
     ("std::string_view", "prepKernel"),
     ("std::string_view", "convertKernel"),
     ("std::string_view", "dqKernel"),
+    # Which family's main kernel this row runs, and the shape and band a dense one
+    # was compiled for. A general row carries the wildcard (0 / Layout::NONE): its
+    # lengths, head counts and band are kernargs, so it serves any shape and any
+    # band of its class. The kernel matcher reads these as "this shape only"
+    # against "any shape". The band fields are the adapter's encoding
+    # (``hipdnn.DENSE_BAND_FIELDS``), not raw bounds, so that 0 is free to be the
+    # wildcard where -1 is a real bound.
+    ("Family", "family"),
+    ("int64_t", "seqlenQ"),
+    ("int64_t", "seqlenKv"),
+    ("int64_t", "numQueryHeads"),
+    ("int64_t", "numKvHeads"),
+    ("Layout", "layout"),
+    ("int64_t", "denseBandLeft"),
+    ("int64_t", "denseBandRight"),
+    ("int64_t", "denseBandBr"),
 ]
 
 
@@ -564,6 +602,9 @@ def _enc(cname: str, field: str, value) -> str:
 
 def _row_init(row) -> str:
     dq = row.dq_spec
+    # The dense split-dQ spec wraps the general dQ spec's tuning values; the
+    # general one carries them itself.
+    dq_tuning = None if dq is None else getattr(dq, "dq", dq)
     vals = [
         _str(row.arch),
         _str(row.pack),
@@ -594,11 +635,18 @@ def _row_init(row) -> str:
         _int(row.dq_block_m),
         _int(row.dq_block_n),
         _int(row.dq_threads),
-        _bool(dq is not None and dq.head_loop == "group"),
+        _bool(dq_tuning is not None and dq_tuning.head_loop == "group"),
         _str(row.kernels["main"]),
         _str(row.kernels["prep"]),
         _str(row.kernels["convert_dk"]),
         _str(row.kernels["dq"] if dq is not None else ""),
+        _enc("Family", "family", row.family),
+        _int(row.shape["dense_seqlen_q"]),
+        _int(row.shape["dense_seqlen_kv"]),
+        _int(row.shape["dense_num_query_heads"]),
+        _int(row.shape["dense_num_kv_heads"]),
+        _enc("Layout", "dense_layout", row.shape["dense_layout"]),
+        *(_int(row.shape[f]) for f in H.DENSE_BAND_FIELDS),
     ]
     if len(vals) != len(_ROW_FIELDS):
         raise AssertionError("row initialiser out of sync with CatalogRow")
@@ -700,16 +748,19 @@ def catalog_header() -> str:
     parts.append(_array("TunedKey", "TUNED_KEYS", [_key_init(k) for k in keys]))
     parts.append(
         "\n// One main kernel and the kernels its plan launches. Selection: (arch, class,\n"
-        "// tuningKeyId, headPack) names one row. convertKernel serves the dQ launch when\n"
-        "// dq is ATOMIC; dqKernel (empty otherwise) is the split dQ kernel.\n"
+        "// tuningKeyId, headPack) names one general row, and a dense row adds its family,\n"
+        "// shape, layout and band. convertKernel serves the dQ launch when dq is ATOMIC;\n"
+        "// dqKernel (empty otherwise) is the split dQ kernel. A dense row never splits dQ.\n"
     )
     parts.append(_struct("CatalogRow", _ROW_FIELDS))
     rows = [r for a in H.ENGINE_ARCHS for r in data[a]["rows"]]
     parts.append(_array("CatalogRow", "CATALOG", [_row_init(r) for r in rows]))
     parts.append(
-        "\n// One request per catalog row (dense rows: BHSD packed strides; THD rows: packed\n"
-        "// token-major tensors). numCus 0 means no device fill hint; reproduces is false\n"
-        "// when the request plans to another row at numCus.\n"
+        "\n// One request per catalog row (batched rows: BHSD packed strides, or the row's\n"
+        "// own layout for a dense-family row; THD rows: packed token-major tensors). numCus\n"
+        "// 0 means no device fill hint; reproduces is false when the request plans to\n"
+        "// another row at numCus, which is always so for a dense-family row: the engine's\n"
+        "// own pick is a general row.\n"
     )
     parts.append(_struct("Representative", _REP_FIELDS))
     reps, base = [], 0

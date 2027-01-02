@@ -19,6 +19,10 @@ per entry), so they exercise the C++ lowering as well as the predicate, and keep
 every graph expressible by hipDNN (valid enum names, float32 scalars, the keys the
 JSON readers require).
 
+Every dense catalog row also gets directed entries that no mutation draws
+(:func:`dense_near_misses`): its own graph at a larger batch, and one admission field
+away from it.
+
 Usage::
 
     general_bwd_corpus.py --arch gfx942 --mode subset --out corpus_gfx942.jsonl [--check]
@@ -56,6 +60,7 @@ os.environ.setdefault("ROCKE_BACKEND", "python")
 from dispatch.attention_bwd import hipdnn as H  # noqa: E402
 from dispatch.attention_bwd import hipdnn_catalog as C  # noqa: E402
 from general_bwd_constants import FULL_CUS  # noqa: E402
+from general_bwd_gpu_cases import case_graph, case_of  # noqa: E402
 from kernels.common.attention_bwd_plan import REASON_CODES, AttnBwdRequest  # noqa: E402
 
 BUNDLES = _HKP.parent / "integration-tests" / "integration-test-bundles"
@@ -596,6 +601,60 @@ def seeds(arch: str, skipped: Counter) -> list[Seed]:
     return out
 
 
+# Dense rows that get every near miss of dense_near_misses, per arch. The others get the
+# batch and the band, the two fields a dense row is most often one step away in.
+DENSE_NEAR_MISS_ROWS = 4
+
+
+def dense_near_misses(arch: str) -> list[Seed]:
+    """Directed requests around every dense catalog row.
+
+    A dense kernel serves the one shape, layout and band it was compiled for, at any
+    batch the engine's own pick lets it stand in at. A random mutation of a general seed
+    almost never lands one field away from such a row, so these do: the row's own graph
+    at a batch above its representative's, and the same graph with one admission field
+    moved (the band, the shape, the layout, the alignment, the value heads). Each entry's
+    verdict is the reference's, whatever it is, so the replay holds the C++ admission on
+    both sides of every gate.
+
+    They are kept beside the base seeds, unmutated, and are not seeds of the mutation
+    pool: joining it would redraw every mutated entry of the corpus."""
+    full = FULL_CUS[arch]
+    out: list[Seed] = []
+    dense = [
+        (i, row)
+        for i, row in enumerate(C.catalog_rows(arch))
+        if row.family == H.DENSE_FAMILY
+    ]
+    for n, (i, row) in enumerate(dense):
+        c = case_of(row.representative)
+        if c is None:
+            raise AssertionError(f"{arch}: dense row {i} has no graph")
+        other_layout = "bshd" if c.layout == "bhsd" else "bhsd"
+        moves = {
+            f"b{c.b + 1}": dict(b=c.b + 1),
+            "band_anchor": dict(bottom_right=not c.bottom_right),
+        }
+        if n < DENSE_NEAR_MISS_ROWS:
+            moves.update(
+                {
+                    f"b{c.b + 2}": dict(b=c.b + 2),
+                    "band_right": dict(right=c.right + 1),
+                    "band_left": dict(left=c.left + 1 if c.left != -1 else 1),
+                    "s_q": dict(s_q=c.s_q * 2),
+                    "s_kv": dict(s_kv=c.s_kv * 2),
+                    "h_q": dict(h_q=c.h_q * 2),
+                    "h_v": dict(h_v=c.h_k * 2),
+                    "layout": dict(layout=other_layout),
+                    "alignment": dict(alignment=c.alignment // 2),
+                }
+            )
+        for name, move in moves.items():
+            g = normalize(case_graph(dataclasses.replace(c, **move)))
+            out.append(Seed(f"dense:{row.pack}/{i}/{name}", g, full))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # mutations
 # ---------------------------------------------------------------------------
@@ -1096,7 +1155,11 @@ def build(arch: str, mode: str, count: int, max_bytes: int, with_request: bool):
         if not expressible(s.graph):
             raise AssertionError(f"seed {s.sid} is not a hipDNN-readable graph")
     base = seed_list if mode == "full" else _subset_seeds(seed_list, rng)
-    for s in base:
+    directed = dense_near_misses(arch)
+    for s in directed:
+        if not expressible(s.graph):
+            raise AssertionError(f"seed {s.sid} is not a hipDNN-readable graph")
+    for s in [*base, *directed]:
         push(entry(s.sid, arch, s.graph, s.num_cus, with_request))
     if mode == "full":
         target = len(entries) + count
