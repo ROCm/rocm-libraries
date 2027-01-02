@@ -99,9 +99,12 @@ endif()
 # Enable coverage instrumentation for client code when TENSILELITE_ENABLE_COVERAGE is ON
 if(TENSILELITE_ENABLE_COVERAGE)
     message(STATUS "Enabling C++ code coverage instrumentation for tensilelite-client-common")
-    target_compile_options(tensilelite-client-common PRIVATE -fprofile-instr-generate -fcoverage-mapping)
-    target_link_options(tensilelite-client-common PUBLIC -fprofile-instr-generate -fcoverage-mapping)
-    target_link_libraries(tensilelite-client-common PUBLIC ${CMAKE_DL_LIBS})
+    target_compile_options(tensilelite-client-common PRIVATE
+        "SHELL:-Xarch_host -fprofile-instr-generate"
+        "SHELL:-Xarch_host -fcoverage-mapping"
+    )
+    target_link_options(tensilelite-client-common INTERFACE "SHELL:-Xarch_host -fprofile-instr-generate")
+    target_link_libraries(tensilelite-client-common PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
 
 # f16c gives the validator hot loop hardware Half<->float conversion, which is
