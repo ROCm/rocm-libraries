@@ -136,12 +136,13 @@ inline void hipblaslt_check_synchronizer_scan(rocblaslt_handle handle,
     if(hipStreamIsCapturing(stream, &cap) == hipSuccess && cap != hipStreamCaptureStatusNone)
         return;
 
-    // The start of the Stream-K block this launch's stream was handed (problem
-    // index 0, which rocblaslt_matmul_impl binds). Null when StreamKFlags was
-    // never allocated or no block was left; the status is ignored because the
-    // caller has already acted on it and this check stays passive.
+    // The start of the Stream-K block this launch's stream owns (problem index
+    // 0, which bindSynchronizers binds). Null when StreamKFlags was never
+    // allocated or the stream has not run a solution that reads the flags.
+    // Looked up without claiming, so this passive check never spends a block,
+    // and the status is ignored because the caller has already acted on it.
     void* streamKFlags = nullptr;
-    static_cast<void>(handle->streamKFlagsForStream(stream, 0, &streamKFlags));
+    static_cast<void>(handle->streamKFlagsForStream(stream, 0, &streamKFlags, false));
 
     if(!handle->Synchronizer.get() && !streamKFlags)
         return;
