@@ -2024,6 +2024,18 @@ namespace TensileLite
                 }
                 else
                 {
+                    // On MI300A (228 CUs) WorkgroupMappingXCCCheck accepts every XCC, because an
+                    // illegal one launches at XCC=1. hipBLASLt asks for that itself, other callers
+                    // such as hipSPARSELt do not. Legal values are kept.
+                    auto const* gpu     = dynamic_cast<AMDGPU const*>(hardware);
+                    const bool  illegal = wgmxcc == 0 || wgmxcc > 0x3F
+                                         || (wgmxcc & (wgmxcc - 1)) != 0
+                                         || wgmxccg % static_cast<int32_t>(wgmxcc) != 0;
+                    if(illegal && param.wgmxcc() == 0 && gpu
+                       && gpu->processor == AMDGPU::Processor::gfx942
+                       && gpu->computeUnitCount == 228)
+                        wgmxcc = 1;
+
                     // Old bit layout: wgmxccg(31:22) | wgmxcc(21:16) | wgm(15:0)
                     internalArg1 = internalArg1 | (wgmxccg << 22) | (wgmxcc << 16) | (mask16 & wgm);
                 }

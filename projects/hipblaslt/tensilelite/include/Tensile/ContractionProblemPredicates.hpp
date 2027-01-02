@@ -3976,7 +3976,7 @@ namespace TensileLite
                 mutable std::once_flag    deviceQueryOnce;
 
                 /// Generic gfx942 solutions are CU-fallbacks on MI300A (228 CUs, vs 304 for
-                /// MI300X) and always launch at WGMXCC=1, but this runs before
+                /// MI300X) that hipBLASLt launches at WGMXCC=1, but this runs before
                 /// setFallbackStatus() marks them, so fallbackStatus() alone misses them.
                 bool isMI300A() const
                 {
@@ -3984,10 +3984,10 @@ namespace TensileLite
                     return processor == AMDGPU::Processor::gfx942 && cuCount == MI300ACuCount;
                 }
 
-                /// True when this solution will be launched at WGMXCC=1 regardless of the
-                /// XCC baked into it, so the predicate must be evaluated with XCC=1.
-                /// On MI300A this is unconditionally true: every solution there takes the
-                /// WGMXCC=1 launch path, so isMI300A() short-circuits the whole check.
+                /// True when the XCC baked into this solution need not be legal on this
+                /// device, so the predicate must be evaluated with XCC=1. On MI300A that is
+                /// every solution: calculateInternalArgs() replaces an automatic XCC that is
+                /// illegal there with 1. Legal ones may still launch as built.
                 bool fallbackXCC(ContractionProblemGemm const& problem) const
                 {
                     return problem.getParams().fallbackStatus() || isMI300A();

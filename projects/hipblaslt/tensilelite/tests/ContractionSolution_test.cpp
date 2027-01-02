@@ -1560,6 +1560,50 @@ TEST(SolutionHeuristics, AdaptiveNonTemporalHints)
 
 }
 
+TEST(SolutionHeuristics, MI300ALaunchesIllegalXCCAtOne)
+{
+    // Launched XCC for a kernel built with builtXCC in groups of builtXCCG (-1:
+    // the CU count). runtimeXCC is the automatic value, which
+    // TENSILE_FIXED_WGMXCC can set apart from builtXCC. callerXCC is what the
+    // caller asks for (0: nothing).
+    auto launchedXCC
+        = [](int cuCount, int builtXCC, int builtXCCG, int runtimeXCC, int callerXCC = 0) {
+              auto                problem = makeProblem();
+              AMDGPU              device(AMDGPU::Processor::gfx942, cuCount, "test");
+              ContractionSolution s;
+              configure(s, problem);
+              problem.setParams().setWGMXCC(callerXCC);
+              s.internalArgsSupport.version          = 2;
+              s.sizeMapping.workGroupMappingXCC      = builtXCC;
+              s.sizeMapping.workGroupMappingXCCGroup = builtXCCG;
+              uint32_t arg0 = 0, arg1 = 0;
+              s.calculateInternalArgs<false>(
+                  arg0, arg1, &device, problem.getParams(), 5, runtimeXCC, 0, 0, 0, 0, 0, 1, {});
+              return (arg1 >> 16) & 0x3Fu;
+          };
+
+    // MI300A accepts kernels with an illegal XCC, so they must launch at XCC=1
+    // even if the caller does not ask for it. 8 does not divide 228, 4 does not
+    // divide 38, 3 is no power of two.
+    EXPECT_EQ(launchedXCC(228, 8, -1, 8), 1u);
+    EXPECT_EQ(launchedXCC(228, 4, 38, 4), 1u);
+    EXPECT_EQ(launchedXCC(228, 3, -1, 3), 1u);
+    EXPECT_EQ(launchedXCC(228, 1, -1, 8), 1u);
+    EXPECT_EQ(launchedXCC(228, 8, -1, 0), 1u);
+    EXPECT_EQ(launchedXCC(228, 1, 0, 128), 1u);
+    // Legal values are kept.
+    EXPECT_EQ(launchedXCC(228, 1, -1, 1), 1u);
+    EXPECT_EQ(launchedXCC(228, 4, -1, 4), 4u);
+    EXPECT_EQ(launchedXCC(228, 8, 304, 8), 8u);
+    EXPECT_EQ(launchedXCC(228, 8, -1, 4), 4u);
+    // The caller's own value wins, legal or not.
+    EXPECT_EQ(launchedXCC(228, 4, -1, 4, 2), 2u);
+    EXPECT_EQ(launchedXCC(228, 4, -1, 4, 8), 8u);
+    // Other devices are unchanged.
+    EXPECT_EQ(launchedXCC(304, 8, -1, 8), 8u);
+    EXPECT_EQ(launchedXCC(76, 8, -1, 8), 8u);
+}
+
 TEST(SolutionHeuristics, InternalArgumentLayouts)
 {
     auto                hw      = gpu();
