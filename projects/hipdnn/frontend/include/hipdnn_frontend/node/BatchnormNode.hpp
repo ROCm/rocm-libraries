@@ -110,7 +110,7 @@ public:
         // - Backend providers may enforce additional constraints on scale and bias shapes.
 
         // Extract channel count - safe to access xDims[1] after SECTION 2 validation
-        auto& xDims = x->get_dim();
+        const auto& xDims = x->get_dim();
         const int64_t channels = xDims[1];
 
         // Validate that scale and bias tensors have matching shapes
@@ -127,9 +127,9 @@ public:
                                 + std::to_string(scaleDims[scaleChannelIndex]));
         // Validate optional mean and inv_variance tensors (only if dimensions set)
         HIPDNN_CHECK_ERROR(
-            detail::validateChannelOnlyShapeIfSet(attributes.get_mean(), channels, "Mean tensor"));
-        HIPDNN_CHECK_ERROR(detail::validateChannelOnlyShapeIfSet(
-            attributes.get_inv_variance(), channels, "Inverse variance tensor"));
+            detail::validateBatchnormOutputShapeIfSet(attributes.get_mean(), xDims, "Mean tensor"));
+        HIPDNN_CHECK_ERROR(detail::validateBatchnormOutputShapeIfSet(
+            attributes.get_inv_variance(), xDims, "Inverse variance tensor"));
 
         // SECTION 5: Validate Running Stats Consistency
         // Why: Running statistics are updated together during training:
@@ -163,10 +163,10 @@ public:
                 prevRunningMean, channels, "Previous running mean tensor"));
             HIPDNN_CHECK_ERROR(detail::validateChannelOnlyShapeIfSet(
                 prevRunningVar, channels, "Previous running variance tensor"));
-            HIPDNN_CHECK_ERROR(detail::validateChannelOnlyShapeIfSet(
-                nextRunningMean, channels, "Next running mean tensor"));
-            HIPDNN_CHECK_ERROR(detail::validateChannelOnlyShapeIfSet(
-                nextRunningVar, channels, "Next running variance tensor"));
+            HIPDNN_CHECK_ERROR(detail::validateBatchnormOutputShapeIfSet(
+                nextRunningMean, xDims, "Next running mean tensor"));
+            HIPDNN_CHECK_ERROR(detail::validateBatchnormOutputShapeIfSet(
+                nextRunningVar, xDims, "Next running variance tensor"));
         }
 
         // SECTION 6: Validate Spatial Mode Constraints

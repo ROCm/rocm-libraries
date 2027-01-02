@@ -1203,6 +1203,48 @@ TEST(TestSdpaBwdNode, PreValidateLeavesRank3StatsStridesUnchecked)
     EXPECT_EQ(err.code, error_code_t::OK) << err.err_msg;
 }
 
+TEST(TestSdpaBwdNode, PreValidateChecksStatsDimensionsAgainstQuery)
+{
+    const std::vector<std::vector<int64_t>> shapes{
+        {1, 8, 16, 1}, {2, 4, 16, 1}, {2, 8, 32, 1}, {2, 8, 16, 2}, {256}, {2, 8, 32}};
+    for(const auto& dims : shapes)
+    {
+        SCOPED_TRACE(::testing::PrintToString(dims));
+        auto attrs = makeGqaAttrs();
+        attrs.get_stats()->set_dim(dims);
+        const auto error = preValidate(std::move(attrs));
+        EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE) << error.get_message();
+    }
+}
+
+TEST(TestSdpaBwdNode, PreValidatePreservesRaggedStatsLayouts)
+{
+    const auto validate
+        = [](const std::vector<int64_t>& dims, const std::vector<int64_t>& strides, bool ragged) {
+              auto attrs = makeGqaAttrs();
+              attrs.get_stats()->set_dim(dims).set_stride(strides);
+              if(ragged)
+              {
+                  const auto offsets = makeTensor4D(3, 1, 1, 1);
+                  offsets->set_data_type(DataType::INT32).set_stride({1, 1, 1, 1});
+                  attrs.get_q()->set_ragged_offset(offsets);
+                  if(dims.size() == 4)
+                  {
+                      attrs.get_stats()->set_ragged_offset(offsets).set_ragged_offset_multiplier(8);
+                  }
+              }
+              return preValidate(std::move(attrs));
+          };
+
+    const auto batched = validate({2, 8, 16, 1}, {0, 1, 8, 1}, true);
+    EXPECT_TRUE(batched.is_good()) << batched.get_message();
+    const auto packed = validate({27, 8, 1}, {8, 1, 1}, true);
+    EXPECT_TRUE(packed.is_good()) << packed.get_message();
+    EXPECT_EQ(validate({27, 8, 1}, {8, 1, 1}, false).code, ErrorCode::INVALID_VALUE);
+    EXPECT_EQ(validate({27, 4, 1}, {4, 1, 1}, true).code, ErrorCode::INVALID_VALUE);
+    EXPECT_EQ(validate({2, 8, 15, 1}, {0, 1, 8, 1}, true).code, ErrorCode::INVALID_VALUE);
+}
+
 TEST(TestSdpaBwdNode, PreValidateRejectsDBiasWithoutBias)
 {
     auto attrs = makeGqaAttrs();

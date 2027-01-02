@@ -75,13 +75,14 @@ public:
                     "ResampleFwdNode input X must have at least rank 3 (N, C, spatial...)"};
         }
         const auto y = attributes.get_y();
-        if(!y->get_dim().empty() && y->get_dim().size() < 3)
+        if(!y->get_dim().empty() && !x->get_dim().empty()
+           && y->get_dim().size() != x->get_dim().size())
         {
             return {ErrorCode::INVALID_VALUE,
-                    "ResampleFwdNode output Y must have at least rank 3 (N, C, spatial...)"};
+                    "ResampleFwdNode output Y rank must match input X rank"};
         }
 
-        auto& xDims = x->get_dim();
+        const auto& xDims = x->get_dim();
         if(!xDims.empty())
         {
             HIPDNN_CHECK_ERROR(detail::validateResampleParams("ResampleFwdNode",
@@ -120,80 +121,93 @@ public:
 
         HIPDNN_CHECK_ERROR(attributes.fill_from_context(graph_attributes));
 
-        auto yDims = y->get_dim();
+        const auto& xDims = x->get_dim();
+        HIPDNN_RETURN_IF_TRUE(xDims.empty(),
+                              ErrorCode::ATTRIBUTE_NOT_SET,
+                              "ResampleFwdNode missing input X dimensions");
+        HIPDNN_RETURN_IF_LT(xDims.size(),
+                            3,
+                            ErrorCode::INVALID_VALUE,
+                            "ResampleFwdNode input X must have at least rank 3 (N, C, spatial...)");
 
-        // Infer output dimensions if not set
-        if(yDims.empty())
+        const auto& prePadding = attributes.get_pre_padding();
+        const auto& postPadding = attributes.get_post_padding();
+        const auto& strideVec = attributes.get_stride();
+        const auto& windowVec = attributes.get_window();
+        HIPDNN_CHECK_ERROR(detail::requireResampleParams(
+            "ResampleFwdNode", xDims.size() - 2, windowVec, strideVec, prePadding, postPadding));
+
+        const auto& yDims = y->get_dim();
+        const bool inferDims = yDims.empty();
+        std::vector<int64_t> inferredDims;
+        if(inferDims)
         {
-            auto& xDims = x->get_dim();
-            HIPDNN_RETURN_IF_TRUE(xDims.empty(),
-                                  ErrorCode::ATTRIBUTE_NOT_SET,
-                                  "ResampleFwdNode missing input X dimensions for inferring "
-                                  "output Y dimensions");
-            HIPDNN_RETURN_IF_LT(
-                xDims.size(),
-                3,
-                ErrorCode::INVALID_VALUE,
-                "ResampleFwdNode input X must have at least rank 3 (N, C, spatial...)");
+            inferredDims = xDims;
+        }
+        else
+        {
+            HIPDNN_RETURN_IF_NE(yDims.size(),
+                                xDims.size(),
+                                ErrorCode::INVALID_VALUE,
+                                "ResampleFwdNode output Y rank must match input X rank");
+            HIPDNN_RETURN_IF_TRUE(yDims[0] != xDims[0] || yDims[1] != xDims[1],
+                                  ErrorCode::INVALID_VALUE,
+                                  "ResampleFwdNode output Y batch and channel dimensions must "
+                                  "match input X");
+        }
 
-            auto& prePadding = attributes.get_pre_padding();
-            auto& postPadding = attributes.get_post_padding();
-            auto& strideVec = attributes.get_stride();
-            auto& windowVec = attributes.get_window();
-
-            HIPDNN_CHECK_ERROR(detail::requireResampleParams("ResampleFwdNode",
-                                                             xDims.size() - 2,
-                                                             windowVec,
-                                                             strideVec,
-                                                             prePadding,
-                                                             postPadding));
-
-            yDims.resize(xDims.size());
-            yDims[0] = xDims[0]; // N (batch)
-            yDims[1] = xDims[1]; // C (channels preserved)
-
-            // Calculate spatial dimensions with truncating division, as cuDNN does: a window
-            // wider than the padded input by less than the stride still yields one element
-            for(size_t i = 2; i < xDims.size(); ++i)
+        for(size_t i = 2; i < xDims.size(); ++i)
+        {
+            const auto spatialIdx = i - 2;
+            int64_t numerator = 0;
+            HIPDNN_CHECK_ERROR(detail::checkedPaddedNumerator("ResampleFwdNode",
+                                                              spatialIdx,
+                                                              xDims[i],
+                                                              prePadding[spatialIdx],
+                                                              postPadding[spatialIdx],
+                                                              windowVec[spatialIdx],
+                                                              numerator));
+            int64_t extent = 0;
+            HIPDNN_CHECK_ERROR(detail::checkedStridedExtent(
+                "ResampleFwdNode", spatialIdx, numerator, strideVec[spatialIdx], extent));
+            HIPDNN_RETURN_IF_LT(extent,
+                                1,
+                                ErrorCode::INVALID_VALUE,
+                                "ResampleFwdNode: output Y extent (" + std::to_string(extent)
+                                    + ") at spatial index " + std::to_string(spatialIdx)
+                                    + " is below 1");
+            if(inferDims)
             {
-                const auto spatialIdx = i - 2;
-                const auto inputSize = xDims[i];
-                const auto prePad = prePadding[spatialIdx];
-                const auto postPad = postPadding[spatialIdx];
-                const auto strideVal = strideVec[spatialIdx];
-                const auto windowVal = windowVec[spatialIdx];
-                int64_t numerator = 0;
-                HIPDNN_CHECK_ERROR(detail::checkedPaddedNumerator("ResampleFwdNode",
-                                                                  spatialIdx,
-                                                                  inputSize,
-                                                                  prePad,
-                                                                  postPad,
-                                                                  windowVal,
-                                                                  numerator));
-                HIPDNN_CHECK_ERROR(detail::checkedStridedExtent(
-                    "ResampleFwdNode", spatialIdx, numerator, strideVal, yDims[i]));
-
-                HIPDNN_RETURN_IF_LT(
-                    yDims[i],
-                    1,
-                    ErrorCode::INVALID_VALUE,
-                    "ResampleFwdNode: inferred y extent (" + std::to_string(yDims[i])
-                        + ") at spatial index " + std::to_string(spatialIdx)
-                        + " is below 1 for x extent " + std::to_string(inputSize) + ", pre_padding "
-                        + std::to_string(prePad) + ", post_padding " + std::to_string(postPad)
-                        + ", window " + std::to_string(windowVal) + " and stride "
-                        + std::to_string(strideVal));
+                inferredDims[i] = extent;
             }
+            else
+            {
+                HIPDNN_RETURN_IF_NE(yDims[i],
+                                    extent,
+                                    ErrorCode::INVALID_VALUE,
+                                    "ResampleFwdNode: output Y extent at spatial index "
+                                        + std::to_string(spatialIdx) + " must be "
+                                        + std::to_string(extent) + ", got "
+                                        + std::to_string(yDims[i]));
+            }
+        }
 
-            y->set_dim(yDims);
+        if(inferDims)
+        {
+            y->set_dim(inferredDims);
         }
 
         // Infer output strides if not set
         if(y->get_stride().empty())
         {
-            auto& xStrides = x->get_stride();
+            const auto& xStrides = x->get_stride();
             if(!xStrides.empty())
             {
+                HIPDNN_RETURN_IF_NE(
+                    xStrides.size(),
+                    yDims.size(),
+                    ErrorCode::INVALID_VALUE,
+                    "ResampleFwdNode input X dimension and stride ranks must match");
                 const auto strideOrder = hipdnn_data_sdk::utilities::extractStrideOrder(xStrides);
                 y->set_stride(hipdnn_data_sdk::utilities::generateStrides(yDims, strideOrder));
             }

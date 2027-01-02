@@ -76,3 +76,25 @@ TEST(TestGraphResampleBwd, BuildGraphWithIndex)
     const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
+
+TEST(TestGraphResampleBwd, RejectsOutputRankMismatchWithExplicitStrides)
+{
+    Graph graph;
+    graph.set_compute_data_type(DataType::FLOAT)
+        .set_io_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+    const auto dy
+        = Graph::tensor(TensorAttributes{}.set_dim({1, 3, 4, 4}).set_stride({48, 16, 4, 1}));
+    ResampleBwdAttributes attrs;
+    attrs.set_resample_mode(ResampleMode::AVGPOOL_EXCLUDE_PADDING)
+        .set_padding_mode(PaddingMode::ZERO_PAD)
+        .set_window({2, 2})
+        .set_stride({2, 2})
+        .set_pre_padding({0, 0})
+        .set_post_padding({0, 0});
+    const auto dx = graph.resample_bwd(dy, attrs);
+    dx->set_dim({1, 3, 8, 8, 1}).set_stride({192, 64, 8, 1, 1});
+
+    const auto error = graph.validate();
+    EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE) << error.get_message();
+}
