@@ -2021,7 +2021,7 @@ def test_a_schedule_that_cannot_serve_the_scheme_is_not_a_register_limit():
 
 # ---------------------------------------------------------------------------
 # The emitted order of a loop section is checked when the kernel is generated:
-# read, wait, fix-up, use (LogicalScheduler.checkScaleFixOrder).
+# read, wait, fix-up, use (FinalOrderRules.ScaleFixOrder, on the region alone).
 # ---------------------------------------------------------------------------
 def _order_items():
     """Instruction builders for a section with two scale registers (v3, v5), selector v9."""
@@ -2059,13 +2059,15 @@ def _order_items():
 
 
 def _order_check(names):
+    """The rule on one region as the generator checks it when the region is emitted: entered with nothing in flight."""
     from rocisa.code import Module
-    import tensilelite.Components.Subtile.LogicalScheduler as LS
+    from tensilelite.Components.Subtile.FinalOrderCheck import ENTRY_DRAINED, EmittedFlow, checkFinalOrder
+    from tensilelite.Components.Subtile.FinalOrderRules import ScaleFixOrder
     items = _order_items()
     module = Module("section")
     for name in names.split():
         module.add(items[name]())
-    LS.checkScaleFixOrder(module, {9}, "some_kernel: MAINLOOP_C0")
+    checkFinalOrder(EmittedFlow(module, name="MAINLOOP_C0", entry=ENTRY_DRAINED), [ScaleFixOrder({9})], kernel="some_kernel")
 
 
 @pytest.mark.parametrize("order", [
@@ -2135,11 +2137,11 @@ def test_scale_fix_order_is_checked_for_every_loop_section(gp_gfx950, gfx950_iim
     import tensilelite.Components.Subtile.LogicalScheduler as LS
     import tensilelite.Components.Subtile.InstructionEmitter as IE
     seen = []
-    real = LS.checkScaleFixOrder
-    def check(module, selectorVgprs, where):
-        seen.append(where.rsplit(": ", 1)[-1])
-        return real(module, selectorVgprs, where)
-    monkeypatch.setattr(LS, "checkScaleFixOrder", check)
+    real = LS.LogicalScheduler._padAndCheckScaleFixes
+    def check(self, writer, module, where):
+        seen.append(where)
+        return real(self, writer, module, where)
+    monkeypatch.setattr(LS.LogicalScheduler, "_padAndCheckScaleFixes", check)
     src = _emit(gfx950_iim, assembler, mi, **over)
     assert {name for name in _regions(src)} <= set(seen), "every emitted loop body was checked"
     assert any(name.startswith("MAINLOOP") for name in seen)
@@ -2152,9 +2154,9 @@ def test_scale_fix_order_is_checked_for_every_loop_section(gp_gfx950, gfx950_iim
 @_BOTH_PATHS
 def test_scale_fix_order_is_not_checked_for_even_kernels(gp_gfx950, gfx950_iim, assembler, monkeypatch, path):
     import tensilelite.Components.Subtile.LogicalScheduler as LS
-    def check(module, selectorVgprs, where):
-        raise AssertionError("checked " + where)
-    monkeypatch.setattr(LS, "checkScaleFixOrder", check)
+    def rule(*args, **kwargs):
+        raise AssertionError("an even kernel was given the scale fix order rule")
+    monkeypatch.setattr(LS, "ScaleFixOrder", rule)
     _emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 4, 4, 2, 2], **path)
 
 
@@ -2240,17 +2242,30 @@ def _hazard_distances(src):
     (_ODD_M7_2W, _DU256),
 ])
 def test_no_scale_fix_directly_ahead_of_its_mfma_in_a_kernel(gp_gfx950, gfx950_iim, assembler, monkeypatch, mi, over):
-    """The emitted kernel has no fix-up within two instructions of an MFMA that reads it; without the pass it has."""
+    """The emitted kernel has no fix-up within two instructions of an MFMA that reads it; without the pass it has,
+    and the final-order check (FinalOrderRules.ScaleFixOrder) refuses it."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
     import tensilelite.Components.Subtile.WaitAluInsertion as WAI
     src = _emit(gfx950_iim, assembler, mi, **over)
     assert _hazard_distances(src) == []
     monkeypatch.setattr(WAI, "insertScaleFixMfmaWait", lambda module, selectorVgprs: module)
-    plain = _emit(gfx950_iim, assembler, mi, **over)
+    # what the generator emits without the pass: the distance rule switched off as well
+    rule = LS.ScaleFixOrder
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(LS, "ScaleFixOrder", lambda selectors, spacing=False, suffix="": rule(selectors, spacing=False, suffix=suffix))
+        plain = _emit(gfx950_iim, assembler, mi, **over)
     marker = WAI.SCALE_FIX_MFMA_WAIT_COMMENT
     kept = [l for l in src.splitlines() if marker not in l]
     assert kept == plain.splitlines(), "the pass only adds s_nop lines"
-    assert (len(kept) != len(src.splitlines())) == bool(_hazard_distances(plain))
+    hazards = bool(_hazard_distances(plain))
+    assert (len(kept) != len(src.splitlines())) == hazards
+    # with the rule, a kernel the pass would have padded does not generate: the region names itself when it is emitted
+    if hazards:
+        with pytest.raises(SSE.OddScaleSchemeError, match=r"Cijk_\S+: \w+: an MFMA reads v\d+ with [01] instruction\(s\) "
+                                                         r"between it and the register's scale fix-up; a VALU write needs 2"):
+            _emit(gfx950_iim, assembler, mi, **over)
+    else:
+        _emit(gfx950_iim, assembler, mi, **over)
 
 
 @_BOTH_PATHS

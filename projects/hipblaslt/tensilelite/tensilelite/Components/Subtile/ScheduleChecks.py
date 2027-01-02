@@ -1,15 +1,20 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Checks and queries over scheduled subtile code. None of them rewrites it."""
+"""Checks and queries over scheduled subtile code. None of them rewrites it.
+
+The checks of the emitted order that follow every path of the code (an MFMA
+and the reads of its operands, the barriers, the scale fix-ups and the
+prefetched scales) are rules of FinalOrderCheck.checkFinalOrder, in
+FinalOrderRules.
+"""
 
 from rocisa.code import Label, TextBlock
 from rocisa.instruction import LocalReadInstruction, SNop
 from .InstructionPredicates import (
     _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _isBarrier, _isBufferLoad, _isBufferStore,
-    _instructionRegisterSpans, _isComment, _isControlFlow, _isDsRead, _isMfma, _isWaitCnt,
-    _issuedCounts, _lgkmCount, _lgkmInFlightAfter, _mayIncrementLgkm, _registerIndex, _registerSpan, _spansOverlap,
-    _vmCount,
+    _isComment, _isControlFlow, _isDsRead, _isMfma, _isWaitCnt, _issuedCounts, _lgkmCount,
+    _mayIncrementLgkm, _registerIndex, _vmCount,
 )
 
 _SCALE_SRDS = ("SrdMXSA", "SrdMXSB")
@@ -362,74 +367,4 @@ def checkMainLoopLdsReads(bodies, origins, repeats=2):
                     f"of {l[3].fmt_tiles()} in {l[5]} "
                     + ("issues after it" if load > at else
                        "fills before an s_waitcnt retires it and an s_barrier"))
-    return checked
-
-
-def checkLocalReadsRetireBeforeMfmas(bodies):
-    """Raise unless every MFMA runs after the local reads of its operands
-    have retired.
-
-    bodies are (name, module) in run order; reads left in flight by one
-    body are still in flight in the next. LDS ops return in order, so a
-    wait with lgkmcnt(N) retires all but the last N issued; while a scalar
-    load is in flight it may return out of order and only lgkmcnt(0)
-    retires anything. An MFMA that reads a register a ds_read still in
-    flight writes would take whatever the register held.
-
-    Returns the number of MFMAs checked.
-    """
-    inFlight, scalar, checked = [], False, 0
-    for name, body in bodies:
-        for _c, inst in _bodyLeaves(body):
-            if _isComment(inst):
-                continue
-            if _isWaitCnt(inst):
-                count = _lgkmCount(inst)
-                if count == 0:
-                    inFlight, scalar = [], False
-                elif count is not None and not scalar and count <= _MAX_LGKM_WAIT:
-                    inFlight = inFlight[-count:]
-            elif _isMfma(inst):
-                checked += 1
-                for role, span in _instructionRegisterSpans(inst):
-                    if role == "dst":
-                        continue
-                    for read in inFlight:
-                        if read is not None and _spansOverlap(span, read[0]):
-                            raise RuntimeError(
-                                f"{name}: an MFMA reads v{span[1]} while the ds_read "
-                                f"that writes it ({read[1]}) has not retired")
-            elif _isDsRead(inst):
-                inFlight.append((_registerSpan(inst.dst), name))
-            elif _mayIncrementLgkm(inst):
-                inFlight.append(None)
-                scalar = True
-    return checked
-
-
-def checkBarriersFollowLocalReadDrain(bodies):
-    """Raise unless every s_barrier of the main loop passes with no local
-    read in flight.
-
-    A barrier lets the loads behind it overwrite LDS the reads ahead of it
-    took, of any tensor. bodies are the loop's (name, module) copies; they
-    are walked twice so the back edge counts, and the second pass is
-    checked, with the bound of _lgkmInFlightAfter.
-
-    Returns the number of barriers checked.
-    """
-    bound, checked = None, 0
-    for rep in range(2):
-        for name, body in bodies:
-            for _c, inst in _bodyLeaves(body):
-                if _isComment(inst):
-                    continue
-                if _isBarrier(inst) and rep:
-                    checked += 1
-                    if bound != 0:
-                        raise RuntimeError(
-                            f"{name}: an s_barrier passes with "
-                            + ("an unknown number of" if bound is None else f"up to {bound}")
-                            + " local reads in flight")
-                bound = _lgkmInFlightAfter(bound, inst)
     return checked
